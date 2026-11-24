@@ -18,7 +18,7 @@ const MATCHINGS: [&[[u32; 2]]; 3] = [
 #[test]
 fn exported_sixteen_round_patch_reaches_dense_readout() {
     let mut app = QCSimApp::default();
-    let patch = include_str!("../../quantsim_core/examples/sycamore_mps/patch.json");
+    let patch = include_str!("fixtures/sycamore_16_rounds.json");
     app.handle_message(Message::UpdateCircuitFromJson(patch.into()));
     assert_eq!(app.state.ui_state.error_message, None);
     assert_eq!(app.state.circuit_state.circuit.sections.len(), 16);

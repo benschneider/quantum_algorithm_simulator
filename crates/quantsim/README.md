@@ -1,6 +1,6 @@
 # quantsim
 
-[![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-informational?style=flat-square)](../../COPYRIGHT.md)
+[![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-informational?style=flat-square)](https://github.com/benschneider/quantum_algorithm_simulator/blob/v0.4.0/COPYRIGHT.md)
 [![Crates.io](https://img.shields.io/crates/v/quantsim.svg)](https://crates.io/crates/quantsim)
 [![Documentation](https://docs.rs/quantsim/badge.svg)](https://docs.rs/quantsim)
 
@@ -8,14 +8,14 @@ A quantum circuit simulator ecosystem providing both a core simulation library a
 
 ## Quick Start
 
-Install and run the interactive simulator:
+Install the 0.4.0 desktop simulator from crates.io.
 
 ```bash
-cargo install --git https://github.com/benschneider/quantum_algorithm_simulator --tag v0.4.0 --locked quantsim
+cargo install --version 0.4.0 --locked quantsim
 quantsim
 ```
 
-To try the current checkout’s wide circuits and run the 256-qubit MPS ladder locally, use `cargo run --release --locked --manifest-path crates/quantsim/Cargo.toml` from the repository root. [Wide circuit walkthroughs](../quantsim_ui/assets/docs/tutorials/template_guide.md#try-a-wider-circuit) · [Live web demo](https://benschneider.github.io/quantum_algorithm_simulator/)
+From a repository checkout, run the same app with `cargo run --release --locked --manifest-path crates/quantsim/Cargo.toml` at the repository root. [Wide circuit walkthroughs](https://github.com/benschneider/quantum_algorithm_simulator/blob/v0.4.0/crates/quantsim_ui/assets/docs/tutorials/template_guide.md#try-a-wider-circuit) · [Live web demo](https://benschneider.github.io/quantum_algorithm_simulator/)
 
 ## Architecture
 
@@ -38,45 +38,14 @@ This crate serves as the main entry point for the quantsim ecosystem, which cons
 - **Real-time visualization** with Bloch spheres
 - **Built-in tutorials** and comprehensive documentation
 
-## Installation
-
-### As a Binary Application
-
-```bash
-cargo install --git https://github.com/benschneider/quantum_algorithm_simulator --tag v0.4.0 --locked quantsim
-```
-
-This installs the interactive simulator that you can run with:
-
-```bash
-quantsim
-```
-
-### As a Library Dependency
+## Using the library
 
 Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-quantsim = { git = "https://github.com/benschneider/quantum_algorithm_simulator", tag = "v0.4.0" }
+quantsim = "0.4"
 ```
-
-## Usage
-
-### Running the Interactive Simulator
-
-```bash
-cargo install --git https://github.com/benschneider/quantum_algorithm_simulator --tag v0.4.0 --locked quantsim
-quantsim
-```
-
-This launches the interactive simulator where you can:
-- Build quantum circuits visually
-- Run simulations with real-time results
-- Explore built-in algorithm templates
-- Learn with interactive tutorials
-
-### Using as a Library
 
 ```rust
 use quantsim::core::{circuit::RunOptions, circuits};
@@ -147,7 +116,7 @@ See the [main repository](https://github.com/benschneider/quantum_algorithm_simu
 
 Licensed under either of
 
-- Apache License, Version 2.0 ([LICENSE-APACHE](../../LICENSE-APACHE) or https://www.apache.org/licenses/LICENSE-2.0)
-- MIT license ([LICENSE-MIT](../../LICENSE-MIT) or https://opensource.org/licenses/MIT)
+- Apache License, Version 2.0 ([LICENSE-APACHE](https://github.com/benschneider/quantum_algorithm_simulator/blob/v0.4.0/LICENSE-APACHE) or https://www.apache.org/licenses/LICENSE-2.0)
+- MIT license ([LICENSE-MIT](https://github.com/benschneider/quantum_algorithm_simulator/blob/v0.4.0/LICENSE-MIT) or https://opensource.org/licenses/MIT)
 
 at your option.

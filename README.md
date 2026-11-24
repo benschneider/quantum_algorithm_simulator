@@ -27,6 +27,20 @@ With **Settings → Pages → Build and deployment → Source** set to **GitHub 
 
 If Pages is set to publish from **main /docs**, run `./deploy-web.sh` and commit the updated `docs/` files alongside the source before pushing. The script uses Trunk 0.21.14, Python 3 and the `wasm32-unknown-unknown` Rust target. New releases give the JavaScript and WebAssembly content-hashed filenames so browsers request the matching pair on reload.
 
+### Publishing the Rust crates
+
+The `cargo-publish` branch prepares the crates.io packages. To publish an update, create a short-lived token with **publish updates** permission for `quantsim_core`, `quantsim_ui` and `quantsim`. Enter it at the local `cargo login --registry crates-io` prompt. [crates.io token settings](https://crates.io/settings/tokens)
+
+From the repository root, publish in dependency order. Wait for each version to appear in the registry before continuing.
+
+```sh
+cargo publish --locked --registry crates-io --manifest-path crates/quantsim_core/Cargo.toml
+cargo publish --locked --registry crates-io --manifest-path crates/quantsim_ui/Cargo.toml
+cargo publish --locked --registry crates-io --manifest-path crates/quantsim/Cargo.toml
+```
+
+Add `--dry-run` to check a package without uploading it. A public-registry dry run of the UI or desktop package needs its new dependencies to be available first. [Cargo publish](https://doc.rust-lang.org/cargo/commands/cargo-publish.html)
+
 # Introduction to `quantsim`
 
 Try **File → Load Template → plaquette z check**. Four data qubits surround one ancilla, A0 (wire q4). In **2D layout**, select A0 to highlight its four neighbors. Step 1 flips q3. When will the ancilla first read 1?

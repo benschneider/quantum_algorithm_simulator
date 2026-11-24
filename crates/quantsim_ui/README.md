@@ -1,7 +1,7 @@
 # quantsim_ui
 
-[![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-informational?style=flat-square)](../../COPYRIGHT.md)
-[![Rust](https://img.shields.io/badge/Rust-1.87.0-orange?logo=rust)](rust-toolchain)
+[![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-informational?style=flat-square)](https://github.com/benschneider/quantum_algorithm_simulator/blob/v0.4.0/COPYRIGHT.md)
+[![Rust](https://img.shields.io/badge/Rust-1.87.0-orange?logo=rust)](https://github.com/benschneider/quantum_algorithm_simulator/blob/v0.4.0/crates/quantsim_ui/rust-toolchain)
 [![WASM](https://img.shields.io/badge/Target-WASM-563d7c?logo=webassembly&logoColor=white)]
 
 A quantum circuit editor built with `egui` for the desktop and WebAssembly. Build gates on the timeline, inspect their physical positions in **2D layout**, or follow a wire through successive timesteps in **3D stack**.
@@ -23,9 +23,11 @@ Try the application online: https://benschneider.github.io/quantum_algorithm_sim
 
 ## Building and Running
 
+To embed the editor in a Rust application, add `quantsim_ui = "0.4"` to your dependencies and import `quantsim_ui::QCSimApp`. To build the browser app from source, use the repository checkout below.
+
 ### Prerequisites
 
-- Rust 1.87.0 and the `wasm32-unknown-unknown` target for the web build, as specified in the [UI toolchain](rust-toolchain)
+- Rust 1.87.0 and the `wasm32-unknown-unknown` target for the web build, as specified in the [UI toolchain](https://github.com/benschneider/quantum_algorithm_simulator/blob/v0.4.0/crates/quantsim_ui/rust-toolchain)
 - Trunk (for WASM builds)
 
 ### Local Development
@@ -83,7 +85,7 @@ The application consists of several key panels:
 - Up to 21 wires, **Joint state** lists the populated basis states above the display threshold. For wider circuits, **Joint samples** summarizes 1,024 shots and **Wire readout** gives each wire’s probability directly from the simulated state.
 - Open the estimated peak RAM beside **Run** to set **Warn above** in MiB. The estimate covers simulation buffers. A warning still lets you run the circuit.
 
-In this checkout, **File → Load Template** includes two editable wide circuits, **phase echo 512** and **grouped blocks 1024**. **MPS ladder echo 256** opens a separate bond-cap experiment. Its browser view shows the recorded return curve, and its desktop **Run echo** button executes the selected cap. [Wide circuit walkthroughs](assets/docs/tutorials/template_guide.md#try-a-wider-circuit)
+**File → Load Template** includes two editable wide circuits, **phase echo 512** and **grouped blocks 1024**. **MPS ladder echo 256** opens a separate bond-cap experiment. Its browser view shows the recorded return curve, and its desktop **Run echo** button executes the selected cap. [Wide circuit walkthroughs](https://github.com/benschneider/quantum_algorithm_simulator/blob/v0.4.0/crates/quantsim_ui/assets/docs/tutorials/template_guide.md#try-a-wider-circuit)
 
 #### Learning Tools
 - Interactive tutorials covering quantum concepts
@@ -113,7 +115,7 @@ See the main repository for contribution guidelines.
 
 Licensed under either of
 
-- Apache License, Version 2.0 ([LICENSE-APACHE](../../LICENSE-APACHE) or https://www.apache.org/licenses/LICENSE-2.0)
-- MIT license ([LICENSE-MIT](../../LICENSE-MIT) or https://opensource.org/licenses/MIT)
+- Apache License, Version 2.0 ([LICENSE-APACHE](https://github.com/benschneider/quantum_algorithm_simulator/blob/v0.4.0/LICENSE-APACHE) or https://www.apache.org/licenses/LICENSE-2.0)
+- MIT license ([LICENSE-MIT](https://github.com/benschneider/quantum_algorithm_simulator/blob/v0.4.0/LICENSE-MIT) or https://opensource.org/licenses/MIT)
 
 at your option.
