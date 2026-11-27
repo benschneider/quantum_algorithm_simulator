@@ -250,3 +250,42 @@ fn wide_slice_handles_fixed_and_varying_high_bits() {
         );
     }
 }
+
+#[test]
+fn phase_and_readout_cross_packed_word_boundaries() {
+    use num_complex::Complex64;
+    use quantsim_core::BasisIndex;
+    use Gate::{SqrtZ, CX, H, Y, Z};
+
+    let one = BasisIndex::from(1u8);
+    let mut circuit = Circuit::new(129);
+    circuit.steps = vec![
+        vec![op(Y, &[0]), op(H, &[63])],
+        vec![op(SqrtZ, &[63])],
+        vec![op(CX, &[63, 64])],
+        vec![op(CX, &[64, 128])],
+        vec![op(Z, &[64])],
+    ];
+
+    let state = circuit.run_stabilizer_prefix(circuit.steps.len()).unwrap();
+    let view = state.amplitude_view();
+    let stride = &one << 63usize;
+    let other = &one | &stride | (&one << 64usize) | (&one << 128usize);
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    assert_eq!(view.basis_slice_wide(), (one.clone(), stride));
+    assert!((view.amplitude_wide(&one).unwrap() - half).norm() < 1e-15);
+    assert!((view.amplitude_wide(&other).unwrap() + Complex64::I * half).norm() < 1e-15);
+    for wire in 0..129 {
+        let expected = match wire {
+            0 => 1.0,
+            63 | 64 | 128 => 0.5,
+            _ => 0.0,
+        };
+        assert_eq!(state.probability_one(wire), Some(expected));
+        assert_eq!(view.probability_one(wire), Some(expected));
+    }
+    let shots = view.sample_wide(64, 42);
+    assert!(shots.contains(&one) && shots.contains(&other));
+    assert!(shots.iter().all(|shot| shot == &one || shot == &other));
+    assert_eq!(state.sample_wide(64, 42), shots);
+}

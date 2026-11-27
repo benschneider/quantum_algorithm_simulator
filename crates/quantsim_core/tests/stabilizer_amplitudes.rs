@@ -113,3 +113,89 @@ fn full_rank_normalization_works_at_64_and_128_wires() {
         }
     }
 }
+
+#[test]
+fn packed_row_reduction_preserves_phase_and_seeded_order_across_words() {
+    use quantsim_core::BasisIndex;
+
+    let mut circuit = Circuit::new(129);
+    circuit.initial_preps[63] = Some(QubitPrep::One);
+    circuit.steps = vec![
+        vec![gate(Gate::H, &[0]), gate(Gate::H, &[64])],
+        vec![gate(Gate::SqrtZ, &[0]), gate(Gate::SqrtZ, &[64])],
+        vec![gate(Gate::CX, &[0, 128])],
+        vec![gate(Gate::CX, &[64, 128])],
+        vec![gate(Gate::SqrtZ, &[128])],
+        vec![gate(Gate::X, &[128])],
+    ];
+    let view = circuit
+        .run_stabilizer_prefix(circuit.steps.len())
+        .unwrap()
+        .amplitude_view();
+
+    // The two X generators share q128's pivot. Their product preserves
+    // the lower parity constraint and the relative minus sign.
+    let address = |a: bool, b: bool| {
+        (BasisIndex::from(1u8) << 63usize)
+            | BasisIndex::from(u8::from(a))
+            | (BasisIndex::from(u8::from(b)) << 64usize)
+            | (BasisIndex::from(u8::from(!(a ^ b))) << 128usize)
+    };
+    assert_eq!(view.reference_index_wide(), address(true, false));
+    for a in [false, true] {
+        for b in [false, true] {
+            let expected = if a || b { 0.5 } else { -0.5 };
+            assert_eq!(view.amplitude_wide(&address(a, b)), Some(expected.into()));
+        }
+    }
+
+    let mut rng = StdRng::seed_from_u64(42);
+    let expected: Vec<_> = (0..32).map(|_| address(rng.gen(), rng.gen())).collect();
+    assert_eq!(view.sample_wide(32, 42), expected);
+}
+
+#[test]
+fn crowded_columns_keep_the_reference_and_sample_order_after_transpose() {
+    use quantsim_core::BasisIndex;
+
+    let mut circuit = Circuit::new(129);
+    circuit.initial_preps[..64].fill(Some(QubitPrep::Plus));
+    circuit.initial_preps[127] = Some(QubitPrep::One);
+    circuit.steps.push(vec![gate(Gate::SqrtZ, &[63])]);
+    for control in 0..64 {
+        circuit.steps.push(vec![gate(Gate::CX, &[control, 128])]);
+    }
+    circuit.steps.push(vec![gate(Gate::X, &[128])]);
+    let view = circuit
+        .run_stabilizer_prefix(circuit.steps.len())
+        .unwrap()
+        .amplitude_view();
+
+    // The final column contains all 64 X generators. The fixed wire forces
+    // a nonzero reference, and the complemented parity fixes wire 128.
+    let address = |bits: u64| {
+        let high = u8::from(bits.count_ones() % 2 == 0);
+        BasisIndex::from(bits)
+            | (BasisIndex::from(1u8) << 127usize)
+            | (BasisIndex::from(high) << 128usize)
+    };
+    assert_eq!(view.reference_index_wide(), address(1));
+    let amplitude = 2.0f64.powi(-32);
+    assert_eq!(view.amplitude_wide(&address(0)), Some(amplitude.into()));
+    assert_eq!(
+        view.amplitude_wide(&address(1 << 63)),
+        Some(Complex64::I * amplitude)
+    );
+    assert_eq!(view.amplitude(1), Some(Complex64::ZERO));
+
+    let mut rng = StdRng::seed_from_u64(42);
+    let expected: Vec<_> = (0..16)
+        .map(|_| {
+            let bits = (0..64).fold(0, |bits, wire| {
+                bits | (u64::from(rng.gen::<bool>()) << wire)
+            });
+            address(bits)
+        })
+        .collect();
+    assert_eq!(view.sample_wide(16, 42), expected);
+}

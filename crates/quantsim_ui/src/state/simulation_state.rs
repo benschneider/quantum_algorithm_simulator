@@ -140,12 +140,13 @@ impl SimulationState {
     }
 
     pub(crate) fn from_stabilizer(state: &StabilizerState, wires: usize) -> Self {
+        let view = state.amplitude_view();
         Self::from_samples(
-            (0..wires).map(|wire| state.probability_one(wire)),
-            |shots, seed| state.sample(shots, seed),
-            |shots, seed| state.sample_wide(shots, seed),
+            (0..wires).map(|wire| view.probability_one(wire)),
+            |shots, seed| view.sample(shots, seed),
+            |shots, seed| view.sample_wide(shots, seed),
         )
-        .with_amplitudes(CompactAmplitudes::Stabilizer(state.amplitude_view()))
+        .with_amplitudes(CompactAmplitudes::Stabilizer(view))
     }
 
     pub(crate) fn from_product(state: ProductState, wires: usize) -> Self {

@@ -27,11 +27,107 @@ The runner builds the core example in native Cargo release mode (`--locked`, `op
 
 The checked-in data came from an **Apple M1 Max** (10 cores, 32 GB unified memory, MacBookPro18,2), macOS 27.2.1 (26B131), with `rustc 1.99.1` (`58cf8f9c3`, aarch64-apple-darwin, LLVM 23.1.1) and Cargo 1.99.1. The base Git commit is `64b5c5a2a3ab54703013e5e999c51c3326d4a546`. The baseline includes working-tree changes to dense readout normalization and an experimental MPS chain. To reproduce the original dataset, start with a clean tree at that commit, copy the four Rust modules in `crates/quantsim_core/examples/audit_benchmark/` to the same paths, then apply `audited-source.patch` with `git apply`. The patch restores the original dense kernel, MPS chain, benchmark entry point and Python runner. All 36 input hashes were checked against this reconstruction. The commands above on the current checkout build the updated experiment. [Baseline patch](audited-source.patch) · [Original input hashes](metadata.json)
 
+### Packed tableau and amplitude readout replay
+
+The runner writes `tableau-readout.csv` for each completed tableau case in
+addition to the original evolution-only `benchmark.csv`. Each readout
+process measures one evolution, one amplitude-index build, and 2,048 basis
+amplitude lookups on that index. It prepares the existing correctness probe
+addresses before timing and cycles through them in the same order on both
+builds. The lookup time is for the whole batch. The end-to-end timer starts
+with tableau evolution and ends after the final lookup. Sampling and editor
+rendering are outside the measurement. Readout runs have their own process
+peaks so the original evolution-only memory metric remains comparable.
+
+To record a contemporaneous readout baseline, export the pre-packed source
+(`bd7dce3`) to a scratch directory, copy in the current
+`examples/audit_benchmark.rs`, and restore the old tableau payload estimate
+in that scratch copy. The original archive already contains evolution times.
+It did not time readout, so the old readout phases require a fresh build.
+
+```sh
+replay_dir="$PWD/target/audit-packed-replay"
+before_core="$replay_dir/before-source/crates/quantsim_core"
+mkdir -p "$replay_dir/before-source"
+git archive bd7dce3 crates/quantsim_core | tar -x -C "$replay_dir/before-source"
+printf '\n[workspace]\n' >> "$before_core/Cargo.toml"
+sed 's/StabilizerState::packed_payload_bytes(n)/2 * n * (2 * 8 * n.div_ceil(64) + 1)/' \
+  crates/quantsim_core/examples/audit_benchmark.rs > "$before_core/examples/audit_benchmark.rs"
+CARGO_TARGET_DIR="$replay_dir/before-target" cargo build --release --locked --offline \
+  --manifest-path "$before_core/Cargo.toml" --example audit_benchmark
+CARGO_TARGET_DIR="$replay_dir/current-target" \
+  python3 docs/benchmarks/run.py --offline --out "$replay_dir" \
+  --before-binary "$replay_dir/before-target/release/examples/audit_benchmark"
+python3 docs/benchmarks/compare-audit.py "$replay_dir"
+```
+
+The comparison writes side-by-side medians in `evolution-comparison.csv`
+(archived audit and replay) and `readout-comparison.csv` (fresh pre-packed
+and packed runs). Use a different replay directory to retain earlier output.
+
+The November 27, 2026 gate-packing replay used the same Apple M1 Max as
+the archived audit and still built the amplitude index from unpacked rows. Selected tableau cases below show the median of three fresh native
+release processes per implementation. All times are in microseconds.
+
+| Circuit | Evolution, before → packed | Index build, before → packed | 2,048 lookups, before → packed | End to end, before → packed |
+| --- | ---: | ---: | ---: | ---: |
+| GHZ 128 forward | 54.4 → 14.0 | 45.9 → 47.8 | 11.4 → 11.5 | 111.7 → 74.5 |
+| GHZ 512 forward | 493.4 → 46.0 | 765.8 → 776.0 | 10.7 → 11.3 | 1,270.0 → 833.7 |
+| GHZ 1,024 forward | 2,728.4 → 111.0 | 3,060.5 → 3,111.5 | 11.0 → 10.3 | 5,874.8 → 3,237.9 |
+| GHZ 1,024 forward and reverse | 5,093.8 → 158.0 | 650.5 → 674.0 | 8.3 → 7.7 | 5,752.9 → 832.4 |
+| Sycamore-layout phase echo 53 | 27.0 → 7.7 | 4.2 → 4.8 | 50.5 → 49.4 | 82.3 → 63.9 |
+
+For the 1,024-qubit forward GHZ, constructing the index took about 96% of
+the packed run. The reversal restores the zero state and yields a cheaper
+index on this circuit, so more of the evolution improvement carries through
+to the end-to-end result. The forward GHZ peak requested heap
+above the prepared workload and probe addresses rose from 436 to 643 KiB.
+
+### Direct packed amplitude indexing
+
+A follow-up reran all 32 tableau readout cases with the same 2,048 probe
+lookups. Both builds used packed gate evolution. The earlier build unpacked
+stabilizers before elimination. That build eliminated on packed columns and materialized only the rows
+used to translate between supported outcomes.
+If zero satisfies all diagonal constraints, it can skip diagonal elimination.
+
+For the 1,024-qubit forward GHZ, index construction fell from **3,185 to
+43.7 µs**, and end-to-end time fell from **3,314 to 167 µs**. The same
+1,024-qubit circuit followed by its inverse went from **846 to 201 µs** end
+to end. Peak requested heap for forward GHZ rose from **643 to 770 KiB**
+above the prepared workload and probe addresses.
+
+A separate nine-circuit replay used the same input files as the Stim
+comparison. Scrambled H/S/CX cases with 128–1,024 qubits took 5–9% longer
+end to end with the direct packed index. The 2,048-qubit case was nearly
+flat. The two Quantsim builds agreed bit for bit on the checked amplitudes
+and in order on 64 seeded shots from each circuit. Stim time in that
+comparison covers tableau evolution.
+
+### Packed row elimination for crowded columns
+
+The column implementation applies each dense pivot across many qubit
+columns, repeatedly reading target mask words and updating the phase
+planes. The tuned implementation checks the density of three X columns
+at widths of 64 or more. When any sampled column is at least one-eighth
+full, it transposes the packed stabilizer half in 64×64 tiles and
+eliminates on contiguous packed rows. For each target row one loop updates
+its X and Z words and accumulates the phase parity. Sparse GHZ states
+continue through the column implementation.
+
+In a fresh run of the same nine circuits, the tuned index lowered
+end-to-end time by **8–21%** across the four scrambled cases relative to
+the column-only implementation. At 1,024 qubits the index build fell from
+**11.15 to 6.14 ms**, and the run fell from **25.42 to 20.18 ms**.
+The 1,024- and 4,096-qubit GHZ runs retained approximately **18× and 43×**
+speedups over the unpacked-index baseline. All three builds produced the
+same inspected amplitudes and ordered seeded shots.
+
 ## What the backends implement
 
 | Path | Implemented algorithm and scope | Literature relationship |
 |---|---|---|
-| Stabilizer tableau | [`Circuit::run_stabilizer_prefix` and `CliffordOperation::decode`](../../crates/quantsim_core/src/core/stabilizer.rs#L43) admit H, S, X, Y, Z and CX with per-wire preparations. [`StabilizerState::zero`, `h`, `s`, `cx`, `Pauli::multiply`](../../crates/quantsim_core/src/core/stabilizer/tableau.rs#L24) maintain $n$ stabilizer and $n$ destabilizer rows as variable-width BigUint X/Z masks with phase modulo four, using the convention $i^p X^x Z^z$. [`amplitude_view`, `echelon`, `amplitude_wide`, `sample_indices`](../../crates/quantsim_core/src/core/stabilizer/tableau/amplitudes.rs#L22) eliminate over GF(2), solve diagonal support constraints, and use X translations to reconstruct relative phases and sample uniform affine support. The amplitude view fixes a global phase. The tableau stores $O(n^2)$ bits in the worst case. | Direct Aaronson–Gottesman tableau representation and Clifford conjugation. The non-destructive amplitude index and sampling implementation are repository-specific. Dehaene–De Moor describes related affine support and phase structure. |
+| Stabilizer tableau | [`Circuit::run_stabilizer_prefix`](../../crates/quantsim_core/src/core/stabilizer.rs#L43) admits H, S, X, Y, Z and CX with per-wire preparations. The [current tableau](../../crates/quantsim_core/src/core/stabilizer/tableau.rs#L29) packs the X, Z and modulo-four phase bits across rows in 64-bit words, using the convention $i^p X^x Z^z$. For [amplitude and sample readout](../../crates/quantsim_core/src/core/stabilizer/tableau/amplitudes.rs#L22), it eliminates over GF(2) through the [packed column path](../../crates/quantsim_core/src/core/stabilizer/tableau/index.rs) for sparse inputs and [packed row path](../../crates/quantsim_core/src/core/stabilizer/tableau/index/rows.rs) when the sampled X columns are crowded. It materializes Pauli masks for the X pivots that translate between supported outcomes. Diagonal constraints fix the reference outcome and the X pivots provide relative phases and the sample support. The amplitude view fixes a global phase. The archived timings below used variable-width BigUint masks per row. | Aaronson–Gottesman forward tableau and Clifford conjugation. The non-destructive amplitude index and sampling implementation are repository-specific. Dehaene–De Moor describes related affine support and phase structure. |
 | Independent product | [`Wire::apply_single`, `ProductState::apply`, `amplitude_from_bits`](../../crates/quantsim_core/src/core/product_state.rs#L84) store two complex f64 amplitudes per wire. Single-wire matrices generally come from the f32 registry, are widened, and the output pair is normalized. SWAP reorders wires. Selected CX and controlled phase operations reduce by certified basis controls or an X-eigenstate target. Product amplitudes are products of local entries and joint samples use independent wire draws. State storage is $O(n)$. | Direct tensor-product evolution for a restricted admission set. Jozsa–Linden and Vidal provide related theory about restricted entanglement. |
 | Dynamic groups | [`GroupedState::join`, `apply_phase`, `apply`](../../crates/quantsim_core/src/core/grouped.rs#L173) keep disjoint factors and form a Kronecker product of the operand factors when required. Single wires are inline. A width-$k$ grouped factor stores $2^k$ complex f64 entries. Ordinary built-in gates use f32 coefficients widened to f64 and normalize the whole factor. Fixed controls, phase kickback and SWAP relabeling can avoid merges. [`Factor::apply_matrix`](../../crates/quantsim_core/src/core/grouped.rs#L62) gathers fixed-arity local inputs on the stack and writes back in place. | Direct tensor-product factorization and local state-vector updates. Jozsa–Linden is related bounded-block theory. The implementation follows the circuit order and searches only singleton cuts. |
 | Separability and splitting | [`Factor::split_singleton`](../../crates/quantsim_core/src/core/grouped/split.rs#L15) tests the rank of a $2\times 2^{k-1}$ wire-versus-rest unfolding. It chooses a largest-amplitude pivot, computes a complex row ratio and requires exact floating-point equality for every paired entry. [`split_singletons`](../../crates/quantsim_core/src/core/grouped/split.rs#L6) repeats a successful peel after eligible multi-wire operations. The search is restricted to singleton cuts and exact stored equality. One failed sweep can cost $O(k2^k)$ complex comparisons for a $k$-wire factor. [`Wire::basis_bit`, `x_minus`, `from_factor`](../../crates/quantsim_core/src/core/product_state.rs#L20) add an exact amplitude predicate and a gate-history certificate for control simplification. Numerically recovered factors start uncertified. | Direct rank-one pure-state separability criterion, equivalent in exact arithmetic to Schmidt rank one at that cut. The pivot test and split policy are local implementation choices. |
@@ -68,7 +164,7 @@ The four 1,024-wire families use the grid of 8, 16, 24, 32, 50, 64, 128, 256, 51
 
 - **Requested live heap** is the concurrent sum of live requested Rust `GlobalAlloc` bytes. `peak_live_heap_bytes` includes the already-built circuit during the timed interval. `peak_live_heap_above_baseline_bytes` subtracts the live heap just before that interval. `process_peak_live_heap_bytes` also includes circuit construction up to the end of simulation. The allocator tracks a successful realloc as a logical replacement. Allocator-internal copies, size-class padding, stacks and non-Rust allocations fall outside this metric.
 - **Process peak RSS** is the OS high-water mark from `wait4` for that measurement child. It includes resident code, runtime and the circuit, and is reported in bytes after platform conversion. Separate correctness processes keep full-vector reference checks and MPS contractions outside the heap, RSS and timing rows.
-- **Estimated peak state bytes** models the largest persistent numerical payload during backend execution. Product uses `32 × n`. Tableau uses `2n × (16 × ceil(n/64) + 1)` for a fixed-width packed model with one phase byte per row. Grouped uses `16 × Σ 2^k` at the schedule's maximum factor payload, excluding simultaneous old/new buffers. Dense includes the returned probability vector at peak, `12 × 2^n`. MPS scans the retained tensors after each gate and uses `16 × Σ 4χ_leftχ_right` at peak. These models omit descriptor and temporary workspace overhead. They differ from the UI's [major-buffer estimate](../../crates/quantsim_ui/src/state/memory_estimate.rs#L17), which includes UI buffers and previous-run state.
+- **Estimated peak state bytes** models the largest persistent numerical payload during backend execution. Product uses `32 × n`. The archived tableau estimates use `2n × (16 × ceil(n/64) + 1)`. Current runs report the packed tableau payload, `32 × (n + 1) × ceil(n/64)`, excluding the amplitude index. Grouped uses `16 × Σ 2^k` at the schedule's maximum factor payload, excluding simultaneous old/new buffers. Dense includes the returned probability vector at peak, `12 × 2^n`. MPS scans the retained tensors after each gate and uses `16 × Σ 4χ_leftχ_right` at peak. These models omit descriptor and temporary workspace overhead. They differ from the UI's [major-buffer estimate](../../crates/quantsim_ui/src/state/memory_estimate.rs#L17), which includes UI buffers and previous-run state.
 - **Theoretical dense storage** is exactly `8 × 2^n` bytes for `Complex<f32>` and `16 × 2^n` bytes for `Complex<f64>`. It means one vector only. At 24 qubits that is 128/256 MiB, at 32 it is 32/64 GiB, and at 256 it is $2^{259}/2^{260}$ bytes. The CSV stores these as exact decimal integers, including the 1,024-qubit entries.
 - **Execution time** is wall time inside the process for backend initialization and execution. Dense includes preparation and final probabilities. The compact paths include native prefix validation. The MPS includes gate-matrix construction and the read-only post-gate storage scan. Input-circuit construction, process startup, oracle work and UI dispatch/rendering are out of scope. Plots show the median with observed min–max ranges where marks are large enough to see. The machine was used as a normal workstation, so the small timing ranges are descriptive.
 - **Counts and sizes** use authored operations and nonempty scheduled columns. `authored_columns` retains empty columns and `input_prep_gates` records the two QFT basis preparations separately. `largest_dense_subsystem` is the largest state-vector width during execution. Grouped peaks follow the annotated workload schedule and are verified against the actual completed forward prefix. Zero means no dense subsystem vector. `final_largest_factor` and MPS `peak_bond` report the corresponding representation-specific quantities.

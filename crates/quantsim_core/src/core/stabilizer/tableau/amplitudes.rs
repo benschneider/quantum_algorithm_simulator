@@ -1,7 +1,7 @@
-use super::{parity, Pauli, StabilizerState};
+use super::{index, parity, Pauli, StabilizerState};
 use crate::BasisIndex;
 use num_complex::Complex64;
-use num_traits::{One, Zero};
+use num_traits::One;
 use rand::{rngs::StdRng, Rng, SeedableRng};
 
 /// A read-only index of the amplitudes of a pure stabilizer state. The tableau
@@ -17,66 +17,39 @@ pub struct StabilizerAmplitudes {
 }
 
 impl StabilizerState {
-    /// Indexes the tableau once for repeated amplitude queries. Construction
-    /// uses O(n²) packed row operations and O(n) rows of storage for n wires.
+    /// Indexes the packed tableau once for repeated amplitude queries.
     pub fn amplitude_view(&self) -> StabilizerAmplitudes {
-        let wires = self.rows.len() / 2;
-        let mut rows = self.rows[wires..].to_vec();
-        // Each independent X mask translates between two supported outcomes.
-        // Eliminating X leaves diagonal stabilizers that constrain the support.
-        let rank = echelon(&mut rows, (0..wires).rev(), |row| &row.x);
-        let constraints = &mut rows[rank..];
-        echelon(constraints, 0..wires, |row| &row.z);
-
-        // For a diagonal row, (-1)^(z·b) must match its sign. Each equation
-        // determines its lowest bit from higher bits. Back-substitution with
-        // free bits set to zero gives the smallest supported basis index.
-        let mut reference = BasisIndex::zero();
-        for row in constraints.iter().rev() {
-            debug_assert!(row.x.is_zero() && !row.z.is_zero() && row.phase % 2 == 0);
-            if parity(&reference, &row.z) != row.phase / 2 {
-                reference.set_bit(
-                    row.z.trailing_zeros().expect("independent constraint"),
-                    true,
-                );
-            }
-        }
-        rows.truncate(rank);
+        let (reference, translations) = index::build(self);
         StabilizerAmplitudes {
-            wires,
+            wires: self.wires,
             reference,
-            magnitude: (-0.5 * rank as f64).exp2(),
-            translations: rows,
+            magnitude: (-0.5 * translations.len() as f64).exp2(),
+            translations,
         }
     }
 }
 
 // Eliminate below each pivot by multiplying commuting stabilizers. Keeping
 // full Pauli rows here preserves all signs and phases under the row operations.
-fn echelon(
-    rows: &mut [Pauli],
-    wires: impl Iterator<Item = usize>,
-    component: impl Fn(&Pauli) -> &BasisIndex,
-) -> usize {
+fn echelon_x(rows: &mut [Pauli], wires: usize) {
     let mut rank = 0;
-    for wire in wires {
+    for wire in 0..wires {
         if rank == rows.len() {
             break;
         }
         let wire = wire as u64;
-        let Some(offset) = rows[rank..].iter().position(|row| component(row).bit(wire)) else {
+        let Some(offset) = rows[rank..].iter().position(|row| row.x.bit(wire)) else {
             continue;
         };
         rows.swap(rank, rank + offset);
         let (pivot, rest) = rows[rank..].split_first_mut().unwrap();
         for row in rest {
-            if component(row).bit(wire) {
+            if row.x.bit(wire) {
                 row.multiply(pivot);
             }
         }
         rank += 1;
     }
-    rank
 }
 
 impl StabilizerAmplitudes {
@@ -165,6 +138,21 @@ impl StabilizerAmplitudes {
         })
     }
 
+    /// Sample this indexed state with inline outcomes for registers up to 128 wires.
+    ///
+    /// # Panics
+    /// For wider registers, use [`Self::sample_wide`].
+    pub fn sample(&self, shots: u32, seed: u64) -> Vec<u128> {
+        assert!(
+            self.wires <= u128::BITS as usize,
+            "use sample_wide for registers wider than 128 wires"
+        );
+        self.sample_indices(seed)
+            .take(shots as usize)
+            .map(|bits| u128::try_from(bits).expect("wire count fits in u128"))
+            .collect()
+    }
+
     /// Sample the support of this indexed state, preserving all wires in each shot.
     pub fn sample_wide(&self, shots: u32, seed: u64) -> Vec<BasisIndex> {
         self.sample_indices(seed).take(shots as usize).collect()
@@ -172,9 +160,9 @@ impl StabilizerAmplitudes {
 
     /// Low-to-high pivots are precisely the wires whose conditional readout is
     /// random. Draw these physical bits in order, as for successive Z measurements.
-    pub(super) fn sample_indices(&self, seed: u64) -> impl Iterator<Item = BasisIndex> + '_ {
+    fn sample_indices(&self, seed: u64) -> impl Iterator<Item = BasisIndex> + '_ {
         let mut rows = self.translations.clone();
-        echelon(&mut rows, 0..self.wires, |row| &row.x);
+        echelon_x(&mut rows, self.wires);
         let pivots: Vec<_> = rows
             .into_iter()
             .map(|row| {

@@ -27,8 +27,10 @@ use quantsim_core::{
     BasisIndex,
 };
 use serde_json::{json, Value};
-use std::{error::Error, time::Instant};
+use std::{error::Error, hint::black_box, time::Instant};
 use workloads::Workload;
+
+const LOOKUP_COUNT: usize = 2_048;
 
 enum State {
     Product(ProductState),
@@ -64,7 +66,7 @@ fn simulate(
             let state = circuit
                 .run_stabilizer_prefix(depth)
                 .map_err(compact_error)?;
-            let bytes = 2 * n * (2 * 8 * n.div_ceil(64) + 1);
+            let bytes = StabilizerState::packed_payload_bytes(n);
             (
                 State::Tableau(state),
                 json!({"estimated_peak_state_bytes":bytes,"largest_dense_subsystem":0}),
@@ -392,7 +394,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let [mode, name, width, backend, variant, cap, extra @ ..] = args.as_slice() else {
         return Err(
-            "usage: audit_benchmark <measure|verify> FAMILY QUBITS BACKEND VARIANT BOND_CAP [TENSOR_BUDGET_KiB]".into(),
+            "usage: audit_benchmark <measure|verify|readout> FAMILY QUBITS BACKEND VARIANT BOND_CAP [TENSOR_BUDGET_KiB]".into(),
         );
     };
     let n = width.parse::<usize>()?;
@@ -420,6 +422,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         );
     }
     let workload = workloads::build(name, n, variant);
+    let probes = if mode == "readout" {
+        if backend != "tableau" {
+            return Err("readout requires the tableau backend".into());
+        }
+        reference::probes(n, &workload.target)
+    } else {
+        Vec::new()
+    };
     let steps = &workload.circuit.steps;
     let prep_gates = usize::from(name == "qft") * 2;
     let setup_peak = heap::peak();
@@ -445,6 +455,33 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     if mode == "verify" {
         println!("{}", verify(&workload, &state, name, backend, cap));
+    } else if mode == "readout" {
+        let State::Tableau(state) = state else {
+            unreachable!("readout requires the tableau backend");
+        };
+        let index_start = Instant::now();
+        let view = state.amplitude_view();
+        let index_elapsed = index_start.elapsed();
+        let lookup_start = Instant::now();
+        for probe in probes.iter().cycle().take(LOOKUP_COUNT) {
+            black_box(view.amplitude_wide(black_box(probe)).unwrap());
+        }
+        let lookup_elapsed = lookup_start.elapsed();
+        let total = start.elapsed();
+        let peak = heap::peak();
+        println!(
+            "{}",
+            json!({
+                "status": "ok",
+                "evolution_ns": elapsed.as_nanos() as u64,
+                "index_build_ns": index_elapsed.as_nanos() as u64,
+                "lookup_batch_ns": lookup_elapsed.as_nanos() as u64,
+                "end_to_end_ns": total.as_nanos() as u64,
+                "lookup_count": LOOKUP_COUNT,
+                "probe_list_length": probes.len(),
+                "peak_live_heap_above_baseline_bytes": peak - baseline,
+            })
+        );
     } else if mode == "measure" {
         output["status"] = json!("ok");
         output["gates"] = json!(steps.iter().map(Vec::len).sum::<usize>());
@@ -458,7 +495,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         output["peak_live_heap_above_baseline_bytes"] = json!(peak - baseline);
         println!("{output}");
     } else {
-        return Err("expected measure or verify".into());
+        return Err("expected measure, verify, or readout".into());
     }
     Ok(())
 }
