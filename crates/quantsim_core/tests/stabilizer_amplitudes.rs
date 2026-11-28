@@ -94,6 +94,31 @@ fn imaginary_ghz_and_a_high_bit_slice_are_addressable() {
 }
 
 #[test]
+fn singleton_support_preserves_wide_lookup_and_seeded_shots() {
+    use quantsim_core::BasisIndex;
+
+    let mut circuit = Circuit::new(129);
+    circuit.initial_preps[128] = Some(QubitPrep::One);
+    circuit.steps.push(vec![gate(Gate::SqrtZ, &[128])]);
+    let view = circuit.run_stabilizer_prefix(1).unwrap().amplitude_view();
+
+    let supported = BasisIndex::from(1u8) << 128usize;
+    let miss = &supported | BasisIndex::from(1u8);
+    let outside = &supported << 1usize;
+    let queries = [miss, supported.clone(), outside, supported.clone()];
+    let expected = [
+        Some(Complex64::ZERO),
+        Some(Complex64::ONE),
+        None,
+        Some(Complex64::ONE),
+    ];
+    for (query, amplitude) in queries.iter().zip(expected) {
+        assert_eq!(view.amplitude_wide(query), amplitude);
+    }
+    assert_eq!(view.sample_wide(16, 53), vec![supported; 16]);
+}
+
+#[test]
 fn full_rank_normalization_works_at_64_and_128_wires() {
     for (wires, ones) in [(64, u128::from(u64::MAX)), (128, u128::MAX)] {
         let mut circuit = Circuit::new(wires);

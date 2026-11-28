@@ -102,6 +102,13 @@ impl StabilizerAmplitudes {
         if index.bits() > self.wires as u64 {
             return None;
         }
+        if self.translations.is_empty() {
+            return Some(if index == &self.reference {
+                Complex64::ONE
+            } else {
+                Complex64::ZERO
+            });
+        }
         let mut from = self.reference.clone();
         let mut phase = 0u8;
         for row in &self.translations {
