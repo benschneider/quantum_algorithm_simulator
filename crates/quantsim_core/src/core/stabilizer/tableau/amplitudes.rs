@@ -1,4 +1,7 @@
-use super::{index, parity, Pauli, StabilizerState};
+use super::{
+    index::{self, Translations},
+    parity, Pauli, StabilizerState,
+};
 use crate::BasisIndex;
 use num_complex::Complex64;
 use num_traits::One;
@@ -13,43 +16,60 @@ pub struct StabilizerAmplitudes {
     wires: usize,
     reference: BasisIndex,
     magnitude: f64,
-    translations: Vec<Pauli>,
+    translations: Translations,
 }
 
 impl StabilizerState {
     /// Indexes the packed tableau once for repeated amplitude queries.
     pub fn amplitude_view(&self) -> StabilizerAmplitudes {
         let (reference, translations) = index::build(self);
+        let rank = match &translations {
+            Translations::Sparse(rows) => rows.len(),
+            Translations::Packed(rows) => rows.rank(),
+        };
         StabilizerAmplitudes {
             wires: self.wires,
             reference,
-            magnitude: (-0.5 * translations.len() as f64).exp2(),
+            magnitude: (-0.5 * rank as f64).exp2(),
             translations,
         }
     }
 }
 
-// Eliminate below each pivot by multiplying commuting stabilizers. Keeping
-// full Pauli rows here preserves all signs and phases under the row operations.
-fn echelon_x(rows: &mut [Pauli], wires: usize) {
+// Low X pivots determine sampling order. Only the support masks are needed.
+fn echelon_x(rows: &mut [BasisIndex], wires: usize) {
     let mut rank = 0;
     for wire in 0..wires {
         if rank == rows.len() {
             break;
         }
         let wire = wire as u64;
-        let Some(offset) = rows[rank..].iter().position(|row| row.x.bit(wire)) else {
+        let Some(offset) = rows[rank..].iter().position(|row| row.bit(wire)) else {
             continue;
         };
         rows.swap(rank, rank + offset);
         let (pivot, rest) = rows[rank..].split_first_mut().unwrap();
         for row in rest {
-            if row.x.bit(wire) {
-                row.multiply(pivot);
+            if row.bit(wire) {
+                *row ^= &*pivot;
             }
         }
         rank += 1;
     }
+}
+
+fn sparse_phase(rows: &[Pauli], reference: &BasisIndex, index: &BasisIndex) -> Option<u8> {
+    let mut from = reference.clone();
+    let mut phase = 0;
+    for row in rows {
+        let pivot = row.x.bits() - 1;
+        if from.bit(pivot) != index.bit(pivot) {
+            // i^p X^x Z^z maps |b> to i^p (-1)^(z·b) |b xor x>.
+            phase = (phase + row.phase + 2 * parity(&row.z, &from)) & 3;
+            from ^= &row.x;
+        }
+    }
+    (&from == index).then_some(phase)
 }
 
 impl StabilizerAmplitudes {
@@ -80,11 +100,12 @@ impl StabilizerAmplitudes {
 
     /// Bits below the stride are fixed throughout the support. A singleton uses stride one.
     pub fn basis_slice_wide(&self) -> (BasisIndex, BasisIndex) {
-        let low = self
-            .translations
-            .iter()
-            .filter_map(|row| row.x.trailing_zeros())
-            .min();
+        let low = match &self.translations {
+            Translations::Sparse(rows) => {
+                rows.iter().filter_map(|row| row.x.trailing_zeros()).min()
+            }
+            Translations::Packed(rows) => rows.first_varied_wire(),
+        };
         (
             self.reference.clone(),
             BasisIndex::one() << low.unwrap_or(0),
@@ -102,33 +123,51 @@ impl StabilizerAmplitudes {
         if index.bits() > self.wires as u64 {
             return None;
         }
-        if self.translations.is_empty() {
-            return Some(if index == &self.reference {
-                Complex64::ONE
-            } else {
-                Complex64::ZERO
-            });
-        }
-        let mut from = self.reference.clone();
-        let mut phase = 0u8;
-        for row in &self.translations {
-            let pivot = row.x.bits() - 1;
-            if from.bit(pivot) != index.bit(pivot) {
-                // i^p X^x Z^z maps |b> to i^p (-1)^(z·b) |b xor x>.
-                phase = (phase + row.phase + 2 * parity(&row.z, &from)) & 3;
-                from ^= &row.x;
+        let phase = match &self.translations {
+            Translations::Sparse(rows) if rows.is_empty() => {
+                return Some(if index == &self.reference {
+                    Complex64::ONE
+                } else {
+                    Complex64::ZERO
+                });
+            }
+            Translations::Sparse(rows) => sparse_phase(rows, &self.reference, index),
+            Translations::Packed(rows) => rows.phase(index),
+        };
+        Some(self.amplitude_from_phase(phase))
+    }
+
+    /// Look up amplitudes in input order. An out-of-range address returns
+    /// `None`, and an in-range address outside the support returns zero.
+    pub fn amplitudes_wide(&self, indices: &[BasisIndex]) -> Vec<Option<Complex64>> {
+        #[cfg(feature = "quadratic-stabilizer-index")]
+        if let Translations::Packed(rows) = &self.translations {
+            if let Some(phases) = rows.quadratic_batch(indices, self.wires) {
+                return indices
+                    .iter()
+                    .zip(phases)
+                    .map(|(index, phase)| {
+                        (index.bits() <= self.wires as u64)
+                            .then(|| self.amplitude_from_phase(phase))
+                    })
+                    .collect();
             }
         }
-        if &from != index {
-            return Some(Complex64::ZERO);
-        }
+        indices
+            .iter()
+            .map(|index| self.amplitude_wide(index))
+            .collect()
+    }
+
+    fn amplitude_from_phase(&self, phase: Option<u8>) -> Complex64 {
         let m = self.magnitude;
-        Some(match phase {
-            0 => Complex64::new(m, 0.0),
-            1 => Complex64::new(0.0, m),
-            2 => Complex64::new(-m, 0.0),
-            _ => Complex64::new(0.0, -m),
-        })
+        match phase {
+            None => Complex64::ZERO,
+            Some(0) => Complex64::new(m, 0.0),
+            Some(1) => Complex64::new(0.0, m),
+            Some(2) => Complex64::new(-m, 0.0),
+            Some(_) => Complex64::new(0.0, -m),
+        }
     }
 
     /// Each translation pairs supported outcomes of equal probability. A wire
@@ -137,11 +176,14 @@ impl StabilizerAmplitudes {
         if wire >= self.wires {
             return None;
         }
-        let wire = wire as u64;
-        Some(if self.translations.iter().any(|row| row.x.bit(wire)) {
+        let varied = match &self.translations {
+            Translations::Sparse(rows) => rows.iter().any(|row| row.x.bit(wire as u64)),
+            Translations::Packed(rows) => rows.varies(wire),
+        };
+        Some(if varied {
             0.5
         } else {
-            f32::from(u8::from(self.reference.bit(wire)))
+            f32::from(u8::from(self.reference.bit(wire as u64)))
         })
     }
 
@@ -168,16 +210,14 @@ impl StabilizerAmplitudes {
     /// Low-to-high pivots are precisely the wires whose conditional readout is
     /// random. Draw these physical bits in order, as for successive Z measurements.
     fn sample_indices(&self, seed: u64) -> impl Iterator<Item = BasisIndex> + '_ {
-        let mut rows = self.translations.clone();
+        let mut rows = match &self.translations {
+            Translations::Sparse(rows) => rows.iter().map(|row| row.x.clone()).collect(),
+            Translations::Packed(rows) => rows.x_masks(),
+        };
         echelon_x(&mut rows, self.wires);
         let pivots: Vec<_> = rows
             .into_iter()
-            .map(|row| {
-                (
-                    row.x.trailing_zeros().expect("independent translation"),
-                    row.x,
-                )
-            })
+            .map(|row| (row.trailing_zeros().expect("independent translation"), row))
             .collect();
         let mut rng = StdRng::seed_from_u64(seed);
         std::iter::repeat_with(move || {

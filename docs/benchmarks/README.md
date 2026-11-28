@@ -87,8 +87,8 @@ above the prepared workload and probe addresses rose from 436 to 643 KiB.
 
 A follow-up reran all 32 tableau readout cases with the same 2,048 probe
 lookups. Both builds used packed gate evolution. The earlier build unpacked
-stabilizers before elimination. That build eliminated on packed columns and materialized only the rows
-used to translate between supported outcomes.
+stabilizers before elimination. The direct index eliminated on packed columns
+and materialized only the rows used to translate between supported outcomes.
 If zero satisfies all diagonal constraints, it can skip diagonal elimination.
 
 For the 1,024-qubit forward GHZ, index construction fell from **3,185 to
@@ -122,6 +122,137 @@ the column-only implementation. At 1,024 qubits the index build fell from
 The 1,024- and 4,096-qubit GHZ runs retained approximately **18× and 43×**
 speedups over the unpacked-index baseline. All three builds produced the
 same inspected amplitudes and ordered seeded shots.
+
+### Packed amplitude lookup
+
+Dense readout retains the packed translation rows from elimination and
+indexes them by their highest X bit. Each lookup jumps to its highest
+unmatched bit and updates the packed outcome and phase together. Registers
+through 4,096 wires use a stack workspace. Wider registers use a heap
+workspace. Sparse states keep the earlier lookup path. Seeded sampling
+continues to draw in ascending physical-pivot order using the X masks.
+
+In the matched nine-circuit suite, the 2,048-qubit scrambled lookup batch
+fell from **40.86 to 19.74 ms** and the full run fell from **92.58 to
+71.43 ms**. The four scrambled cases improved **1.30–1.76×** end to end.
+GHZ medians stayed within about 5% of the previous build. The two builds
+matched all checked amplitude components bit for bit and all checked
+seeded shots in order. Stim timings in this suite cover evolution only.
+
+### Blocked elimination for wide dense indexes
+
+Dense X elimination at widths of 256 or more processes up to six pivots
+per block. It selects the pivots using byte-sized residuals, then
+precomputes the packed row product for each pivot pattern. A remaining
+row needs at most one full-width multiplication per block. Each product
+carries the exact modulo-four phase. The final rows and diagonal
+constraints use scalar elimination. Sparse circuits stay on the existing
+packed column path.
+
+In the nine-circuit replay, the 2,048-qubit scrambled index build fell
+from **38.54 to 19.78 ms** and end-to-end time fell from **59.76 to
+41.41 ms**. The 1,024-qubit scrambled run fell from **13.25 to 11.26
+ms** end to end. The GHZ medians stayed within 4% of their matched
+baseline. Checked amplitude values and seeded shot order matched.
+
+### Experimental quadratic phase index
+
+The opt-in Cargo feature `quadratic-stabilizer-index` reduces the X pivots
+above their rows for dense states with at most eight nonpivot wires. It
+uses those wires as parity constraints on the support and evaluates the
+relative phase as linear and quadratic terms in the chosen pivot bits.
+Sparse states use their existing index.
+
+A separate replay measures index construction and lookup for batches of
+1, 64, and 2,048 queries. The two address sequences use the audit's sparse
+probes and a seed-fixed stream of dense addresses, respectively. For
+2,048-qubit scrambled states and 2,048 lookups, total readout fell from
+**36.30 to 22.40 ms** on sparse addresses and **53.21 to 28.81 ms** on
+dense addresses. The additional construction took roughly 2.5 ms on
+this state, making the experimental path slower at batches of 1 and
+64. Both builds returned the same checked amplitude bits and seeded
+sample sequence.
+
+### Batched quadratic lookup over GF(2)
+
+`StabilizerAmplitudes::amplitudes_wide` returns amplitudes in input order.
+With `quadratic-stabilizer-index` enabled, large, mostly dense batches use
+Four Russians tables to multiply packed address panels by the quadratic
+phase matrix. Each lookup needs only the rowwise parity of that product
+against its address. The kernel accumulates those parities without storing
+an entire intermediate matrix. Small or mostly sparse batches use the
+scalar lookup. The dispatch tests at least 256 addresses and requires a
+majority of eight sampled addresses to have at least one quarter of the
+register bits set.
+
+On the 2,048-qubit scrambled circuit, 2,048 dense lookups fell from
+**6.23 to 1.48 ms**. Including index construction, the total fell from
+**28.19 to 23.53 ms**. The comparison materializes the same ordered
+output vector for both methods and excludes circuit evolution and address
+generation. Every checked amplitude and seeded sample matched.
+
+### Fused panel products and singleton readout
+
+A sweep of four- through eight-bit elimination panels kept the six-bit
+width for both passes. Panel entries now write the X and Z words and
+accumulate the phase parity directly from the inputs in place of copying
+the previous entry before updating it. In the November 28, 2026 replay,
+this lowered the four scrambled end-to-end medians by **1.7–5.3%**. On
+the 2,048-qubit dense batch it cut index construction from **22.24 to
+21.66 ms**. Lookup stayed near **1.5 ms**.
+
+A state with no translation rows has one supported address. The scalar
+lookup compares the requested address directly with that reference after
+checking bounds. On the 53-qubit Sycamore-layout phase echo, this cut
+2,048 amplitude reads from **70.5 to 10.8 µs** and the full run from
+**79.6 to 21.6 µs**. GHZ medians stayed within **1.8%** and scrambled
+medians within **0.2%** of their matched baselines.
+
+### Matched Clifford results after the singleton fast path
+
+The November 28, 2026 replay used the same nine circuits on the Apple
+M1 Max, Stim 1.16.0 (`e2fc1ec`), and a Quantsim release build with
+`quadratic-stabilizer-index` enabled. The figures are medians of 21 fresh
+processes per engine and circuit, in milliseconds. Quantsim includes
+tableau evolution, index construction, and 2,048 scalar amplitude reads.
+Stim measures tableau evolution. The ratio divides the Quantsim time
+by the Stim time.
+
+| Circuit | Qubits | Gates | Quantsim before singleton path | Quantsim with singleton path | Stim | Runtime ratio |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sycamore phase echo | 53 | 107 | 0.0796 | 0.0216 | 0.0060 | 3.57× |
+| GHZ | 128 | 128 | 0.0324 | 0.0327 | 0.0070 | 4.70× |
+| GHZ | 512 | 512 | 0.0771 | 0.0758 | 0.0365 | 2.08× |
+| GHZ | 1,024 | 1,024 | 0.1879 | 0.1905 | 0.1176 | 1.62× |
+| GHZ | 4,096 | 4,096 | 1.8647 | 1.8430 | 1.5483 | 1.19× |
+| Scrambled | 128 | 4,608 | 0.2888 | 0.2891 | 0.1053 | 2.75× |
+| Scrambled | 512 | 18,432 | 1.7658 | 1.7675 | 0.6295 | 2.81× |
+| Scrambled | 1,024 | 36,864 | 6.5949 | 6.5977 | 1.8816 | 3.51× |
+| Scrambled | 2,048 | 73,728 | 30.5121 | 30.4940 | 5.9359 | 5.14× |
+
+The before and after Quantsim builds matched **25,701 amplitudes bit for
+bit** and **832 seeded shots in order** across the matched circuits,
+scrambled adjoint controls, and dense batches.
+
+### Remaining cost on wide scrambled circuits
+
+A separate 21-run replay on the 2,048-qubit scrambled circuit measured
+**26.52 ms** end to end, including **21.68 ms** of index construction,
+**4.61 ms** of evolution, and **0.16 ms** of scalar lookup. The separate
+dense batch took **1.48 ms** for lookup. A five-second CPU sample of
+repeated index builds attributed **66.5%** of build samples to forward
+elimination and **30.2%** to backward elimination. The hottest
+instructions in both passes mapped to the [packed row multiplication
+loop](../../crates/quantsim_core/src/core/stabilizer/tableau/index/rows.rs#L160).
+
+Skipping cleared X words slowed the wide cases in the panel sweep.
+A separate forward-echelon prototype formed the quadratic coefficients
+directly and solved query coordinates in batches. On the 2,048-qubit
+dense case, index construction went from **21.47 to 21.71 ms** and
+lookup from **1.48 to 5.46 ms**. The coordinate solve alone took
+**4.18 ms** in an instrumented run. The current index retains the
+backward pass and reads the resulting coordinates directly from the
+requested address.
 
 ## What the backends implement
 

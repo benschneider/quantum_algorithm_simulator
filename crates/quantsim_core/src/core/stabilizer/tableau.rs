@@ -2,6 +2,7 @@ use crate::BasisIndex;
 
 mod amplitudes;
 mod index;
+mod packed_lookup;
 pub use amplitudes::StabilizerAmplitudes;
 
 /// Represents i^phase X^x Z^z, with all X factors ordered before all Z factors.

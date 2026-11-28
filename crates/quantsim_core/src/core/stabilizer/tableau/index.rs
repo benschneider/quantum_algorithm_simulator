@@ -1,6 +1,6 @@
 //! Affine support and relative phases from the packed stabilizer columns.
 
-use super::{set_bits, Pauli, StabilizerState};
+use super::{packed_lookup::PackedTranslations, set_bits, Pauli, StabilizerState};
 use crate::BasisIndex;
 use std::ops::Range;
 
@@ -18,11 +18,19 @@ impl RowBit {
     }
 }
 
-pub(super) fn build(state: &StabilizerState) -> (BasisIndex, Vec<Pauli>) {
+#[derive(Debug, Clone)]
+pub(super) enum Translations {
+    Sparse(Vec<Pauli>),
+    Packed(PackedTranslations),
+}
+
+pub(super) fn build(state: &StabilizerState) -> (BasisIndex, Translations) {
     if has_crowded_x_columns(state) {
-        rows::build(state)
+        let (reference, translations) = rows::build(state);
+        (reference, Translations::Packed(translations))
     } else {
-        build_from_columns(state)
+        let (reference, translations) = build_from_columns(state);
+        (reference, Translations::Sparse(translations))
     }
 }
 

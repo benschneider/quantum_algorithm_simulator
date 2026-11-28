@@ -1,59 +1,73 @@
 //! Packed row elimination for stabilizers with crowded X columns.
 
-use super::{BasisIndex, Pauli, StabilizerState};
+use super::super::packed_lookup::basis_index;
+use super::{BasisIndex, PackedTranslations, StabilizerState};
 
-pub(super) fn build(state: &StabilizerState) -> (BasisIndex, Vec<Pauli>) {
+mod panels;
+
+pub(super) fn build(state: &StabilizerState) -> (BasisIndex, PackedTranslations) {
     let wires = state.wires;
     let words = state.words_per_half;
     let mut workspace = PackedRows::from_state(state);
 
-    let rank = workspace.reduce(0, 0, (0..wires).rev());
-    let translations = workspace.data[..rank * 2 * words]
-        .chunks_exact(2 * words)
-        .zip(&workspace.phases)
-        .map(|(row, &phase)| {
-            let (x, z) = row.split_at(words);
-            Pauli {
-                x: basis_index(x),
-                z: basis_index(z),
-                phase,
-            }
-        })
-        .collect();
-
-    debug_assert!(workspace.phases[rank..].iter().all(|phase| phase % 2 == 0));
-    if workspace.phases[rank..].iter().all(|&phase| phase == 0) {
-        return (BasisIndex::default(), translations);
-    }
-
-    let constraints_end = workspace.reduce(rank, words, 0..wires);
-    debug_assert_eq!(constraints_end, wires);
+    // Column-sparse states never enter this workspace. Keep small dense
+    // states on the scalar reducer to avoid constructing a product table.
+    let rank = if wires >= 256 {
+        panels::reduce(&mut workspace, wires)
+    } else {
+        workspace.reduce(0, 0, (0..wires).rev())
+    };
     let mut reference = vec![0; words];
-    for (row, phase) in workspace.data[rank * 2 * words..]
-        .chunks_exact(2 * words)
-        .zip(&workspace.phases[rank..])
-        .rev()
-    {
-        let z = &row[words..];
-        let parity = z
-            .iter()
-            .zip(&reference)
-            .fold(0, |parity, (z, bits)| parity ^ (z & bits));
-        if (parity.count_ones() & 1) as u8 != phase / 2 {
-            let (word, &mask) = z.iter().enumerate().find(|(_, mask)| **mask != 0).unwrap();
-            reference[word] |= 1 << mask.trailing_zeros();
+    debug_assert!(workspace.phases[rank..].iter().all(|phase| phase % 2 == 0));
+    let reference_index = if workspace.phases[rank..].iter().any(|&phase| phase != 0) {
+        let constraints_end = workspace.reduce(rank, words, 0..wires);
+        debug_assert_eq!(constraints_end, wires);
+        for (row, phase) in workspace.data[rank * 2 * words..]
+            .chunks_exact(2 * words)
+            .zip(&workspace.phases[rank..])
+            .rev()
+        {
+            let z = &row[words..];
+            let parity = z
+                .iter()
+                .zip(&reference)
+                .fold(0, |parity, (z, bits)| parity ^ (z & bits));
+            if (parity.count_ones() & 1) as u8 != phase / 2 {
+                let (word, &mask) = z.iter().enumerate().find(|(_, mask)| **mask != 0).unwrap();
+                reference[word] |= 1 << mask.trailing_zeros();
+            }
         }
-    }
-    (basis_index(&reference), translations)
-}
+        basis_index(&reference)
+    } else {
+        BasisIndex::default()
+    };
 
-fn basis_index(words: &[u64]) -> BasisIndex {
-    BasisIndex::new(
-        words
-            .iter()
-            .flat_map(|&word| [word as u32, (word >> 32) as u32])
-            .collect(),
-    )
+    #[cfg(feature = "quadratic-stabilizer-index")]
+    let use_quadratic = wires - rank <= 8;
+    #[cfg(feature = "quadratic-stabilizer-index")]
+    if use_quadratic {
+        let pivots: Vec<_> = workspace.data[..rank * 2 * words]
+            .chunks_exact(2 * words)
+            .map(|row| super::super::packed_lookup::highest_bit(&row[..words]))
+            .collect();
+        panels::reduce_above(&mut workspace, &pivots);
+    }
+
+    workspace.data.truncate(rank * 2 * words);
+    workspace.phases.truncate(rank);
+    if rank <= wires / 2 {
+        // A crowded column can still belong to a low-rank X space.
+        workspace.data.shrink_to_fit();
+        workspace.phases.shrink_to_fit();
+    }
+    let translations = PackedTranslations::new(wires, reference, workspace.data, workspace.phases);
+    #[cfg(feature = "quadratic-stabilizer-index")]
+    let translations = if use_quadratic {
+        translations.with_quadratic_phase()
+    } else {
+        translations
+    };
+    (reference_index, translations)
 }
 
 struct PackedRows {
@@ -98,6 +112,16 @@ impl PackedRows {
         }
     }
 
+    fn swap_rows(&mut self, first: usize, second: usize) {
+        if first != second {
+            let row_words = 2 * self.words;
+            let (left, right) = self.data.split_at_mut(second * row_words);
+            left[first * row_words..(first + 1) * row_words]
+                .swap_with_slice(&mut right[..row_words]);
+            self.phases.swap(first, second);
+        }
+    }
+
     fn reduce(
         &mut self,
         mut rank: usize,
@@ -108,44 +132,42 @@ impl PackedRows {
         for wire in wires {
             let word = component_offset + wire / 64;
             let mask = 1 << (wire % 64);
-            let remaining = &mut self.data[rank * row_words..];
-            let Some(offset) = remaining
+            let Some(offset) = self.data[rank * row_words..]
                 .chunks_exact(row_words)
                 .position(|row| row[word] & mask != 0)
             else {
                 continue;
             };
-            if offset != 0 {
-                let (first, rest) = remaining.split_at_mut(row_words);
-                first.swap_with_slice(&mut rest[(offset - 1) * row_words..offset * row_words]);
-                self.phases.swap(rank, rank + offset);
-            }
-            let (pivot, targets) = remaining.split_at_mut(row_words);
-            let (pivot_x, pivot_z) = pivot.split_at(self.words);
+            self.swap_rows(rank, rank + offset);
+            let (pivot, targets) = self.data[rank * row_words..].split_at_mut(row_words);
             let pivot_phase = self.phases[rank];
             for (target, phase) in targets
                 .chunks_exact_mut(row_words)
                 .zip(&mut self.phases[rank + 1..])
             {
-                if target[word] & mask == 0 {
-                    continue;
+                if target[word] & mask != 0 {
+                    multiply_row(target, phase, pivot, pivot_phase, self.words);
                 }
-                let (target_x, target_z) = target.split_at_mut(self.words);
-                // In target * pivot, use the old target Z bits for the sign.
-                let mut parity = 0;
-                for (((x, z), px), pz) in
-                    target_x.iter_mut().zip(target_z).zip(pivot_x).zip(pivot_z)
-                {
-                    parity ^= *z & px;
-                    *x ^= px;
-                    *z ^= pz;
-                }
-                *phase = (*phase + pivot_phase + 2 * (parity.count_ones() & 1) as u8) & 3;
             }
             rank += 1;
         }
         rank
     }
+}
+
+/// Multiply by the pivot on the right in the i^p X^x Z^z convention.
+#[inline]
+fn multiply_row(target: &mut [u64], phase: &mut u8, pivot: &[u64], pivot_phase: u8, words: usize) {
+    let (target_x, target_z) = target.split_at_mut(words);
+    let (pivot_x, pivot_z) = pivot.split_at(words);
+    let mut parity = 0;
+    for (((x, z), px), pz) in target_x.iter_mut().zip(target_z).zip(pivot_x).zip(pivot_z) {
+        // Use the old target Z bits to account for crossing the pivot X bits.
+        parity ^= *z & px;
+        *x ^= px;
+        *z ^= pz;
+    }
+    *phase = (*phase + pivot_phase + 2 * (parity.count_ones() & 1) as u8) & 3;
 }
 
 fn transpose_tile(tile: &mut [u64; 64]) {

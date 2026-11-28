@@ -115,6 +115,7 @@ fn singleton_support_preserves_wide_lookup_and_seeded_shots() {
     for (query, amplitude) in queries.iter().zip(expected) {
         assert_eq!(view.amplitude_wide(query), amplitude);
     }
+    assert_eq!(view.amplitudes_wide(&queries), expected);
     assert_eq!(view.sample_wide(16, 53), vec![supported; 16]);
 }
 
@@ -223,4 +224,76 @@ fn crowded_columns_keep_the_reference_and_sample_order_after_transpose() {
         })
         .collect();
     assert_eq!(view.sample_wide(16, 42), expected);
+}
+
+#[cfg(feature = "quadratic-stabilizer-index")]
+#[test]
+fn quadratic_phase_checks_affine_support_and_seeded_order() {
+    use quantsim_core::BasisIndex;
+
+    let mut circuit = Circuit::new(65);
+    circuit.initial_preps[..63].fill(Some(QubitPrep::Plus));
+    circuit.initial_preps[63] = Some(QubitPrep::One);
+    // S on q0 and CZ between q0/q1 make linear and pair phases.
+    circuit.steps = vec![
+        vec![gate(Gate::SqrtZ, &[0]), gate(Gate::H, &[1])],
+        vec![gate(Gate::CX, &[0, 1])],
+        vec![gate(Gate::H, &[1])],
+    ];
+    for control in 0..63 {
+        circuit.steps.push(vec![gate(Gate::CX, &[control, 64])]);
+    }
+    circuit
+        .steps
+        .extend([vec![gate(Gate::SqrtZ, &[64])], vec![gate(Gate::X, &[64])]]);
+    let view = circuit
+        .run_stabilizer_prefix(circuit.steps.len())
+        .unwrap()
+        .amplitude_view();
+
+    let address = |bits: u64| {
+        let odd = bits.count_ones() % 2 != 0;
+        BasisIndex::from(bits | (1 << 63)) | (BasisIndex::from(u8::from(!odd)) << 64usize)
+    };
+    assert_eq!(view.reference_index_wide(), address(1));
+    let roots = [Complex64::ONE, Complex64::I, -Complex64::ONE, -Complex64::I];
+    let magnitude = (-31.5f64).exp2();
+    for bits in [0, 1, 2, 3, 1 << 62, u64::MAX >> 1] {
+        let q0 = bits & 1;
+        let q1 = (bits >> 1) & 1;
+        let phase = (q0 + 2 * q0 * q1 + u64::from(bits.count_ones() % 2) + 2) % 4;
+        let outcome = address(bits);
+        assert_eq!(
+            view.amplitude_wide(&outcome),
+            Some(roots[phase as usize] * magnitude)
+        );
+        let wrong_parity = &outcome ^ (BasisIndex::from(1u8) << 64usize);
+        let wrong_fixed = &outcome ^ (BasisIndex::from(1u8) << 63usize);
+        assert_eq!(view.amplitude_wide(&wrong_parity), Some(Complex64::ZERO));
+        assert_eq!(view.amplitude_wide(&wrong_fixed), Some(Complex64::ZERO));
+    }
+
+    // Include a partial packed panel, parity misses, a duplicate and an
+    // invalid address in a large enough dense batch to use Four Russians.
+    let mut rng = StdRng::seed_from_u64(421);
+    let mut queries: Vec<_> = (0..512).map(|_| address(rng.gen::<u64>() >> 1)).collect();
+    queries[1] = &queries[1] ^ (BasisIndex::from(1u8) << 64usize);
+    queries[2] = BasisIndex::from(1u8) << 65usize;
+    queries[3] = queries[0].clone();
+    let batch = view.amplitudes_wide(&queries);
+    assert_eq!(batch.len(), queries.len());
+    let bits = |amplitude: Option<Complex64>| amplitude.map(|a| (a.re.to_bits(), a.im.to_bits()));
+    for (query, value) in queries.iter().zip(batch) {
+        assert_eq!(bits(value), bits(view.amplitude_wide(query)));
+    }
+
+    let mut rng = StdRng::seed_from_u64(23);
+    let expected: Vec<_> = (0..16)
+        .map(|_| {
+            address((0..63).fold(0, |bits, wire| {
+                bits | (u64::from(rng.gen::<bool>()) << wire)
+            }))
+        })
+        .collect();
+    assert_eq!(view.sample_wide(16, 23), expected);
 }
