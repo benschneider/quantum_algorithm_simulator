@@ -458,6 +458,26 @@ Four additional fresh-process rounds per variant used timers around the complete
 
 All four configurations returned identical results for 10,240 exact amplitude probes and 320 ordered seed-53 shots across the five cases. Scalar and batched lookups agreed at every address, and the largest case reproduced the archived output byte for byte. The four-worker build passed 515 independent support and phase checks at 20,480 qubits and all 89 core library tests. The sequential WebAssembly configuration also passed its compile check.
 
+### Grouping backward target rows by product (2026-11-28)
+
+The prototype splits each wide backward panel's target rows into blocks, buckets their indices by the selected nonidentity product, and processes each bucket in ascending row order. Targets remain in place. Each target uses its original Z bits for its phase crossing and receives the same sparse X and full Z updates. Production keeps its sequential target walk inside each worker’s contiguous range. [Prototype for 1024-row blocks](stabilizer-backward-groups.patch)
+
+On the saved 20,480-qubit scrambled circuit, two screening runs per version in opposite orders gave total index medians of 8.771 s in production and 9.918, 9.823, and 9.738 s at block sizes 64, 256, and 1,024. The fastest grouped size (1,024) advanced to a separate comparison with production. [Block-size sweep](stabilizer-backward-groups-sweep.csv)
+
+| Circuit | Qubits | Gates | Production (ms) | Grouped (ms) | Change |
+|---|---:|---:|---:|---:|---:|
+| GHZ | 20,480 | 20,480 | 20.388 | 20.200 | -0.9% |
+| Scrambled | 512 | 18,432 | 0.412 | 0.415 | +0.7% |
+| Scrambled | 2,048 | 73,728 | 10.149 | 10.116 | -0.3% |
+| Scrambled | 10,240 | 368,640 | 1,038.546 | 1,089.671 | +4.9% |
+| Scrambled | 20,480 | 737,280 | 8,775.799 | 9,728.048 | +10.9% |
+
+Times cover consuming index construction after gate evolution in alternating fresh processes (5, 17, 13, 7 and 3 pairs, respectively). Only the two wide scrambled cases exercise the new loop. [All trials and readout timings](stabilizer-backward-groups.csv)
+
+Three additional alternating pairs on the largest case timed whole passes. Backward reduction took 3.855 s in production and 4.846 s grouped (+25.7%), including 0.204 s spent initializing bucket heads, selecting products and linking row indices. Subtracting the grouping interval on each grouped trial leaves a median of 4.641 s for the remaining backward work, including bucket traversal and row updates. A separate counted replay found 26,107,138 selected rows across 26,884 blocks and 6,570,314 occupied buckets. That gives 3.97 rows per occupied bucket, with 74.8% of applications following another use of the same product in the same bucket. 596,176 buckets contained a single row. These counts describe reuse opportunities. Cache misses were not measured. [Pass and grouping timings](stabilizer-backward-groups-stages.csv)
+
+Across the five cases, both versions agreed on 10,240 exact amplitude queries and all 320 ordered seed-53 shots. Scalar and batch results agreed at each address, and the largest case matched the archived reference byte for byte.
+
 ### Compact forward product tables (2026-11-28)
 
 The prototype builds each subset product as the active X prefix followed immediately by the full Z plane. It packs the input pivots once per panel, then uses the shorter stride for both table construction and lookup. The target tableau retains its original row layout. Comparing to the full-stride suffix-skip experiment isolates the change in product layout. [Prototype patch against production](stabilizer-compact-forward.patch)
