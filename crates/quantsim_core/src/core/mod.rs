@@ -20,7 +20,8 @@ pub mod builder;
 pub mod circuit;
 /// Contains the `Simulator` for running quantum circuit simulations.
 pub mod engine;
-mod compact;
+pub mod compact;
+pub mod paired_site;
 pub(crate) mod mps_bound;
 /// Compact simulation of independent groups of entangled wires.
 pub mod grouped;

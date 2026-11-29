@@ -385,7 +385,7 @@ mod tests {
         let mut app = QCSimApp::default();
         app.state.circuit_state.circuit = circuit;
         app.state.ui_state.current_timestep = 1;
-        app.state.simulation_state = SimulationState::from_stabilizer(&state, width);
+        app.state.simulation_state = SimulationState::from_stabilizer(state, width);
 
         let ctx = egui::Context::default();
         let mut render = || {

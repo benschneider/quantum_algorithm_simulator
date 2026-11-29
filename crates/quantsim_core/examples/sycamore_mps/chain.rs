@@ -17,6 +17,7 @@ fn right_unfold(site: &DMatrix<Complex64>) -> DMatrixView<'_, Complex64> {
     )
 }
 
+#[derive(Debug)]
 pub struct ColumnMps {
     sites: Vec<DMatrix<Complex64>>,
     center: usize,
@@ -229,6 +230,18 @@ impl ColumnMps {
             center.reshape_generic(Dyn(PHYSICAL * self.sites[column].ncols()), Dyn(right));
         self.center = column + 1;
         Ok(())
+    }
+
+    /// Contract one physical basis slice per site without expanding the state.
+    pub fn basis_amplitude(&self, physical: impl ExactSizeIterator<Item = usize>) -> Complex64 {
+        assert_eq!(physical.len(), self.sites.len());
+        let mut boundary = nalgebra::RowDVector::from_element(1, Complex64::ONE);
+        for (site, digit) in self.sites.iter().zip(physical) {
+            assert!(digit < PHYSICAL);
+            let left = site.nrows() / PHYSICAL;
+            boundary = boundary * site.rows(digit * left, left);
+        }
+        boundary[0]
     }
 
     /// Contract the MPS for comparison only. The dense simulator uses

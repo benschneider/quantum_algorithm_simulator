@@ -6,6 +6,23 @@ use crate::BasisIndex;
 use num_complex::Complex64;
 use num_traits::One;
 use rand::{rngs::StdRng, Rng, SeedableRng};
+use std::borrow::Cow;
+
+/// An exact computational-basis amplitude, relative to the positive real
+/// amplitude at the index's lowest supported address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExactStabilizerAmplitude {
+    /// An in-register address outside the state's support.
+    Zero,
+    /// The amplitude is `i^phase_quarters * 2^(-support_rank/2)`.
+    Nonzero {
+        /// Counterclockwise quarter turns from positive real, in 0..=3.
+        phase_quarters: u8,
+        /// The base-two logarithm of the number of supported basis states.
+        /// The probability of this address is exactly `2^(-support_rank)`.
+        support_rank: usize,
+    },
+}
 
 /// A read-only index of the amplitudes of a pure stabilizer state. The tableau
 /// encodes the state up to global phase, so the amplitude of the lowest
@@ -15,6 +32,7 @@ use rand::{rngs::StdRng, Rng, SeedableRng};
 pub struct StabilizerAmplitudes {
     wires: usize,
     reference: BasisIndex,
+    support_rank: usize,
     magnitude: f64,
     translations: Translations,
 }
@@ -22,14 +40,27 @@ pub struct StabilizerAmplitudes {
 impl StabilizerState {
     /// Indexes the packed tableau once for repeated amplitude queries.
     pub fn amplitude_view(&self) -> StabilizerAmplitudes {
-        let (reference, translations) = index::build(self);
+        StabilizerAmplitudes::build(Cow::Borrowed(self))
+    }
+
+    /// Consumes the tableau and reuses its storage when building a dense index.
+    pub fn into_amplitude_view(self) -> StabilizerAmplitudes {
+        StabilizerAmplitudes::build(Cow::Owned(self))
+    }
+}
+
+impl StabilizerAmplitudes {
+    fn build(state: Cow<'_, StabilizerState>) -> Self {
+        let wires = state.wires;
+        let (reference, translations) = index::build(state);
         let rank = match &translations {
             Translations::Sparse(rows) => rows.len(),
             Translations::Packed(rows) => rows.rank(),
         };
         StabilizerAmplitudes {
-            wires: self.wires,
+            wires,
             reference,
+            support_rank: rank,
             magnitude: (-0.5 * rank as f64).exp2(),
             translations,
         }
@@ -119,27 +150,63 @@ impl StabilizerAmplitudes {
 
     /// Amplitude at a computational-basis index, or `None` outside the register.
     /// A valid outcome outside the state's support returns zero. Bit zero is q0.
+    /// Supported amplitudes can underflow in `f64`. Use
+    /// [`Self::exact_amplitude_wide`] to retain their magnitude and phase.
     pub fn amplitude_wide(&self, index: &BasisIndex) -> Option<Complex64> {
-        if index.bits() > self.wires as u64 {
-            return None;
-        }
-        let phase = match &self.translations {
+        (index.bits() <= self.wires as u64).then(|| self.amplitude_from_phase(self.phase_at(index)))
+    }
+
+    /// Exact amplitude at a u128 address, including low addresses on wider registers.
+    pub fn exact_amplitude(&self, index: u128) -> Option<ExactStabilizerAmplitude> {
+        self.exact_amplitude_wide(&BasisIndex::from(index))
+    }
+
+    /// Exact amplitude at any register width. Returns `None` for an out-of-range
+    /// address and [`ExactStabilizerAmplitude::Zero`] for an unsupported address.
+    pub fn exact_amplitude_wide(&self, index: &BasisIndex) -> Option<ExactStabilizerAmplitude> {
+        (index.bits() <= self.wires as u64).then(|| self.exact_from_phase(self.phase_at(index)))
+    }
+
+    fn phase_at(&self, index: &BasisIndex) -> Option<u8> {
+        match &self.translations {
             Translations::Sparse(rows) if rows.is_empty() => {
-                return Some(if index == &self.reference {
-                    Complex64::ONE
-                } else {
-                    Complex64::ZERO
-                });
+                (index == &self.reference).then_some(0)
             }
             Translations::Sparse(rows) => sparse_phase(rows, &self.reference, index),
             Translations::Packed(rows) => rows.phase(index),
-        };
-        Some(self.amplitude_from_phase(phase))
+        }
     }
 
-    /// Look up amplitudes in input order. An out-of-range address returns
-    /// `None`, and an in-range address outside the support returns zero.
+    fn exact_from_phase(&self, phase: Option<u8>) -> ExactStabilizerAmplitude {
+        match phase {
+            Some(phase_quarters) => ExactStabilizerAmplitude::Nonzero {
+                phase_quarters,
+                support_rank: self.support_rank,
+            },
+            None => ExactStabilizerAmplitude::Zero,
+        }
+    }
+
+    /// Floating-point amplitudes in input order, with the same bounds and
+    /// underflow behavior as [`Self::amplitude_wide`].
     pub fn amplitudes_wide(&self, indices: &[BasisIndex]) -> Vec<Option<Complex64>> {
+        self.map_amplitudes(indices, |phase| self.amplitude_from_phase(phase))
+    }
+
+    /// Exact amplitudes in input order, with the same bounds and support
+    /// behavior as [`Self::exact_amplitude_wide`].
+    pub fn exact_amplitudes_wide(
+        &self,
+        indices: &[BasisIndex],
+    ) -> Vec<Option<ExactStabilizerAmplitude>> {
+        self.map_amplitudes(indices, |phase| self.exact_from_phase(phase))
+    }
+
+    fn map_amplitudes<T>(
+        &self,
+        indices: &[BasisIndex],
+        convert: impl Fn(Option<u8>) -> T,
+    ) -> Vec<Option<T>> {
         #[cfg(feature = "quadratic-stabilizer-index")]
         if let Translations::Packed(rows) = &self.translations {
             if let Some(phases) = rows.quadratic_batch(indices, self.wires) {
@@ -147,15 +214,14 @@ impl StabilizerAmplitudes {
                     .iter()
                     .zip(phases)
                     .map(|(index, phase)| {
-                        (index.bits() <= self.wires as u64)
-                            .then(|| self.amplitude_from_phase(phase))
+                        (index.bits() <= self.wires as u64).then(|| convert(phase))
                     })
                     .collect();
             }
         }
         indices
             .iter()
-            .map(|index| self.amplitude_wide(index))
+            .map(|index| (index.bits() <= self.wires as u64).then(|| convert(self.phase_at(index))))
             .collect()
     }
 

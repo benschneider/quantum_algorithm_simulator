@@ -3,9 +3,11 @@
 use super::super::packed_lookup::basis_index;
 use super::{BasisIndex, PackedTranslations, StabilizerState};
 
+use std::borrow::Cow;
+
 mod panels;
 
-pub(super) fn build(state: &StabilizerState) -> (BasisIndex, PackedTranslations) {
+pub(super) fn build(state: Cow<'_, StabilizerState>) -> (BasisIndex, PackedTranslations) {
     let wires = state.wires;
     let words = state.words_per_half;
     let mut workspace = PackedRows::from_state(state);
@@ -77,38 +79,57 @@ struct PackedRows {
 }
 
 impl PackedRows {
-    fn from_state(state: &StabilizerState) -> Self {
+    fn from_state(mut state: Cow<'_, StabilizerState>) -> Self {
+        let wires = state.wires;
         let words = state.words_per_half;
-        let row_words = 2 * words;
-        let mut data = vec![0; state.wires * row_words];
+        let phases = (0..wires).map(|row| state.stabilizer_phase(row)).collect();
+        let mut data = match &mut state {
+            Cow::Borrowed(_) => vec![0; wires * 2 * words],
+            Cow::Owned(state) => std::mem::take(&mut state.x),
+        };
 
-        // Transpose 64×64 tiles of the stabilizer half. Gate evolution keeps
-        // columns, while a dense pivot now reads and writes contiguous rows.
-        for (offset, plane) in [(0, &state.x), (words, &state.z)] {
-            for row_word in 0..words {
-                let row_start = row_word * 64;
-                let height = (state.wires - row_start).min(64);
-                for column_start in (0..state.wires).step_by(64) {
-                    let mut tile = [0; 64];
-                    let width = (state.wires - column_start).min(64);
-                    let start = column_start * row_words + words + row_word;
-                    for (column, bits) in tile[..width].iter_mut().enumerate() {
-                        *bits = plane[start + column * row_words];
-                    }
-                    transpose_tile(&mut tile);
-                    let word = offset + column_start / 64;
-                    for (row, &bits) in tile[..height].iter().enumerate() {
-                        data[(row_start + row) * row_words + word] = bits;
-                    }
-                }
-            }
-        }
+        // Every input column stores destabilizers then stabilizers. In owned
+        // storage the X transpose reads only the second half of each column
+        // and writes only the first half of each output row (same stride).
+        // Once all X tiles are copied, Z can overwrite the second halves.
+        let external_x = match &state {
+            Cow::Borrowed(state) => Some(state.x.as_slice()),
+            Cow::Owned(_) => None,
+        };
+        Self::transpose_plane(&mut data, external_x, wires, words, 0);
+        Self::transpose_plane(&mut data, Some(&state.z), wires, words, words);
         Self {
             words,
             data,
-            phases: (0..state.wires)
-                .map(|row| state.stabilizer_phase(row))
-                .collect(),
+            phases,
+        }
+    }
+
+    fn transpose_plane(
+        data: &mut [u64],
+        source: Option<&[u64]>,
+        wires: usize,
+        words: usize,
+        offset: usize,
+    ) {
+        let row_words = 2 * words;
+        for row_word in 0..words {
+            let row_start = row_word * 64;
+            let height = (wires - row_start).min(64);
+            for column_start in (0..wires).step_by(64) {
+                let mut tile = [0; 64];
+                let width = (wires - column_start).min(64);
+                let start = column_start * row_words + words + row_word;
+                let plane = source.unwrap_or(data);
+                for (column, bits) in tile[..width].iter_mut().enumerate() {
+                    *bits = plane[start + column * row_words];
+                }
+                transpose_tile(&mut tile);
+                let word = offset + column_start / 64;
+                for (row, &bits) in tile[..height].iter().enumerate() {
+                    data[(row_start + row) * row_words + word] = bits;
+                }
+            }
         }
     }
 

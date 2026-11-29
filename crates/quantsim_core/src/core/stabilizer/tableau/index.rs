@@ -24,12 +24,12 @@ pub(super) enum Translations {
     Packed(PackedTranslations),
 }
 
-pub(super) fn build(state: &StabilizerState) -> (BasisIndex, Translations) {
-    if has_crowded_x_columns(state) {
+pub(super) fn build(state: std::borrow::Cow<'_, StabilizerState>) -> (BasisIndex, Translations) {
+    if has_crowded_x_columns(&state) {
         let (reference, translations) = rows::build(state);
         (reference, Translations::Packed(translations))
     } else {
-        let (reference, translations) = build_from_columns(state);
+        let (reference, translations) = build_from_columns(&state);
         (reference, Translations::Sparse(translations))
     }
 }

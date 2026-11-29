@@ -3,7 +3,7 @@ use crate::BasisIndex;
 #[cfg(feature = "quadratic-stabilizer-index")]
 mod quadratic;
 #[cfg(feature = "quadratic-stabilizer-index")]
-use quadratic::SupportConstraint;
+use quadratic::QuadraticIndex;
 
 const INLINE_WORDS: usize = 64;
 
@@ -16,10 +16,10 @@ pub(super) struct PackedTranslations {
     phases: Vec<u8>,
     by_pivot: Vec<Option<usize>>,
     varied: Vec<u64>,
-    // A quadratic index stores the linear coefficients in phases and the
-    // pair coefficients in the Z half of each row.
+    // In quadratic form, data contains only the word-aligned upper triangle
+    // of pair coefficients. The linear coefficients remain in phases.
     #[cfg(feature = "quadratic-stabilizer-index")]
-    quadratic: Option<Vec<SupportConstraint>>,
+    quadratic: Option<QuadraticIndex>,
 }
 
 impl PackedTranslations {
@@ -60,6 +60,10 @@ impl PackedTranslations {
     }
 
     pub(super) fn x_masks(&self) -> Vec<BasisIndex> {
+        #[cfg(feature = "quadratic-stabilizer-index")]
+        if let Some(index) = &self.quadratic {
+            return index.x_masks(&self.by_pivot);
+        }
         let words = self.reference.len();
         self.data
             .chunks_exact(2 * words)
@@ -69,8 +73,8 @@ impl PackedTranslations {
 
     pub(super) fn phase(&self, index: &BasisIndex) -> Option<u8> {
         #[cfg(feature = "quadratic-stabilizer-index")]
-        if let Some(constraints) = &self.quadratic {
-            return self.quadratic_phase(index, constraints);
+        if let Some(quadratic) = &self.quadratic {
+            return self.quadratic_phase(index, quadratic);
         }
 
         let words = self.reference.len();

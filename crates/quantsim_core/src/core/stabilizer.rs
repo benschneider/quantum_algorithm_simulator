@@ -5,7 +5,7 @@ mod tableau;
 
 use super::circuit::{Circuit, ValidationError};
 use super::types::{Gate, Operation, QubitPrep};
-pub use tableau::{StabilizerAmplitudes, StabilizerState};
+pub use tableau::{ExactStabilizerAmplitude, StabilizerAmplitudes, StabilizerState};
 
 impl Circuit {
     /// Checks input and gates for the selected prefix without constructing a tableau.
@@ -141,6 +141,21 @@ mod tests {
         let error = circuit.run_stabilizer_prefix(2).unwrap_err();
         assert_eq!((error.step, error.op_index), (1, 1));
         assert!(error.message.contains("explicit matrix"));
+    }
+
+    #[test]
+    fn compact_validation_reuses_low_and_high_wires_across_columns() {
+        let mut circuit = Circuit::new(1025);
+        let cx = Operation::new(Gate::CX, vec![0, 1024], vec![]);
+        circuit.steps = vec![vec![cx.clone()], vec![cx]];
+        for wire in [0, 1024] {
+            circuit.steps[1].push(Operation::new(Gate::H, vec![wire], vec![]));
+            let error = circuit.validate_stabilizer_prefix(2).unwrap_err();
+            assert_eq!((error.step, error.op_index), (1, 1));
+            assert!(error.message.contains("more than once"));
+            circuit.steps[1].pop();
+        }
+        assert!(circuit.validate_stabilizer_prefix(2).is_ok());
     }
 
     #[test]

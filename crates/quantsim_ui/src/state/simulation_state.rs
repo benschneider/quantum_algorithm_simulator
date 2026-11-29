@@ -13,6 +13,7 @@ pub(crate) use waveform::{Waveform, WAVEFORM_POINTS};
 enum CompactAmplitudes {
     Product(ProductState),
     Grouped(GroupedState),
+    PairedSite(quantsim_core::core::paired_site::PairedSiteState),
     Stabilizer(StabilizerAmplitudes),
 }
 
@@ -128,6 +129,13 @@ impl SimulationState {
         }
     }
 
+    pub(crate) fn retained_paired_site_bytes(&self) -> Option<usize> {
+        match self.compact_amplitudes.as_ref()? {
+            CompactAmplitudes::PairedSite(state) => Some(state.retained_bytes()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn retained_stabilizer(&self) -> bool {
         matches!(
             self.compact_amplitudes,
@@ -139,8 +147,8 @@ impl SimulationState {
         self.quantum_state.is_some() || self.compact_samples.is_some()
     }
 
-    pub(crate) fn from_stabilizer(state: &StabilizerState, wires: usize) -> Self {
-        let view = state.amplitude_view();
+    pub(crate) fn from_stabilizer(state: StabilizerState, wires: usize) -> Self {
+        let view = state.into_amplitude_view();
         Self::from_samples(
             (0..wires).map(|wire| view.probability_one(wire)),
             |shots, seed| view.sample(shots, seed),
@@ -167,11 +175,30 @@ impl SimulationState {
         .with_amplitudes(CompactAmplitudes::Grouped(state))
     }
 
+    pub(crate) fn from_paired_site(
+        state: quantsim_core::core::paired_site::PairedSiteState,
+        wires: usize,
+    ) -> Self {
+        Self::from_samples(
+            (0..wires).map(|_| Some(0.5)),
+            |shots, seed| {
+                state
+                    .sample_wide(shots, seed)
+                    .into_iter()
+                    .map(|v| u128::try_from(v).unwrap())
+                    .collect()
+            },
+            |shots, seed| state.sample_wide(shots, seed),
+        )
+        .with_amplitudes(CompactAmplitudes::PairedSite(state))
+    }
+
     fn with_amplitudes(mut self, amplitudes: CompactAmplitudes) -> Self {
         self.auto_window = match &amplitudes {
             CompactAmplitudes::Stabilizer(view) => view.basis_slice_wide(),
             CompactAmplitudes::Product(state) => state.basis_slice_wide(),
             CompactAmplitudes::Grouped(state) => state.basis_slice_wide(),
+            CompactAmplitudes::PairedSite(_) => (BasisIndex::ZERO, 1u8.into()),
         };
         self.compact_amplitudes = Some(amplitudes);
         self.refresh_waveform();

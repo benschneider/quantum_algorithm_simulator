@@ -319,6 +319,13 @@ impl Circuit {
         let steps = &self.steps[..step_count.min(self.steps.len())];
         let mut run_steps = self.build_run_steps(steps);
 
+        // Recognition uses authored gates before validation materializes their matrices.
+        let qfts = if opts.snapshot_state_per_step {
+            Vec::new()
+        } else {
+            fourier::full_register_blocks(&run_steps, self.num_qubits)
+        };
+
         // 2. Prepare and validate the steps.
         let diagnostics = self.prepare_and_validate_steps(&mut run_steps);
         if !diagnostics.is_empty() {
@@ -335,7 +342,7 @@ impl Circuit {
         };
 
         // 4. Execute the simulation.
-        let snapshots = self.execute_steps(&mut state, &run_steps, opts);
+        let snapshots = self.execute_steps(&mut state, &run_steps, opts, &qfts);
         drop(run_steps);
 
         // 5. Perform measurements.
@@ -425,10 +432,23 @@ impl Circuit {
     ///
     /// This function iterates through the `run_steps`, applies each operation to the
     /// `QuantumState`, and collects snapshots if requested.
-    fn execute_steps(&self, state: &mut QuantumState, run_steps: &[Vec<Operation>], opts: &RunOptions) -> Vec<StepSnapshot> {
+    fn execute_steps(
+        &self,
+        state: &mut QuantumState,
+        run_steps: &[Vec<Operation>],
+        opts: &RunOptions,
+        qfts: &[std::ops::Range<usize>],
+    ) -> Vec<StepSnapshot> {
         let mut snapshots = Vec::new();
-        for (i, step) in run_steps.iter().enumerate() {
-            for op in step.iter() {
+        let mut blocks = qfts.iter().peekable();
+        let mut i = 0;
+        while i < run_steps.len() {
+            if let Some(block) = blocks.next_if(|block| block.start == i) {
+                fourier::apply_forward_fft(state.state_vector.as_mut_slice());
+                i = block.end;
+                continue;
+            }
+            for op in &run_steps[i] {
                 log::debug!("=== STEP {}: Applying {} on qubits {:?} ===", i, op.id, op.qubits);
                 log::debug!("State IN:\n{}", state.get_pretty_print_state_vector());
                 state.apply_operation(op, &self.registry);
@@ -441,6 +461,7 @@ impl Circuit {
                     state: Some(state.state_vector.as_slice().to_vec()),
                 });
             }
+            i += 1;
         }
         snapshots
     }

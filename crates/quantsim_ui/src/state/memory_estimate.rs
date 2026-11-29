@@ -44,7 +44,7 @@ pub(crate) fn estimated_peak_bytes(state: &AppState) -> Option<u64> {
         bytes += match readout.retained_group_amplitudes() {
             Some(amplitudes) => amplitudes as u128 * COMPLEX64 + wires as u128 * 128,
             None if readout.retained_stabilizer() => stabilizer_readout_bytes(wires, 1),
-            None => wires as u128 * 64, // One product-state amplitude pair plus metadata.
+            None => readout.retained_paired_site_bytes().unwrap_or(0) as u128 + wires as u128 * 64,
         };
     }
     bytes += (circuit.num_qubits as u128 + readout.wire_one_probabilities.capacity() as u128)

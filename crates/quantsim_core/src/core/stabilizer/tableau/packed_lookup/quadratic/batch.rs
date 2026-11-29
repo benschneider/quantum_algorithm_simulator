@@ -1,6 +1,6 @@
 //! Four Russians multiplication of packed query rows by the phase matrix.
 
-use super::{PackedTranslations, SupportConstraint};
+use super::{PackedTranslations, QuadraticIndex};
 use crate::BasisIndex;
 
 const PANEL_BITS: usize = 8;
@@ -12,18 +12,18 @@ impl PackedTranslations {
         indices: &[BasisIndex],
         wires: usize,
     ) -> Option<Vec<Option<u8>>> {
-        let constraints = self.quadratic.as_deref()?;
+        let quadratic = self.quadratic.as_ref()?;
         if !is_dense_batch(indices, wires) {
             return None;
         }
-        Some(self.batch_phases(indices, wires, constraints))
+        Some(self.batch_phases(indices, wires, quadratic))
     }
 
     fn batch_phases(
         &self,
         indices: &[BasisIndex],
         wires: usize,
-        constraints: &[SupportConstraint],
+        quadratic: &QuadraticIndex,
     ) -> Vec<Option<u8>> {
         let words = self.reference.len();
         let mut phases = vec![None; indices.len()];
@@ -32,7 +32,7 @@ impl PackedTranslations {
         let mut delta = vec![0; words];
         for (index, address) in indices.iter().enumerate() {
             if address.bits() <= wires as u64
-                && self.supported_delta(address, constraints, &mut delta)
+                && self.supported_delta(address, &quadratic.constraints, &mut delta)
             {
                 deltas.extend_from_slice(&delta);
                 accepted.push(index);
@@ -53,7 +53,7 @@ impl PackedTranslations {
             let width = PANEL_BITS.min(wires - first);
             let patterns = 1 << width;
             let tail = words - word;
-            self.fill_panel(&mut table[..patterns * tail], first, width);
+            self.fill_panel(&mut table[..patterns * tail], first, width, quadratic);
             for (delta, overlap) in deltas.chunks_exact(words).zip(&mut overlap) {
                 let code = (delta[word] >> shift) as usize & (patterns - 1);
                 let product = &table[code * tail..(code + 1) * tail];
@@ -79,7 +79,13 @@ impl PackedTranslations {
         phases
     }
 
-    fn fill_panel(&self, table: &mut [u64], first: usize, width: usize) {
+    fn fill_panel(
+        &self,
+        table: &mut [u64],
+        first: usize,
+        width: usize,
+        quadratic: &QuadraticIndex,
+    ) {
         let words = self.reference.len();
         let word = first / 64;
         let tail = words - word;
@@ -90,18 +96,13 @@ impl PackedTranslations {
             let (previous, remaining) = table.split_at_mut(half);
             let added = &mut remaining[..half];
             if let Some(row) = self.by_pivot[pivot] {
-                let start = (2 * row + 1) * words;
-                let coefficients = &self.data[start + word..start + words];
-                // Keep only higher pivots so each pair contributes once.
-                let lower_or_equal = u64::MAX >> (63 - pivot % 64);
+                let start = quadratic.row_offsets[row];
+                let coefficients = &self.data[start..start + tail];
                 for (src, dst) in previous
                     .chunks_exact(tail)
                     .zip(added.chunks_exact_mut(tail))
                 {
-                    dst[0] = src[0] ^ (coefficients[0] & !lower_or_equal);
-                    for ((dst, src), coefficient) in
-                        dst[1..].iter_mut().zip(&src[1..]).zip(&coefficients[1..])
-                    {
+                    for ((dst, src), coefficient) in dst.iter_mut().zip(src).zip(coefficients) {
                         *dst = src ^ coefficient;
                     }
                 }

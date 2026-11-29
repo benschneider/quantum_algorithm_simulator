@@ -175,7 +175,9 @@ impl SimulationState {
         let (points, phase_reference) = match &self.compact_amplitudes {
             Some(view) => {
                 let phase = match view {
-                    CompactAmplitudes::Stabilizer(_) => Complex::ONE,
+                    CompactAmplitudes::Stabilizer(_) | CompactAmplitudes::PairedSite(_) => {
+                        Complex::ONE
+                    }
                     CompactAmplitudes::Product(state) => state.reference_phase().conj(),
                     CompactAmplitudes::Grouped(state) => state.reference_phase().conj(),
                 };
@@ -185,6 +187,7 @@ impl SimulationState {
                             CompactAmplitudes::Stabilizer(state) => state.amplitude_wide(&k),
                             CompactAmplitudes::Product(state) => state.amplitude_wide(&k),
                             CompactAmplitudes::Grouped(state) => state.amplitude_wide(&k),
+                            CompactAmplitudes::PairedSite(state) => state.amplitude_wide(&k),
                         };
                         amplitude.expect("index within register") * phase
                     })

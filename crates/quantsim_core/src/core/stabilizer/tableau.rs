@@ -3,7 +3,7 @@ use crate::BasisIndex;
 mod amplitudes;
 mod index;
 mod packed_lookup;
-pub use amplitudes::StabilizerAmplitudes;
+pub use amplitudes::{ExactStabilizerAmplitude, StabilizerAmplitudes};
 
 /// Represents i^phase X^x Z^z, with all X factors ordered before all Z factors.
 /// In particular Y = iXZ. This convention keeps the phase of a row product explicit.

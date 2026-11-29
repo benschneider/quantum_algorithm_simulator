@@ -1,5 +1,6 @@
 use num_complex::Complex64;
 use quantsim_core::circuit::Circuit;
+use quantsim_core::stabilizer::ExactStabilizerAmplitude::{Nonzero, Zero};
 use quantsim_core::types::{Gate, Operation, QubitPrep};
 use rand::{rngs::StdRng, Rng, SeedableRng};
 
@@ -141,6 +142,30 @@ fn full_rank_normalization_works_at_64_and_128_wires() {
 }
 
 #[test]
+fn exact_lookup_distinguishes_underflow_from_zero_and_invalid_addresses() {
+    use quantsim_core::BasisIndex;
+
+    let rank = 2151;
+    let mut circuit = Circuit::new(rank + 1);
+    circuit.initial_preps[..rank].fill(Some(QubitPrep::Plus));
+    circuit.steps = vec![vec![gate(Gate::SqrtZ, &[0]), gate(Gate::Z, &[1])]];
+    let view = circuit.run_stabilizer_prefix(1).unwrap().amplitude_view();
+    for (address, phase_quarters) in [(0, 0), (1, 1), (2, 2), (3, 3)] {
+        assert_eq!(view.amplitude(address), Some(Complex64::ZERO));
+        assert_eq!(
+            view.exact_amplitude(address),
+            Some(Nonzero {
+                phase_quarters,
+                support_rank: rank
+            })
+        );
+    }
+    let one = BasisIndex::from(1u8);
+    assert_eq!(view.exact_amplitude_wide(&(&one << rank)), Some(Zero));
+    assert_eq!(view.exact_amplitude_wide(&(&one << (rank + 1))), None);
+}
+
+#[test]
 fn packed_row_reduction_preserves_phase_and_seeded_order_across_words() {
     use quantsim_core::BasisIndex;
 
@@ -195,7 +220,7 @@ fn crowded_columns_keep_the_reference_and_sample_order_after_transpose() {
     let view = circuit
         .run_stabilizer_prefix(circuit.steps.len())
         .unwrap()
-        .amplitude_view();
+        .into_amplitude_view();
 
     // The final column contains all 64 X generators. The fixed wire forces
     // a nonzero reference, and the complemented parity fixes wire 128.
@@ -246,10 +271,9 @@ fn quadratic_phase_checks_affine_support_and_seeded_order() {
     circuit
         .steps
         .extend([vec![gate(Gate::SqrtZ, &[64])], vec![gate(Gate::X, &[64])]]);
-    let view = circuit
-        .run_stabilizer_prefix(circuit.steps.len())
-        .unwrap()
-        .amplitude_view();
+    let state = circuit.run_stabilizer_prefix(circuit.steps.len()).unwrap();
+    let borrowed = state.amplitude_view();
+    let view = state.into_amplitude_view();
 
     let address = |bits: u64| {
         let odd = bits.count_ones() % 2 != 0;
@@ -267,6 +291,13 @@ fn quadratic_phase_checks_affine_support_and_seeded_order() {
             view.amplitude_wide(&outcome),
             Some(roots[phase as usize] * magnitude)
         );
+        assert_eq!(
+            view.exact_amplitude_wide(&outcome),
+            Some(Nonzero {
+                phase_quarters: phase as u8,
+                support_rank: 63
+            })
+        );
         let wrong_parity = &outcome ^ (BasisIndex::from(1u8) << 64usize);
         let wrong_fixed = &outcome ^ (BasisIndex::from(1u8) << 63usize);
         assert_eq!(view.amplitude_wide(&wrong_parity), Some(Complex64::ZERO));
@@ -280,6 +311,18 @@ fn quadratic_phase_checks_affine_support_and_seeded_order() {
     queries[1] = &queries[1] ^ (BasisIndex::from(1u8) << 64usize);
     queries[2] = BasisIndex::from(1u8) << 65usize;
     queries[3] = queries[0].clone();
+    let exact = view.exact_amplitudes_wide(&queries);
+    assert_eq!(exact, borrowed.exact_amplitudes_wide(&queries));
+    assert_eq!(view.sample_wide(16, 23), borrowed.sample_wide(16, 23));
+    assert_eq!(
+        exact,
+        queries
+            .iter()
+            .map(|q| view.exact_amplitude_wide(q))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(exact[1], Some(Zero));
+    assert_eq!(exact[2], None);
     let batch = view.amplitudes_wide(&queries);
     assert_eq!(batch.len(), queries.len());
     let bits = |amplitude: Option<Complex64>| amplitude.map(|a| (a.re.to_bits(), a.im.to_bits()));
