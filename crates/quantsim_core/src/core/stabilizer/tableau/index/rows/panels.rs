@@ -103,14 +103,9 @@ pub(super) fn reduce_above(rows: &mut PackedRows, pivots: &[usize]) {
             }));
             let pattern = |row: &[u64]| (row[word] >> shift) as u8;
             panel.build(panel_rows, panel_phases, &pattern, mask as u8, words);
-            panel.apply_sparse_x(
-                targets,
-                target_phases,
-                pattern,
-                mask as u8,
-                words,
-                &active_x_words,
-            );
+            apply_target_ranges(targets, target_phases, words, |rows, phases| {
+                panel.apply_sparse_x(rows, phases, pattern, mask as u8, words, &active_x_words);
+            });
         } else if first != 0 {
             panel.apply(
                 (panel_rows, panel_phases),
@@ -122,6 +117,40 @@ pub(super) fn reduce_above(rows: &mut PackedRows, pivots: &[usize]) {
         }
         end = first;
     }
+}
+
+// Each range owns its rows and their phases. Finish all ranges before the
+// caller reuses the panel's immutable product table for the next pivots.
+#[cfg(feature = "quadratic-stabilizer-index")]
+fn apply_target_ranges(
+    rows: &mut [u64],
+    phases: &mut [u8],
+    words: usize,
+    apply: impl Fn(&mut [u64], &mut [u8]) + Sync,
+) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if words > PAIRED_WORDS && phases.len() >= WIDE_PANEL_ROWS {
+        use rayon::prelude::*;
+        use std::sync::OnceLock;
+
+        // Share the four workers across panels, passes and concurrent builds.
+        // If native threads are unavailable the calling thread can do the work.
+        static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+        if let Some(pool) =
+            POOL.get_or_init(|| rayon::ThreadPoolBuilder::new().num_threads(4).build().ok())
+        {
+            let chunk = phases.len().div_ceil(pool.current_num_threads());
+            pool.install(|| {
+                rows.par_chunks_mut(chunk * 2 * words)
+                    .zip(phases.par_chunks_mut(chunk))
+                    .for_each(|(rows, phases)| apply(rows, phases));
+            });
+            return;
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = words;
+    apply(rows, phases);
 }
 
 struct Panel {
@@ -233,6 +262,15 @@ impl Panel {
                 high_count,
             );
         } else {
+            #[cfg(all(feature = "quadratic-stabilizer-index", not(target_arch = "wasm32")))]
+            if words > PAIRED_WORDS && phases.len() >= WIDE_PANEL_ROWS {
+                let pattern = |r: &[u64]| pattern(r) as u8;
+                self.build(panel_rows, panel_phases, &pattern, pivot_mask as u8, words);
+                apply_target_ranges(remaining, phases, words, |rows, phases| {
+                    self.apply_products(rows, phases, &pattern, pivot_mask as u8, words);
+                });
+                return rank;
+            }
             self.apply(
                 (panel_rows, panel_phases),
                 (remaining, phases),
@@ -443,7 +481,10 @@ mod tests {
         let words = PAIRED_WORDS + 1;
         let stride = 2 * words;
         // Two pivots in word 20. Each also has X support in a different lower word.
-        let pivots = [2050, 2049, 2048, 1281, 1280];
+        // An odd number of higher rows exercises the final partial worker range.
+        let higher = WIDE_PANEL_ROWS + 3;
+        let mut pivots: Vec<_> = (0..higher).map(|i| 2111 - i).collect();
+        pivots.extend([1281, 1280]);
         let mut rng = StdRng::seed_from_u64(73);
         let mut data = vec![0u64; pivots.len() * stride];
         for (i, row) in data.chunks_exact_mut(stride).enumerate() {
@@ -452,12 +493,12 @@ mod tests {
                 *z = rng.gen();
             }
         }
-        // The highest row selects both products; the next selects one; the third neither.
-        data[20] = 3;
-        data[stride + 20] = 1;
-        data[3 * stride + 5] = 0x43;
-        data[4 * stride + 17] = 0xa5;
-        let phases = vec![1, 2, 3, 0, 1];
+        for (i, row) in data[..higher * stride].chunks_exact_mut(stride).enumerate() {
+            row[20] = (i % 4) as u64;
+        }
+        data[higher * stride + 5] = 0x43;
+        data[(higher + 1) * stride + 17] = 0xa5;
+        let phases: Vec<u8> = (0..pivots.len()).map(|_| rng.gen_range(0..4)).collect();
         let mut expected = PackedRows {
             words,
             data: data.clone(),
@@ -470,7 +511,7 @@ mod tests {
         };
         // Descending pivot order matches the product-table construction. The
         // lower two rows already have distinct pivot bits within the panel.
-        for i in 3..5 {
+        for i in higher..pivots.len() {
             let (targets, tail) = expected.data.split_at_mut(i * stride);
             for (j, target) in targets.chunks_exact_mut(stride).enumerate() {
                 if target[pivots[i] / 64] & (1 << (pivots[i] % 64)) != 0 {
@@ -498,6 +539,7 @@ mod tests {
             (257, 257),
             (321, 321),
             (1985, 256),
+            (2113, 1025),
             (128, WIDE_PANEL_ROWS + 32),
         ] {
             let words = wires.div_ceil(64);

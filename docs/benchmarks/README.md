@@ -412,6 +412,52 @@ Apple M1 Max, working-tree Quantsim release with the quadratic index feature and
 
 The 20,480-qubit scrambled parse-only peaks were 124.1 MiB for Quantsim and 31.5 MiB for Stim. The 92.6 MiB difference was already visible at parsing. Quantsim’s harness expands grouped targets into individual operations with owned target vectors. Allocation attribution within that representation remains unmeasured. A separate 15-trial interleaved GHZ replay gave 9.45 / 16.01 ms at 12,288 qubits versus 12.56 / 16.13 ms in the primary run. All 95,541 single-wire Z marginals matched across the timed circuits. The two additional 10-qubit controls reproduced the phase-aligned state vectors within 1.73e-8 in L2 norm.
 
+### Contiguous native workers during forward elimination (2026-11-28)
+
+All configurations include the integrated native four-worker backward pass for eligible panels. Its pool is initialized on first use, shared across index builds and falls back to calling-thread execution if thread creation fails. WebAssembly stays sequential. Production uses the measured four-worker configuration in both passes. Forward elimination partitions the independent applications of a finished product table to the remaining rows. Pivot selection, row swaps, pivot elimination, product construction and the scalar tail run on the calling thread. Workers update disjoint rows and their matching phase bytes, then join before pivot selection resumes. [Four-worker forward prototype against the integrated backward pass](stabilizer-forward-workers.patch)
+
+| Circuit | Qubits | Gates | Serial forward (ms) | 1 forward worker (ms) | 2 forward workers (ms) | 4 forward workers (ms) |
+|---|---:|---:|---:|---:|---:|---:|
+| GHZ | 20,480 | 20,480 | 22.846 | 23.710 | 23.760 | 23.514 |
+| Scrambled | 512 | 18,432 | 0.491 | 0.504 | 0.504 | 0.509 |
+| Scrambled | 2,048 | 73,728 | 12.103 | 12.354 | 12.322 | 12.318 |
+| Scrambled | 10,240 | 368,640 | 964.526 | 973.097 | 683.986 | 575.012 |
+| Scrambled | 20,480 | 737,280 | 6,653.805 | 6,942.076 | 4,763.891 | 4,079.268 |
+
+Each number is the median wall time to consume the evolved tableau and build its amplitude index on the M1 Max. Fresh processes include first-use pool initialization and all panel joins. Only the two wide scrambled cases use worker ranges, with more than 32 packed words and at least 512 target rows per dispatched panel. The serial forward baseline runs on the caller. The one- and two-worker forward variants use a separate explicitly sized forward pool, while the four-worker variant shares the four-thread pool with the backward pass. Variants ran in balanced groups of four, with 5, 17, 13, 8 and 4 trials per variant respectively. [Individual build and readout trials](stabilizer-forward-workers.csv)
+
+| Pass at 20,480 scrambled qubits | Serial forward (s) | 1 forward worker (s) | 2 forward workers (s) | 4 forward workers (s) |
+|---|---:|---:|---:|---:|
+| Forward | 4.497 | 4.726 | 2.555 | 2.110 |
+| Backward | 2.040 | 2.037 | 2.029 | 2.037 |
+
+The pass timers use four additional fresh-process rounds per variant. In the shared-pool variant the first initialization cost falls in the forward timer; in the serial forward baseline it falls in backward. Four forward workers changed the largest circuit's forward time by -53.1% and the uninstrumented full index time by -38.7%. [Pass timings](stabilizer-forward-workers-stages.csv)
+
+All four configurations agreed with the previous fully sequential implementation on 10,240 exact amplitudes and 320 ordered seed-53 shots. Scalar and batched lookups agreed at every address, and the largest circuit's complete output matched its archived reference byte for byte. The four-forward-worker prototype also passed 515 independently derived support and phase checks and matched scalar elimination for every packed row and phase on a 2,113-qubit input with missing pivots. Both core feature configurations passed their tests, and the integrated implementation passed its WebAssembly compile check.
+
+### Native workers over contiguous backward target rows (2026-11-28)
+
+The experiment partitions eligible panels into up to one contiguous range per worker. Each range updates its own target rows and phases with the production sparse X and dense Z kernel. Workers share an immutable product table and finish before the next panel begins. The prototype creates one dedicated Rayon pool per eligible index build, with its size set by `RAYON_NUM_THREADS`. The cutoff of at least 512 target rows and more than 32 packed words was chosen for this experiment. Smaller panels and WebAssembly use the sequential path. [Experimental patch](stabilizer-backward-workers.patch)
+
+| Circuit | Qubits | Gates | Production (ms) | 1 worker (ms) | 2 workers (ms) | 4 workers (ms) |
+|---|---:|---:|---:|---:|---:|---:|
+| GHZ | 20,480 | 20,480 | 20.711 | 21.059 | 21.009 | 21.989 |
+| Scrambled | 512 | 18,432 | 0.416 | 0.420 | 0.407 | 0.409 |
+| Scrambled | 2,048 | 73,728 | 10.326 | 10.171 | 10.133 | 10.113 |
+| Scrambled | 10,240 | 368,640 | 1,043.373 | 1,023.768 | 883.045 | 844.197 |
+| Scrambled | 20,480 | 737,280 | 9,379.350 | 9,121.857 | 6,947.932 | 6,682.848 |
+
+Fresh release processes on the M1 Max read identical saved circuits. Times cover the consuming index build after evolution, including pool startup, dispatch, panel joins and teardown. Production runs directly on the calling thread. The one-worker candidate uses the same pool dispatch as the two- and four-worker runs. Each group of four trials per variant balances all four positions in the execution order. The five circuits had 5, 17, 13, 8 and 4 trials per variant, respectively. Only the two wide scrambled cases enter the worker path. [Individual index-build and lookup trials](stabilizer-backward-workers.csv)
+
+| 20,480-qubit scrambled | Production (s) | 1 worker (s) | 2 workers (s) | 4 workers (s) |
+|---|---:|---:|---:|---:|
+| Forward | 4.952 | 4.493 | 4.493 | 4.531 |
+| Backward | 4.386 | 4.579 | 2.366 | 2.048 |
+
+Four additional fresh-process rounds per variant used timers around the complete forward and backward passes and checked the configured pool sizes. Compared with the sequential production kernel, the four-worker build changed median backward time by -53.3% and uninstrumented total index time by -28.7% on the largest circuit. Within the identical worker binary, four workers reduced backward time by 55.3% and total index time by 26.7% versus one worker. The separate production and prototype binaries also showed a forward-pass timing difference even though forward reduction remained serial. [Individual pass timings](stabilizer-backward-workers-stages.csv)
+
+All four configurations returned identical results for 10,240 exact amplitude probes and 320 ordered seed-53 shots across the five cases. Scalar and batched lookups agreed at every address, and the largest case reproduced the archived output byte for byte. The four-worker build passed 515 independent support and phase checks at 20,480 qubits and all 89 core library tests. The sequential WebAssembly configuration also passed its compile check.
+
 ### Compact forward product tables (2026-11-28)
 
 The prototype builds each subset product as the active X prefix followed immediately by the full Z plane. It packs the input pivots once per panel, then uses the shorter stride for both table construction and lookup. The target tableau retains its original row layout. Comparing to the full-stride suffix-skip experiment isolates the change in product layout. [Prototype patch against production](stabilizer-compact-forward.patch)
