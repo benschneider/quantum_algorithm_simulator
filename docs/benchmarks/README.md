@@ -234,6 +234,331 @@ The before and after Quantsim builds matched **25,701 amplitudes bit for
 bit** and **832 seeded shots in order** across the matched circuits,
 scrambled adjoint controls, and dense batches.
 
+### Matched Clifford evolution and amplitude readout (2026-11-28)
+
+This replay used the same circuit files, Stim 1.16.0 binary and release harness as the singleton comparison, with 21 fresh processes per engine and circuit in rotating order. Validation now checks occupied wires with a bounded bitmap and a sparse overflow set. Dense elimination panels precompute the parity of each pair of pivots so every subset product can recover its crossing phase from a small mask.
+
+All times are medians in milliseconds. Evolution includes construction and validation after parsing. Quantsim’s full run also builds the amplitude index and returns 2,048 scalar probes. Both Quantsim builds enabled the quadratic index.
+
+| Circuit | Wires | Prior Quantsim evolution | New Quantsim evolution | Stim evolution | Prior Quantsim full | New Quantsim full |
+|---|---:|---:|---:|---:|---:|---:|
+| sycamore-echo | 53 | 0.00617 | 0.00350 | 0.00521 | 0.01825 | 0.01550 |
+| ghz | 128 | 0.01079 | 0.00517 | 0.00592 | 0.02858 | 0.02287 |
+| ghz | 512 | 0.04133 | 0.02183 | 0.03146 | 0.06429 | 0.04492 |
+| ghz | 1024 | 0.11388 | 0.07042 | 0.09888 | 0.16696 | 0.12112 |
+| ghz | 4096 | 1.07975 | 0.91733 | 1.31321 | 1.62475 | 1.45154 |
+| scrambled | 128 | 0.12012 | 0.08008 | 0.08771 | 0.24067 | 0.20071 |
+| scrambled | 512 | 0.55521 | 0.36854 | 0.52321 | 1.46754 | 1.27904 |
+| scrambled | 1024 | 1.45767 | 1.07675 | 1.57662 | 5.50579 | 5.12517 |
+| scrambled | 2048 | 4.20162 | 3.43583 | 4.92425 | 25.45079 | 24.78892 |
+
+The 2,048-wire scrambled index took 21.13 ms, versus 21.08 ms before both changes. The final readout replay compared 33,893 amplitudes bit for bit and 832 seeded shots in order against the prior Quantsim build. These figures describe noiseless tableau evolution and amplitude queries. Repeated noisy shots and detector sampling are separate benchmarks.
+
+### Direct quadratic evolution and fixed-width row multiplication (2026-11-28)
+
+An experimental runner maintained affine support constraints and a quadratic phase polynomial on the physical output bits through each Clifford gate. In seven fresh processes, the median time to construct this representation on the 2,048-wire scrambled circuit was **280.27 ms**, even before amplitude queries. It reproduced every phase-aligned amplitude on both 10-wire controls, and all 96 probes per benchmark circuit. The prototype used the tableau reference to fix global phase and draw supported probe addresses. Its timings exclude both operations. Repeated Hadamards can require updating many pairwise phase coefficients. This implementation stays experimental.
+
+The retained change specializes dense panel multiplication when each bit plane of a row occupies 32 words (1,985–2,048 wires). A replay of 21 fresh processes per circuit and engine measured **21.06 → 19.20 ms** for index construction and **24.58 → 22.73 ms** including evolution and 2,048 scalar reads at 2,048 wires. The other eight circuits saw small increases in full-run medians, ranging from 0.3% to 4.3%. The attempted 8- and 16-word specializations also slowed index construction and were dropped. The suite matched 33,893 amplitude probes and 832 ordered seeded samples against the prior build. Four extra scrambled controls at 1,984, 1,985, 2,047 and 2,049 wires matched across the dispatch boundaries.
+
+### Paired elimination panels (2026-11-28)
+
+For dense indexes spanning 32 packed words per bit plane (1,985–2,048 wires), forward elimination selects up to twelve pivots, builds two six-pivot product tables and updates each target row once. A high-panel product can change which low-panel product the row needs. The lookup accounts for that change and carries the intermediate Z bits into the second phase calculation. The quadratic index uses the same paired update during backward elimination. The second table stores 32 KiB of packed products. The 512- and 1,024-wire experiments favored the previous single-panel loop.
+
+Median milliseconds from 21 fresh processes per engine and circuit, rotating engine order, on the same M1 Max. Full Quantsim time includes tableau evolution, index construction and 2,048 scalar amplitude reads. Stim 1.16.0 measures tableau evolution. Both Quantsim builds enabled the quadratic index.
+
+| Circuit | Wires | Quantsim full before | Quantsim full after | Quantsim evolution after | Stim evolution |
+|---|---:|---:|---:|---:|---:|
+| sycamore-echo | 53 | 0.01596 | 0.01583 | 0.00363 | 0.00529 |
+| ghz | 128 | 0.02417 | 0.02125 | 0.00508 | 0.00596 |
+| ghz | 512 | 0.04596 | 0.04471 | 0.02208 | 0.03104 |
+| ghz | 1024 | 0.12492 | 0.12404 | 0.07121 | 0.10167 |
+| ghz | 4096 | 1.41792 | 1.42321 | 0.88475 | 1.30787 |
+| scrambled | 128 | 0.20225 | 0.20062 | 0.08092 | 0.08783 |
+| scrambled | 512 | 1.27988 | 1.28408 | 0.36804 | 0.52242 |
+| scrambled | 1024 | 5.13854 | 5.16892 | 1.06283 | 1.56675 |
+| scrambled | 2048 | 22.78633 | 21.03142 | 3.38533 | 4.92067 |
+
+The 2,048-wire scrambled index build fell from 19.20 to 17.50 ms. The replay matched 33,893 amplitude probes bit for bit and 832 seeded shots in order. Additional controls at 1,984, 1,985, 2,047 and 2,049 wires matched on 10,379 amplitude probes and 256 seeded shots.
+
+### Selecting panel pivots with parity masks (2026-11-28)
+
+During forward elimination each panel column keeps a small mask. The parity of that mask against a candidate row’s original bits gives the bit that would remain after applying the pivots already selected. Choosing a pivot updates at most eleven masks. The old implementation updated the residual bits in every remaining row after each pivot. Empty panels can be skipped as soon as all their remaining X patterns are known to be zero.
+
+In a panel width sweep (4–8 bits per table), the original six-bit choice gave the lowest median index time at 2,048 wires. The parity-mask experiment retained that choice. The following replay uses the same nine circuits, 21 fresh processes per engine and circuit in rotating order and the quadratic index feature on the M1 Max. Quantsim totals include evolution, index construction and 2,048 scalar amplitude queries. Values are medians in milliseconds.
+
+| Circuit | Wires | Prior Quantsim total | New Quantsim total | Prior index | New index | New evolution | Stim evolution |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| sycamore-echo | 53 | 0.01575 | 0.01467 | 0.00292 | 0.00287 | 0.00263 | 0.00529 |
+| ghz | 128 | 0.02154 | 0.02187 | 0.00313 | 0.00442 | 0.00433 | 0.00613 |
+| ghz | 512 | 0.04450 | 0.04462 | 0.01071 | 0.01167 | 0.02113 | 0.03129 |
+| ghz | 1024 | 0.12246 | 0.12275 | 0.03942 | 0.04017 | 0.06975 | 0.09871 |
+| ghz | 4096 | 1.42342 | 1.42879 | 0.51283 | 0.52400 | 0.88921 | 1.31129 |
+| scrambled | 128 | 0.20054 | 0.20363 | 0.06579 | 0.06621 | 0.08021 | 0.08817 |
+| scrambled | 512 | 1.28167 | 0.85404 | 0.84362 | 0.41642 | 0.36696 | 0.52296 |
+| scrambled | 1024 | 5.16962 | 3.34542 | 3.97833 | 2.16575 | 1.06183 | 1.56567 |
+| scrambled | 2048 | 21.06167 | 13.45146 | 17.52454 | 9.90233 | 3.39217 | 4.92312 |
+
+At 2,048 wires, additional rank-64 and rank-1,024 controls used CX layers around Hadamards on the indicated number of wires. Index medians across seven runs fell from 3.59 to 1.71 ms and 10.21 to 4.33 ms, respectively. All nine benchmark circuits, scrambled adjoint controls and dense query batches matched the previous build on 33,893 amplitude probes and 832 ordered seeded shots.
+
+### Matched Clifford benchmarks above 10,000 qubits (2026-11-28)
+
+Apple M1 Max, Stim 1.16.0 (64-bit backend, commit `e2fc1ec`) and the working-tree Quantsim release build with the quadratic stabilizer index. Both engines consumed identical Stim-format inputs. GHZ used the doubling tree. Scrambled used the existing seed-53 generator with 24 rounds of H/S gates and shuffled disjoint CX pairs. Seven fresh processes per circuit and mode ran sequentially in rotating order. Each engine's evolution timer starts after parsing and includes initialization and execution. A separate Quantsim run includes evolution, index construction and 2,048 scalar amplitude probes. The measured totals are medians of whole runs. [Raw measurements](stim-10k.csv)
+
+| Circuit | Qubits | Gates | Quantsim evolution (ms) | Stim evolution (ms) | Quantsim index (ms) | 2,048 queries (ms) | Quantsim full (ms) | Evolution peak RSS, Quantsim / Stim (MiB) | Quantsim full peak RSS (MiB) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| ghz | 10,240 | 10,240 | 6.10 | 8.84 | 4.68 | 0.022 | 10.82 | 54.0 / 52.1 | 88.6 |
+| ghz | 12,288 | 12,288 | 9.12 | 15.90 | 7.02 | 0.026 | 15.96 | 76.4 / 74.1 | 126.0 |
+| scrambled | 10,240 | 368,640 | 100.57 | 136.01 | 1,555.46 | 0.603 | 1,656.27 | 123.2 / 66.2 | 158.0 |
+| scrambled | 12,288 | 442,368 | 154.24 | 228.64 | 2,699.88 | 0.692 | 2,854.92 | 153.3 / 96.6 | 203.3 |
+
+Peak RSS is the median process high-water mark measured by macOS `wait4` and includes parsing, circuit storage, simulator and runtime. Every single-wire Z marginal matched across engines on all four cases. The GHZ endpoint amplitudes, one off-support address and 64 seeded samples per width also passed analytical checks in Quantsim. An independent GF(2) rank calculation on the inputs gave X ranks 10,239 and 12,287 for the scrambled states. Their supported magnitudes are therefore 2^(-5119.5) and 2^(-6143.5). Both underflow in binary64, confirmed at the supported reference addresses. The query timings above measure the API work even when the returned numerical value is zero.
+
+The exact stabilizer readout was checked on the same scrambled input files. Scalar and batched lookups returned support ranks 10,239 and 12,287 at the reference addresses with zero quarter turns of phase. At each width, 256 propagated Pauli generators supplied relative phase checks and a dependent X column supplied single-wire flips across the support boundary. Both APIs passed all 515 address checks per width, including an out-of-register address. These correctness checks ran outside the benchmark timers. Use `StabilizerAmplitudes::exact_amplitude_wide` or `exact_amplitudes_wide` to obtain these values.
+
+### Matched Clifford benchmarks at 20,480 qubits (2026-11-28)
+
+The M1 Max replay used Stim 1.16.0 (64-bit backend, `e2fc1ec`) and the Quantsim release build with `quadratic-stabilizer-index`. Both engines read the same doubling-tree GHZ and seed-53, 24-round scrambled inputs. Seven fresh processes per mode ran sequentially in rotating order. Evolution timings start after parsing and include tableau initialization. The separate full Quantsim run builds the index and queries 2,048 basis addresses via `exact_amplitude_wide`. The 10k replay used floating-point lookups. Peak RSS includes parsing, circuit storage and runtime. Values are medians. [Raw measurements](stim-20k.csv)
+
+| Circuit | Gates | Quantsim evolution (ms) | Stim evolution (ms) | Quantsim index (ms) | 2,048 exact queries (ms) | Quantsim full (ms) | Evolution peak RSS, Quantsim / Stim (MiB) | Quantsim full peak RSS (MiB) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| ghz | 20,480 | 24.81 | 37.64 | 19.81 | 0.041 | 43.56 | 205.8 / 202.2 | 343.2 |
+| scrambled | 737,280 | 425.09 | 546.83 | 11,992.49 | 2.925 | 12,419.03 | 322.7 / 231.5 | 459.5 |
+
+All 40,960 single-wire Z marginals matched across engines. GHZ checks included both endpoint amplitudes, one impossible address and 64 seeded shots. Independent propagation of binary stabilizer generators on the scrambled input gave support rank 20,478. Scalar and batched exact readouts passed 515 address checks, including relative phases from 256 propagated generators. The supported reference amplitude is 2^(-10239), which rounds to zero in binary64.
+
+### Compact read-only stabilizer index at 20,480 wires
+
+On the seed-53, rank-20,478 scrambled circuit, the quadratic index now stores the affine support constraints, linear phases and a word-aligned upper triangle of pair coefficients. Construction compacts the triangle in the reducer’s own allocation. The consuming API also reuses the tableau’s X buffer during transposition and releases its Z buffer before elimination. The borrowed API keeps the caller’s tableau available.
+
+Five alternating release-process runs per version on the M1 Max used the same saved circuit, 2,048 scalar probes from the original suite and a seed-fixed batch of 2,048 dense addresses. Both use exact amplitudes. Retained memory is the live requested heap attributable to the finished index after releasing the tableau. Peak build heap includes the input tableau and construction scratch. The circuit was dropped before the build. Process RSS includes the earlier parsing and evolution. Timings exclude parsing, evolution and address generation. [Individual measurements](stabilizer-compact-index.csv)
+
+| 20,480-wire scrambled circuit | Previous index | Compact index, consuming tableau |
+|---|---:|---:|
+| Retained index (MiB) | 100.342 | 25.571 |
+| Peak build heap (MiB) | 300.500 | 200.029 |
+| Process peak RSS (MiB) | 466.562 | 364.766 |
+| Index construction (s) | 12.023 | 12.064 |
+| 2,048 scalar probes (ms) | 2.919 | 0.983 |
+| 2,048 dense batch probes (ms) | 76.567 | 67.080 |
+
+A second five-run comparison measured 25.571 MiB retained and 300.508 MiB peak build heap with the borrowed constructor. The consuming index is 2.3% above the 25.004 MiB information benchmark for the family of pure stabilizer states at this width. The excess includes row offsets, pivot metadata and word alignment. The stored representation was checked on 515 independent support, phase and bounds probes. Another 2,048 dense exact batch results and 64 seeded samples in sequence matched the previous build.
+
+### Adaptive panels for stabilizer index construction (2026-11-28)
+
+The packed reducer groups adjacent pivot columns into panels. The initial implementation used a crossover of 4,096 remaining rows to select eight pivots per panel and reuse up to 256 precomputed row products. Below that threshold it uses six pivots and up to 64 products. The existing paired kernel for 32-word rows keeps its two six-pivot tables. Dispatch uses the matrix dimensions during elimination. The finished index supports the same exact scalar and batched amplitudes and sampling.
+
+Release builds on the M1 Max consumed identical evolved tableaus in alternating fresh processes. Values are medians. Construction excludes circuit parsing, evolution and lookup. The final column measures a separate batch of 2,048 dense exact queries. [Individual measurements](stabilizer-adaptive-panels.csv)
+
+| Circuit | Qubits | Runs per build | Previous construction | Adaptive construction | Dense lookup, previous / adaptive |
+|---|---:|---:|---:|---:|---:|
+| GHZ | 20,480 | 3 | 21.43 ms | 21.90 ms | 0.332 / 0.303 ms |
+| Scrambled | 2,048 | 7 | 10.28 ms | 10.31 ms | 1.480 / 1.463 ms |
+| Scrambled | 10,240 | 5 | 1.498 s | 1.253 s | 32.72 / 32.65 ms |
+| Scrambled | 20,480 | 5 | 12.289 s | 9.595 s | 68.62 / 67.90 ms |
+
+The 20,480-qubit scrambled index retained 25.571 MiB and construction peaked at 200.029 MiB of requested heap in both versions.
+
+A control build kept single panels at eight pivots throughout elimination. At 512 qubits the adaptive and fixed-eight builds took 0.416 and 0.429 ms respectively. At 1,024 qubits fixed-eight was quicker (2.035 vs 2.135 ms), as it was at 10,240 (1.230 vs 1.275 s). At 20,480 the builds were within 0.1% of each other. The wider panels account for the large-circuit gain. The following sweep revisits that initial 4,096-row crossover. [Control measurements](stabilizer-panel-controls.csv)
+
+On a 10,240-qubit circuit with support rank 64, construction fell from 59.62 to 49.14 ms. On this circuit and the 20,480-qubit scrambled circuit, 2,048 exact amplitudes and 64 ordered shots (seed 53) per circuit matched the previous index. The large scrambled circuit also passed 515 independent support, phase and bounds checks.
+
+### Allocation profile of the 20,480-qubit scrambled loader (2026-11-28)
+
+The loader expands 737,280 gates into 48 step buffers with a total capacity of 1,179,648 operation slots. On the M1 Max the original operation occupied 160 bytes. Every target list fit inline. For seven rotating parse-only trials, a separate global allocator meter counted successful allocations (excluding reallocations) and tracked requested live and peak bytes. Replacing the temporary target vector with direct inline construction reduced allocation calls from 983,066 to 245,786. Post-load requested bytes stayed at 188,792,491, while median process peak RSS moved from 124.0 to 122.6 MiB. Enabling SmallVec’s union feature also left the record size at 160 bytes. Reserved heap capacity includes pages the process may never touch. [Allocation controls](loader-allocation-controls.csv)
+
+An isolated prototype moved the optional explicit gate matrix behind a box. Built-in Clifford operations carry an empty matrix field, so these circuits incurred no additional matrix allocations. The record shrank to 88 bytes, step capacity to 99 MiB from 180 MiB, and total post-load requested heap to 103,857,835 bytes. The uninstrumented parse-only high-water mark fell from 124.1 to 83.7 MiB relative to the preceding matched replay. The public Rust matrix field changes type and custom matrices acquire a separate allocation, so adoption needs an API decision and measurements on matrix-heavy circuits. [Prototype patch](boxed-operation-matrix.patch)
+
+The same saved circuits, Stim binary and release timing boundaries as the preceding replay were used below. Medians cover 21 processes per engine for the original nine fixtures and seven per engine above 10,000 qubits. Runtime is tableau initialization and evolution after parsing. RSS includes parsing. All 95,541 timed-circuit Z marginals matched Stim, and the two 10-qubit control state vectors agreed to within 1.73e-8 in phase-aligned L2 norm. [Individual timings, RSS and circuit hashes](stim-boxed-operation.csv)
+
+| Circuit | Qubits | Gates | Quantsim prototype (ms) | Stim (ms) | Runtime ratio (Q/S) | Peak RSS, Quantsim / Stim (MiB) |
+|---|---:|---:|---:|---:|---:|---:|
+| Sycamore phase echo | 53 | 107 | 0.0037 | 0.0057 | 0.64× | 2.0 / 2.0 |
+| GHZ | 128 | 128 | 0.0056 | 0.0066 | 0.85× | 2.1 / 2.0 |
+| GHZ | 512 | 512 | 0.0231 | 0.0333 | 0.69× | 2.3 / 2.1 |
+| GHZ | 1,024 | 1,024 | 0.0751 | 0.1095 | 0.69× | 2.8 / 2.5 |
+| GHZ | 4,096 | 4,096 | 0.9855 | 1.3920 | 0.71× | 10.7 / 10.0 |
+| GHZ | 10,240 | 10,240 | 6.1103 | 9.2712 | 0.66× | 53.3 / 52.1 |
+| GHZ | 12,288 | 12,288 | 9.3291 | 16.1380 | 0.58× | 75.5 / 74.1 |
+| GHZ | 20,480 | 20,480 | 26.3039 | 40.1969 | 0.65× | 204.4 / 202.2 |
+| Scrambled | 128 | 4,608 | 0.0811 | 0.0935 | 0.87× | 2.7 / 2.2 |
+| Scrambled | 512 | 18,432 | 0.3337 | 0.5548 | 0.60× | 4.2 / 3.0 |
+| Scrambled | 1,024 | 36,864 | 0.9930 | 1.6162 | 0.61× | 6.4 / 3.6 |
+| Scrambled | 2,048 | 73,728 | 3.2120 | 5.0889 | 0.63× | 11.3 / 5.8 |
+| Scrambled | 10,240 | 368,640 | 121.8189 | 165.1601 | 0.74× | 88.4 / 66.2 |
+| Scrambled | 12,288 | 442,368 | 170.3227 | 255.1340 | 0.67× | 116.6 / 96.8 |
+| Scrambled | 20,480 | 737,280 | 442.2022 | 570.6592 | 0.77× | 284.3 / 231.5 |
+
+### Matched evolution replay after panel tuning (2026-11-28)
+
+Apple M1 Max, working-tree Quantsim release with the quadratic index feature and Stim 1.16.0 (64-bit backend). Both engines read the same saved circuit. Each time is the median for tableau initialization and gate evolution after parsing. The timer excludes index construction and amplitude queries. Peak RSS includes parsing and circuit storage. Engine order alternated across fresh processes, with 21 trials per engine on the original nine cases and seven at the larger widths. Five parse-only trials per engine and circuit measured the process high-water mark before initialization. [Individual trials and input hashes](stim-matched-evolution.csv)
+
+| Circuit | Qubits | Gates | Quantsim (ms) | Stim (ms) | Runtime ratio (Q/S) | Peak RSS, Quantsim / Stim (MiB) |
+|---|---:|---:|---:|---:|---:|---:|
+| Sycamore phase echo | 53 | 107 | 0.0043 | 0.0062 | 0.70× | 2.1 / 2.0 |
+| GHZ | 128 | 128 | 0.0058 | 0.0068 | 0.85× | 2.1 / 2.0 |
+| GHZ | 512 | 512 | 0.0230 | 0.0333 | 0.69× | 2.4 / 2.1 |
+| GHZ | 1,024 | 1,024 | 0.0750 | 0.1051 | 0.71× | 2.8 / 2.5 |
+| GHZ | 4,096 | 4,096 | 0.9504 | 1.4151 | 0.67× | 10.9 / 10.0 |
+| GHZ | 10,240 | 10,240 | 6.5840 | 9.2358 | 0.71× | 54.0 / 52.1 |
+| GHZ | 12,288 | 12,288 | 12.5578 | 16.1252 | 0.78× | 76.4 / 74.1 |
+| GHZ | 20,480 | 20,480 | 28.1702 | 40.1044 | 0.70× | 205.8 / 202.2 |
+| Scrambled | 128 | 4,608 | 0.0854 | 0.0943 | 0.91× | 3.0 / 2.2 |
+| Scrambled | 512 | 18,432 | 0.4039 | 0.5583 | 0.72× | 5.5 / 3.0 |
+| Scrambled | 1,024 | 36,864 | 1.1870 | 1.6964 | 0.70× | 8.7 / 3.6 |
+| Scrambled | 2,048 | 73,728 | 3.9228 | 5.3091 | 0.74× | 16.3 / 6.5 |
+| Scrambled | 10,240 | 368,640 | 117.3803 | 153.6356 | 0.76× | 123.2 / 66.2 |
+| Scrambled | 12,288 | 442,368 | 175.0932 | 256.7051 | 0.68× | 154.3 / 96.6 |
+| Scrambled | 20,480 | 737,280 | 450.3635 | 576.6934 | 0.78× | 324.1 / 231.5 |
+
+The 20,480-qubit scrambled parse-only peaks were 124.1 MiB for Quantsim and 31.5 MiB for Stim. The 92.6 MiB difference was already visible at parsing. Quantsim’s harness expands grouped targets into individual operations with owned target vectors. Allocation attribution within that representation remains unmeasured. A separate 15-trial interleaved GHZ replay gave 9.45 / 16.01 ms at 12,288 qubits versus 12.56 / 16.13 ms in the primary run. All 95,541 single-wire Z marginals matched across the timed circuits. The two additional 10-qubit controls reproduced the phase-aligned state vectors within 1.73e-8 in L2 norm.
+
+### Compact forward product tables (2026-11-28)
+
+The prototype builds each subset product as the active X prefix followed immediately by the full Z plane. It packs the input pivots once per panel, then uses the shorter stride for both table construction and lookup. The target tableau retains its original row layout. Comparing to the full-stride suffix-skip experiment isolates the change in product layout. [Prototype patch against production](stabilizer-compact-forward.patch)
+
+| Circuit | Qubits | Gates | Production (ms) | Suffix skip (ms) | Compact table (ms) | Compact vs. production |
+|---|---:|---:|---:|---:|---:|---:|
+| GHZ | 20,480 | 20,480 | 21.483 | 20.267 | 20.568 | -4.3% |
+| Scrambled | 512 | 18,432 | 0.428 | 0.442 | 0.452 | +5.6% |
+| Scrambled | 2,048 | 73,728 | 10.494 | 10.537 | 10.644 | +1.4% |
+| Scrambled | 10,240 | 368,640 | 1,044.654 | 1,210.648 | 1,187.319 | +13.7% |
+| Scrambled | 20,480 | 737,280 | 9,345.738 | 10,775.482 | 10,494.594 | +12.3% |
+
+Medians time consuming index construction after gate evolution on the same saved circuits. The three release builds ran in rotating order in fresh processes, with 5, 17, 13, 7 and 3 trials per build respectively. Only the two wide scrambled cases use the compact table. At 20,480 scrambled qubits, compaction changed the suffix-skip time by -2.6% and the production time by +12.3%. Production keeps the full-width forward kernel. [Individual trials, heap and query timings](stabilizer-compact-forward.csv)
+
+| Pass at 20,480 scrambled qubits | Production (s) | Suffix skip (s) | Compact table (s) |
+|---|---:|---:|---:|
+| Forward | 5.033 | 6.336 | 6.106 |
+| Backward | 4.277 | 4.276 | 4.304 |
+
+Three additional rotating trials per build used whole-pass wall clocks. On the 20,480-qubit scrambled input the average stored length of a selected product fell from 5,120 bytes to 4,271 bytes (−16.6%), calculated from the measured selection frequencies. Each version reserved the full workspace for the initial full-width panel. The allocator reported the same 209,745,920-byte peak during index construction in all three versions. The byte counts describe product layout and live heap; hardware cache traffic was not measured. [Pass timings](stabilizer-compact-forward-stages.csv) · [Suffix length frequencies](stabilizer-forward-x-runs.csv)
+
+All three builds matched on 10,240 exact amplitudes and 320 ordered seed-53 shots. The compact build also passed 515 independent support and phase checks on the largest circuit and the core library tests with all features, including agreement with scalar reduction for missing pivots at 2,113 and 2,304 qubits.
+
+### Skipping the zero X suffix during forward reduction (2026-11-28)
+
+On the saved 20,480-qubit seed-53 scrambled circuit, a diagnostic counted each actual product selection in the forward panels and scanned each selected product's X plane, weighted by that count. All 2,771,921,725 zero X words occurred strictly above the panel's pivot word. There were zero interior holes and zero exceptions to the pivot cutoff across 26,105,393 nonidentity applications. The mean suffix occupied 106.18 of 320 words (33.18%); 64.0% of applications could skip at least 64 words. [Application counts by suffix length](stabilizer-forward-x-runs.csv)
+
+The release prototype uses the panel pivot to bound the fused X, Z and phase loop, then XORs Z alone through the suffix. A zero product X word contributes zero to the phase crossing and leaves the target X unchanged. This experiment keeps the existing sparse X backward pass. Production retains the faster full-width forward loop. [Prototype diff](stabilizer-forward-x-prefix.patch)
+
+| Circuit | Qubits | Gates | Previous index build (ms) | Forward suffix skip (ms) | Change |
+|---|---:|---:|---:|---:|---:|
+| GHZ | 20,480 | 20,480 | 22.041 | 20.816 | −5.6% |
+| Scrambled | 512 | 18,432 | 0.428 | 0.446 | +4.1% |
+| Scrambled | 2,048 | 73,728 | 10.390 | 10.631 | +2.3% |
+| Scrambled | 10,240 | 368,640 | 1,045.267 | 1,206.142 | +15.4% |
+| Scrambled | 20,480 | 737,280 | 9,465.998 | 10,849.839 | +14.6% |
+
+Fresh-process release runs alternated order, with 5, 17, 13, 7 and 3 pairs respectively. Each median covers index construction after gate evolution. Only the two wide scrambled cases exercise the suffix skip. Across the five circuits all 10,240 exact amplitude probes matched between builds and between scalar and batch lookup. All 320 seed-53 shots matched in order. An independent support-and-phase check passed on 515 addresses at 20,480 qubits. The packed-versus-scalar row and phase test also passed with missing pivots on a 2,113-qubit input. [Individual trials and readout timings](stabilizer-forward-x-prefix.csv)
+
+In three additional alternating pairs with whole-pass timers, median forward reduction rose from 4.958 s to 6.357 s (+28.2%), while backward reduction measured 4.431 s and 4.413 s. The 1.399 s forward regression accounts for the 1.384 s uninstrumented end-to-end difference within run variation. These timings isolate the pass; they do not establish which instructions or cache events caused the slowdown. [Per-pass trials](stabilizer-forward-x-stages.csv)
+
+For the nested dense Z measurement, two additional stack samples per build attributed 93.4% and 94.0% of backward time to the dense Z loop in the baseline and prototype, respectively. Scaling those shares to each unsampled backward median gives approximately 4.14 s and 4.15 s. The sampling method matches the sparse X profile below. [Sample counts and enclosing timers](stabilizer-forward-x-z-samples.csv)
+
+### Index profile after sparse X updates (2026-11-28)
+
+The saved seed-53 scrambled circuit has 20,480 qubits, 737,280 gates and support rank 20,478. On the M1 Max, three alternating fresh-process pairs gave median consuming-index times of 10.810 s in production and 10.749 s in the diagnostic build. The diagnostic brackets the passes with wall clocks and makes the unchanged dense Z XOR loop a separate function for stack sampling. Parsing, gate evolution and amplitude queries fall outside the index timer. [Per-trial timers and sample counts](stabilizer-sparse-x-profile-20480.csv)
+
+| Index component | Time | Share of diagnostic index |
+|---|---:|---:|
+| Forward reduction, including the scalar tail | 5.92 s | 55% |
+| Backward reduction, including pivot collection | 4.70 s | 44% |
+| Dense Z update within backward reduction (sample estimate) | ~4.36 s | ~41% |
+
+Two additional recordings at a requested 1 ms sampling interval placed 3,072 of 7,974 and 3,098 of 7,972 index stacks in the dense Z loop. For each recording, multiplying its sample fraction by its measured index duration and dividing by its backward duration estimates the fraction of backward time spent in that loop. The estimates were 92.4% and 92.9%. Applying their mean to the 4.70 s unsampled backward median gives 4.36 s. This includes the loads, XORs and stores performed by the loop. The diagnostic reproduced all 2,048 archived exact amplitude results and 64 ordered seed-53 shots.
+
+### Sparse X updates in backward panels (2026-11-28)
+
+On the 20,480-qubit scrambled circuit, 6,674,417 backward product applications (25.57%) had a nonzero X word only at the panel pivot. The other 19,432,721 (74.43%) had nonzero X at the pivot and at word 0. No application touched a third X word. These counts weight each product by its actual selection frequency. Every selected Z plane needed all 320 words. [Counts by pivot and active word positions](stabilizer-backward-x-positions.csv)
+
+The wide backward reducer computes the union of nonzero X word positions across each panel's pivot rows. An XOR product cannot introduce X bits outside that union. The reducer reads the old target Z at those positions for the phase parity, updates X there, then XORs the full Z plane. The positions come from the current tableau, so free columns elsewhere in the circuit are covered too.
+
+| Circuit | Qubits | Gates | Previous build (ms) | Sparse X build (ms) | Trials per version |
+|---|---:|---:|---:|---:|---:|
+| GHZ | 20,480 | 20,480 | 22.873 | 23.321 | 5 |
+| Scrambled | 512 | 18,432 | 0.502 | 0.500 | 17 |
+| Scrambled | 2,048 | 73,728 | 12.303 | 12.304 | 13 |
+| Scrambled | 10,240 | 368,640 | 1,460.921 | 1,252.088 | 7 |
+| Scrambled | 20,480 | 737,280 | 11,152.060 | 10,254.162 | 3 |
+
+Release builds alternated in fresh processes on the same saved inputs. The medians time conversion from the evolved tableau into the amplitude index. At 10,240 and 20,480 scrambled qubits, construction time fell by 14.3% and 8.1%, respectively. GHZ and both smaller scrambled cases exercise the existing paths. [Individual trials, lookup timings and heap measurements](stabilizer-backward-sparse-x.csv)
+
+Across the five cases, scalar and batched lookups agreed on every one of 10,240 exact amplitude queries, and the results matched the previous build byte for byte. All 320 seed-53 shots matched in order. A separate regression compares complete packed rows and phases against scalar multiplication when the nonzero X words occupy three separated positions.
+
+### Jointly zero X/Z word runs in selected products (2026-11-28)
+
+On the saved 20,480-qubit scrambled circuit, a diagnostic copy of the production reducer counted the actual product indices used in each panel. After the panel finished, it scanned each used product and weighted every maximal contiguous run by the number of times that product was applied. Each row has 320 word positions, each holding a 64-bit X word and a 64-bit Z word. The count excludes targets that already skip an update because the pivot pattern is zero. [Per-pass counts](stabilizer-zero-runs-20480.csv)
+
+| Pass | Nonidentity applications | Word positions examined, weighted | Positions with X = Z = 0 | Longest joint run |
+|---|---:|---:|---:|---:|
+| Forward | 26,105,393 | 8,353,725,760 | 0 | 0 |
+| Backward | 26,107,138 | 8,354,284,160 | 0 | 0 |
+
+Every selected Z word was nonzero. X words alone were zero in 33.18% of forward positions and 99.45% of backward positions. A zero X word removes the product’s X update and crossing contribution at that position; the target Z update is still required. Joint run skipping has zero opportunities on this circuit. The total count matched the previous 52,212,531 bulk applications, and 2,048 exact amplitudes and 64 ordered seed-53 shots matched the archived reference.
+
+### Hardware counters on the production packed-row loop (2026-11-28)
+
+On the M1 Max, Instruments recorded the existing production binary building the consuming quadratic index for the saved 20,480-qubit seed-53 scrambled circuit. Two separate hardware counter groups measured CPU bottlenecks and L1 data-cache metrics. Attribution used only performance-core main-thread intervals bracketed by sampled PCs in the same inner loop on the same core, with a maximum bracketing span of 3.2 ms. The forward and backward loops in this binary (UUID 714B0A09-D68A-32D8-A7C0-9C2962265F37) span image offsets 0x14644–0x146d4 and 0x163b0–0x16424. The processing and instruction-delivery columns are time-weighted shares of sustainable instruction bandwidth. The miss ratios divide speculative L1D load or store miss events by their respective load or store micro-operations. [Counter totals and sample durations](stabilizer-row-counters-20480.csv)
+
+| Row loop | L1D counter coverage | Processing bottleneck | Instruction delivery bottleneck | Load misses / 100 load µops | Store misses / 100 store µops |
+|---|---:|---:|---:|---:|---:|
+| Forward | 3.96 s | 55.7% | 0.10% | 22.4 | 40.1 |
+| Backward | 3.57 s | 58.8% | 0.12% | 29.4 | 38.0 |
+
+In five alternating fresh-process pairs, dropping the phase crossing calculation from the row multiply changed median diagnostic index time from 9.505 to 9.371 s. The phase-ablated result is invalid for amplitude queries and was discarded. A separate fixed-trace microbenchmark used the production Rust row function, 320-word bit planes, a 1.25 MiB product table, 1,048,576 uniformly pseudorandom table lookups and cyclic target rows. Increasing the target footprint from 320 KiB through 5 MiB to 100 MiB gave seven-run medians of 167.09, 169.64 and 173.55 ms. A second control compiled the row function separately and removed the vector loop’s four ANDs and twelve XORs from assembly, retaining its load/store instructions, address stream and loop control. With 100 MiB of targets, nine-run medians were 173.59 ms for the matched assembly and 171.98 ms for the diagnostic. These measurements support targeting data movement first. Apple's detailed critical-miss stall mode is unavailable for this CPU family; the recordings do not assign a share of cycles to DRAM or separate load/store execution throughput from cache-level latency. [Individual control runs](stabilizer-row-counter-controls.csv) · [Apple’s counter interpretation](https://developer.apple.com/documentation/xcode/addressing-cpu-bottlenecks)
+
+### Production index profile at 20,480 qubits (2026-11-28)
+
+The seed-53 scrambled circuit (737,280 gates, support rank 20,478) used the release production reducer and consuming amplitude view on the M1 Max. Five fresh uninstrumented runs alternated with five timed copies of the same code. Index construction starts after parsing and evolution, with the circuit dropped; readout is timed separately. The production median was 9.577 s (9.506–9.731 s), versus 9.557 s for the instrumented copy. [Per-trial timings](stabilizer-index-profile-20480.csv)
+
+| Disjoint component | Median seconds |
+|---|---:|
+| Apply products to remaining rows, forward | 4.895 |
+| Apply products to higher rows, backward | 4.382 |
+| Build product tables, both directions | 0.147 |
+| Prepare packed workspace, including transpose | 0.103 |
+| Translation metadata and compact quadratic form | 0.016 |
+| Other work, including pivot selection, scalar tail and reference solve | 0.026 |
+
+Component medians can sum differently from the median total. The raw CSV includes enclosing timers: forward and backward include their respective table and application timers; backward includes pivot collection. A separate 2 ms sampling run captured 4,133 main-thread stacks in the consuming constructor. The most frequent two stack groups mapped to inlined packed-row code, with representative sampled addresses in SIMD load/XOR/AND/store loops. The sampled process was excluded from timing medians. The [earlier access count](formal-fusion/traffic.csv) recorded 52,212,531 nonidentity bulk applications on this input. These measurements localize the work but do not resolve cache misses, memory stalls or phase-arithmetic throughput.
+
+### Fused wide row updates (2026-11-28)
+
+Two six-pivot updates can share a target pass while preserving phase. The wider fused kernel reduced target passes but regressed on wide scrambled index construction. [Rust checks, source audit, three-way replay and access counts](formal-fusion/README.md)
+
+### Proof-guided packed row multiplication (2026-11-28)
+
+Rust checks compare two alternating parity accumulators against the bitwise reference across varied row lengths and all phase combinations. The Rust prototype regressed on wide scrambled index builds. [Rust replay, prototype patch and measurements](formal-row/README.md)
+
+### Six- to eight-pivot crossover sweep (2026-11-28)
+
+Release processes on the M1 Max timed the consuming index constructor after circuit evolution. Six otherwise identical builds entered eight-pivot mode at different remaining-row counts. Threshold 1 keeps eight pivots wherever the single-panel kernel runs. Each sweep row used rotating candidate order and 18 trials per threshold at 512–1,024 qubits or six trials at 10,240. Both rank-64 circuits use 24 layers of disjoint CNOTs, Hadamards on 64 wires, then the CNOT layers in reverse. Values are median milliseconds. [Raw sweep and validation trials](stabilizer-panel-crossover.csv)
+
+| Circuit | Qubits | 1 row | 256 | 512 | 1,024 | 2,048 | 4,096 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| scrambled | 512 | 0.435 | 0.424 | 0.421 | 0.413 | 0.416 | 0.424 |
+| scrambled | 1,024 | 2.035 | 2.002 | 1.974 | 2.115 | 2.115 | 2.123 |
+| rank64 | 1,024 | 0.483 | 0.476 | 0.471 | 0.566 | 0.558 | 0.561 |
+| rank64 | 10,240 | 48.367 | 48.579 | 48.663 | 48.736 | 48.707 | 48.897 |
+| scrambled | 10,240 | 1,226.555 | 1,225.837 | 1,226.565 | 1,228.909 | 1,232.701 | 1,266.923 |
+
+A separate alternating replay compared the selected 512-row threshold with 4,096. Each configuration used 15 fresh runs at 512–1,024 qubits, seven for 2,048–10,240 and five at 20,480. GHZ uses the sparse-column path. The 2,048-wire scrambled circuit uses paired six-pivot panels at either threshold. The selected build also sizes each paired product table for its six pivots. During forward elimination on the 10,240-wire rank-64 circuit, at least 10,176 rows remain, so all six thresholds select eight-pivot panels throughout that pass.
+
+| Circuit | Qubits | 4,096 rows (ms) | 512 rows (ms) | Change in build time |
+|---|---:|---:|---:|---:|
+| scrambled | 512 | 0.429 | 0.431 | +0.7% |
+| rank64 | 1,024 | 0.586 | 0.483 | -17.5% |
+| scrambled | 1,024 | 2.177 | 2.031 | -6.7% |
+| ghz | 20,480 | 21.571 | 21.793 | +1.0% |
+| scrambled | 2,048 | 10.594 | 10.539 | -0.5% |
+| rank64 | 10,240 | 49.514 | 49.485 | -0.1% |
+| scrambled | 10,240 | 1,265.573 | 1,225.160 | -3.2% |
+| scrambled | 20,480 | 9,623.351 | 9,595.010 | -0.3% |
+
+At 1,024 qubits, independent binary propagation gave X-column weights 530, 497 and 507 at the three sampled wires on the scrambled circuit, versus 513, 532 and 513 on the rank-64 circuit. Their X ranks were 1,024 and 64 respectively. Sampled bit density and independent pivot count measure different properties.
+
+Across all eight validation circuits, the two configurations returned identical results for 2,048 dense exact amplitudes and 64 ordered shots (seed 53) per circuit. Exact scalar and batch reads agreed. Additional checks covered supported sampled addresses on the rank-64 circuits and both GHZ endpoints.
+
 ### Remaining cost on wide scrambled circuits
 
 A separate 21-run replay on the 2,048-qubit scrambled circuit measured
@@ -253,6 +578,25 @@ lookup from **1.48 to 5.46 ms**. The coordinate solve alone took
 **4.18 ms** in an instrumented run. The current index retains the
 backward pass and reads the resulting coordinates directly from the
 requested address.
+
+### Interaction-derived MPS ordering on the 24-qubit non-Clifford circuit
+
+The benchmark identifies disjoint CX pairs, treats each pair as one four-dimensional MPS site, and orders the sites by traversing the path of controlled-phase interactions. Each cut crosses one controlled phase in forward evolution. Its operator Schmidt rank is at most two, so the initial rank-one bond can grow to at most two. Both layouts reached two using the existing uncapped MPS factorization with its numerical roundoff threshold.
+
+November 28, 2026 results on the Apple M1 Max are medians of five fresh single-thread release processes per case. Timing includes ordering for MPS, gate evolution, and the same 40 logical amplitude reads for both engines. Peak requested live heap is measured above the prepared circuit and probe baseline. Retained bytes count only complex entries in the final tensors or grouped factor.
+
+| Wire labels | MPS time | Grouped time | MPS peak heap | Grouped peak heap | MPS retained | Grouped retained |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Original | 0.0738 ms | 265.07 ms | 7,528 B | 285,214,824 B | 2,816 B | 256 MiB |
+| Shuffled (seed 53) | 0.0740 ms | 250.55 ms | 7,528 B | 268,568,424 B | 2,816 B | 256 MiB |
+
+After timing, both engines checked all 4,096 supported addresses and one single-bit miss per supported address against the analytic reference, in addition to the timed probes. The largest absolute complex-amplitude error was below 1.4e-16 (acceptance tolerance 2e-7). The wide editor now uses the core compact selector, which tries this paired-site family after stabilizer and product simulation and before grouped evolution. A second five-process replay included dispatch, circuit validation, ordering, evolution, and the same 40 amplitude reads. Automatic MPS took 0.0753 ms on original labels and 0.0829 ms on shuffled labels, with 9,025 bytes of peak additional live heap for either layout. Grouped medians were 268.55 and 252.26 ms respectively. Both layouts reached bond rank two and matched the same analytic probes within 1.4e-16. UI histogram and waveform generation are outside these timers.
+
+Replay from the repository root with either engine and either layout:
+
+```sh
+RAYON_NUM_THREADS=1 cargo run --release --locked --manifest-path crates/quantsim_core/Cargo.toml --example paired_site_benchmark -- mps shuffled
+```
 
 ## What the backends implement
 
@@ -413,6 +757,18 @@ cargo test --release --locked --offline --manifest-path crates/quantsim_core/Car
 cargo test --release --locked --offline --manifest-path crates/quantsim_core/Cargo.toml --doc
 cargo test --locked --offline --workspace
 ```
+
+## Dense forward QFT with snapshots off (2026-11-28)
+
+Median wall time for five release runs of `Circuit::run` per cell, alternating the original gate runner and the integrated FFT in fresh processes with one Rayon thread. Each pair used the same seeded, normalized complex input. Timing includes validation, evolution and final probabilities. Input generation and verification were outside the timed region. Errors are the largest absolute differences over every output index.
+
+| Qubits | Gate runner | Automatic FFT | Speedup | Max complex amplitude difference | Max probability difference |
+|---:|---:|---:|---:|---:|---:|
+| 12 | 3.189 ms | 0.207 ms | 15.4× | 2.77e-8 | 1.63e-9 |
+| 16 | 72.14 ms | 1.776 ms | 40.6× | 9.36e-9 | 1.82e-10 |
+| 20 | 1,786.85 ms | 35.22 ms | 50.7× | 9.50e-7 | 5.73e-10 |
+
+At 20 qubits the largest amplitude difference occurred at basis index 669228. The gate runner returned zero there. The FFT retained a probability of 9.03e-13, below the gate kernel’s 1e-12 pruning threshold. Dense runs with per-step snapshots still execute each gate.
 
 ## Findings and limitations
 

@@ -1,5 +1,11 @@
 # Quantum Algorithm Simulator releases
 
+## Unreleased
+
+- Wide Clifford circuits use packed tableau evolution and amplitude lookup. The core exposes exact support and phase even when the amplitude would underflow in floating point. The editor consumes the final tableau when building its readout.
+- The editor automatically selects paired-site matrix product states for eligible chains of Bell pairs. Complete forward QFT blocks in dense simulation use an FFT when snapshots are off. Partial blocks and per-step snapshots retain gate-by-gate execution.
+- Wide stabilizer index construction uses adaptive elimination panels and skips inactive X words in the backward pass. On the 20,480-qubit scrambled circuit, compacting forward product tables made construction 12.3% slower than the production kernel in a matched native release benchmark. The web bundle includes the production kernel. [Timings and correctness checks](docs/benchmarks/README.md#compact-forward-product-tables-2026-11-28)
+
 ## 0.4.2
 
 **Results → Entanglement cut** lets you split a circuit into two groups of qubits and step through the gates that connect them. The inspector shows the rank and entropy bounds predicted from the gates. Through 16 qubits, it also calculates the numerical rank and entropy from the simulated state. [Open the simulator](https://benschneider.github.io/quantum_algorithm_simulator/)

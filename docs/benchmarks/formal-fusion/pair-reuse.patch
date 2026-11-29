@@ -1,0 +1,42 @@
+--- a/crates/quantsim_core/src/core/stabilizer/tableau/index/rows/panels.rs
++++ b/crates/quantsim_core/src/core/stabilizer/tableau/index/rows/panels.rs
+@@ -260,6 +260,8 @@
+         );
+         // A high-pivot product can also change the low panel's pivot bits.
+         // Account for that before choosing the second product.
++        let mut counts = [0usize; 4096];
++        let mut single = 0;
+         for (target, phase) in remaining.chunks_exact_mut(row_words).zip(phases) {
+             let selected = pattern(target) & pivot_mask;
+             if selected == 0 {
+@@ -269,6 +271,11 @@
+             let first_product = &self.products[high * row_words..][..row_words];
+             let low = second.by_pattern
+                 [usize::from((selected as u8 & SUBSET_MASK) ^ low_pattern(first_product))];
++            if high != 0 && low != 0 {
++                counts[high * 64 + low] += 1;
++            } else {
++                single += 1;
++            }
+             let next_product = &second.products[low * row_words..][..row_words];
+             let phases_sum = self.phases[high] + second.phases[low];
+             if words == PAIRED_WORDS {
+@@ -291,6 +298,18 @@
+                 );
+             }
+         }
++        counts.sort_unstable_by(|a,b| b.cmp(a));
++        let total: usize = counts.iter().sum();
++        let used = counts.partition_point(|&n| n>0);
++        let profitable = counts.partition_point(|&n| n>3);
++        eprint!("reuse {} {} {} {} {} {} {}", remaining.len()/row_words, high_count, panel_phases.len()-high_count, total, single, used, profitable);
++        for k in [1,16,64,256,4096] {
++            let sum: usize = counts[..k].iter().sum();
++            let repeats: usize = counts[..k].iter().map(|n| n.saturating_sub(1)).sum();
++            let net: usize = counts[..k].iter().map(|n| n.saturating_sub(3)).sum();
++            eprint!(" {sum} {repeats} {net}");
++        }
++        eprintln!();
+     }
+ 
+     fn apply(
