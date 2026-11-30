@@ -12,6 +12,10 @@ impl PackedTranslations {
         indices: &[BasisIndex],
         wires: usize,
     ) -> Option<Vec<Option<u8>>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(rows) = self.adaptive_rows() {
+            return rows.quadratic_batch(indices, wires);
+        }
         let quadratic = self.quadratic.as_ref()?;
         if !is_dense_batch(indices, wires) {
             return None;
@@ -40,6 +44,11 @@ impl PackedTranslations {
         }
         if accepted.is_empty() {
             return phases;
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(blocked) = &quadratic.blocked {
+            deltas = blocked.time_solve(|| self.solve_coordinates(&mut deltas, blocked));
         }
 
         // If U contains each pair coefficient once, the quadratic bit is

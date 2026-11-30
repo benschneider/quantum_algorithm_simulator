@@ -123,6 +123,14 @@ impl Circuit {
     /// Separable single wires can leave a factor after a gate.
     pub fn run_grouped_prefix(&self, step_count: usize) -> Result<GroupedState, ValidationError> {
         self.validate_compact_input("Grouped")?;
+        self.execute_grouped_prefix(step_count, false)
+    }
+
+    pub(super) fn execute_grouped_prefix(
+        &self,
+        step_count: usize,
+        checked: bool,
+    ) -> Result<GroupedState, ValidationError> {
         let mut factors = Vec::new();
         factors
             .try_reserve_exact(self.num_qubits)
@@ -150,7 +158,9 @@ impl Circuit {
             num_qubits: self.num_qubits,
             factors,
         };
-        self.visit_compact_operations(step_count, "Grouped", |op| state.apply(op, &self.registry))?;
+        self.execute_compact_operations(step_count, "Grouped", checked, |op| {
+            state.apply(op, &self.registry)
+        })?;
         Ok(state)
     }
 }

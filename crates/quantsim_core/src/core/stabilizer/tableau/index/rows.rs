@@ -14,11 +14,15 @@ pub(super) fn build(state: Cow<'_, StabilizerState>) -> (BasisIndex, PackedTrans
 
     // Column-sparse states never enter this workspace. Keep small dense
     // states on the scalar reducer to avoid constructing a product table.
+    #[cfg(all(feature = "quadratic-stabilizer-index", not(target_arch = "wasm32")))]
+    let forward_start = std::time::Instant::now();
     let rank = if wires >= 256 {
         panels::reduce(&mut workspace, wires)
     } else {
         workspace.reduce(0, 0, (0..wires).rev())
     };
+    #[cfg(all(feature = "quadratic-stabilizer-index", not(target_arch = "wasm32")))]
+    let conversion_budget = forward_start.elapsed();
     let mut reference = vec![0; words];
     debug_assert!(workspace.phases[rank..].iter().all(|phase| phase % 2 == 0));
     let reference_index = if workspace.phases[rank..].iter().any(|&phase| phase != 0) {
@@ -47,7 +51,9 @@ pub(super) fn build(state: Cow<'_, StabilizerState>) -> (BasisIndex, PackedTrans
     #[cfg(feature = "quadratic-stabilizer-index")]
     let use_quadratic = wires - rank <= 8;
     #[cfg(feature = "quadratic-stabilizer-index")]
-    if use_quadratic {
+    let use_blocked = cfg!(not(target_arch = "wasm32")) && select_blocked(wires, rank);
+    #[cfg(feature = "quadratic-stabilizer-index")]
+    if use_quadratic && !use_blocked {
         let pivots: Vec<_> = workspace.data[..rank * 2 * words]
             .chunks_exact(2 * words)
             .map(|row| super::super::packed_lookup::highest_bit(&row[..words]))
@@ -64,12 +70,66 @@ pub(super) fn build(state: Cow<'_, StabilizerState>) -> (BasisIndex, PackedTrans
     }
     let translations = PackedTranslations::new(wires, reference, workspace.data, workspace.phases);
     #[cfg(feature = "quadratic-stabilizer-index")]
+    #[cfg(not(target_arch = "wasm32"))]
+    if use_blocked {
+        return (
+            reference_index,
+            translations.with_blocked_phase(conversion_budget),
+        );
+    }
+    #[cfg(feature = "quadratic-stabilizer-index")]
     let translations = if use_quadratic {
         translations.with_quadratic_phase()
     } else {
         translations
     };
     (reference_index, translations)
+}
+
+#[cfg(feature = "quadratic-stabilizer-index")]
+fn select_blocked(wires: usize, rank: usize) -> bool {
+    // Width sweep with one scalar probe set and one dense batch. Lower
+    // support fractions reject more addresses before the coordinate solve.
+    match wires - rank {
+        0 => wires >= 8192,
+        1..=8 => wires >= 4096,
+        _ => false,
+    }
+}
+
+#[cfg(all(test, feature = "quadratic-stabilizer-index"))]
+#[test]
+fn blocked_selector_width_and_rank_boundaries() {
+    assert!(!select_blocked(4095, 4094));
+    assert!(select_blocked(4096, 4095));
+    assert!(!select_blocked(8191, 8191));
+    assert!(select_blocked(8192, 8192));
+    assert!(select_blocked(8192, 8184));
+    assert!(!select_blocked(8192, 8183));
+}
+
+#[cfg(all(feature = "quadratic-stabilizer-index", not(target_arch = "wasm32")))]
+pub(in super::super) fn reduce_echelon(
+    words: usize,
+    data: Vec<u64>,
+    phases: Vec<u8>,
+    pivots: &[usize],
+) -> (Vec<u64>, Vec<u8>) {
+    let mut workspace = PackedRows {
+        words,
+        data,
+        phases,
+    };
+    panels::reduce_above(&mut workspace, pivots);
+    (workspace.data, workspace.phases)
+}
+
+#[cfg(all(feature = "quadratic-stabilizer-index", not(target_arch = "wasm32")))]
+pub(in super::super) fn native_pool() -> Option<&'static rayon::ThreadPool> {
+    use std::sync::OnceLock;
+    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    POOL.get_or_init(|| rayon::ThreadPoolBuilder::new().num_threads(4).build().ok())
+        .as_ref()
 }
 
 struct PackedRows {
@@ -191,7 +251,7 @@ fn multiply_row(target: &mut [u64], phase: &mut u8, pivot: &[u64], pivot_phase: 
     *phase = (*phase + pivot_phase + 2 * (parity.count_ones() & 1) as u8) & 3;
 }
 
-fn transpose_tile(tile: &mut [u64; 64]) {
+pub(in super::super) fn transpose_tile(tile: &mut [u64; 64]) {
     // At each step exchange one row-index bit with the matching column bit.
     let mut mask = 0x0000_0000_ffff_ffffu64;
     for shift in [32, 16, 8, 4, 2, 1] {

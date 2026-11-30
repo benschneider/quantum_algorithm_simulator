@@ -1,5 +1,7 @@
 # Quantum Algorithm Simulator benchmark and technical audit
 
+[Solver selection and measured crossovers](solver-selection.md) lists the active dispatch rules, their source files, and the QDD, MPS and VQE benchmark results.
+
 ## What the qubit counts mean
 
 Measuring a qubit gives one bit, either 0 or 1. With two qubits there are four possible results (`00`, `01`, `10`, `11`). A third qubit doubles that list to eight. To predict what happens after *any* gate, one approach is to keep a number called an **amplitude** for every result. Its size determines how likely that result is. Its phase lets different paths to the same result reinforce or cancel each other.
@@ -157,8 +159,9 @@ baseline. Checked amplitude values and seeded shot order matched.
 
 ### Experimental quadratic phase index
 
-The opt-in Cargo feature `quadratic-stabilizer-index` reduces the X pivots
-above their rows for dense states with at most eight nonpivot wires. It
+The original `quadratic-stabilizer-index` implementation benchmarked here
+reduces the X pivots above their rows for dense states with at most eight
+nonpivot wires. It
 uses those wires as parity constraints on the support and evaluates the
 relative phase as linear and quadratic terms in the chosen pivot bits.
 Sparse states use their existing index.
@@ -411,6 +414,366 @@ Apple M1 Max, working-tree Quantsim release with the quadratic index feature and
 | Scrambled | 20,480 | 737,280 | 450.3635 | 576.6934 | 0.78× | 324.1 / 231.5 |
 
 The 20,480-qubit scrambled parse-only peaks were 124.1 MiB for Quantsim and 31.5 MiB for Stim. The 92.6 MiB difference was already visible at parsing. Quantsim’s harness expands grouped targets into individual operations with owned target vectors. Allocation attribution within that representation remains unmeasured. A separate 15-trial interleaved GHZ replay gave 9.45 / 16.01 ms at 12,288 qubits versus 12.56 / 16.13 ms in the primary run. All 95,541 single-wire Z marginals matched across the timed circuits. The two additional 10-qubit controls reproduced the phase-aligned state vectors within 1.73e-8 in L2 norm.
+
+### Gate-graph width screen (2026-11-28)
+
+Pang and Solomonik describe exact Clifford amplitude and sampling algorithms whose cost depends on a supplied tree decomposition. To screen the saved circuits, we constructed an undirected simple graph with one vertex per scalar gate and an edge between consecutive gates on each wire. Ticks are scheduling markers. Parallel edges collapse, and input/output leaves are omitted. This measures the raw gate graph before ZX simplification or binary factorization. [Paper, Theorem 6](https://arxiv.org/html/2511.06127v1)
+
+| Circuit | Qubits | Gates | Proven lower bound | Best upper bound found |
+|---|---:|---:|---:|---:|
+| Sycamore phase echo | 53 | 107 | 2 | 2 |
+| GHZ | 20,480 | 20,480 | 1 | 1 |
+| Scrambled | 10 | 360 | 5 | 10 |
+| Scrambled | 128 | 4,608 | 19 | 128 |
+| Scrambled | 512 | 18,432 | 38 | 512 |
+| Scrambled | 2,048 | 73,728 | 81 | 2,048 |
+| Scrambled | 10,240 | 368,640 | 188 | 10,240 |
+| Scrambled | 20,480 | 737,280 | 276 | 20,480 |
+
+For the lower bound, repeatedly contract a minimum-degree vertex into its least-degree neighbor, deleting isolated vertices. Every resulting graph is a minor, and its minimum degree lower-bounds the original treewidth. For the upper bound, use a chronological path decomposition and try a second ordering that eliminates the minimum-degree gate and connects its remaining neighbors. The latter stops when the next degree exceeds the screening budget of 16. At 20,480 scrambled qubits it eliminated 643,640 of 737,280 gates and added 2,296,854 fill edges before stopping. Incomplete orders contribute no upper bound. Exhaustive elimination on 30 small generated circuits independently checked that the reported bounds bracketed the optimum.
+
+The GHZ and echo circuits already have specialized readout paths. For the dense scrambled workload, these results favor measuring alternatives to tableau-to-quadratic conversion before implementing an LDL backend for the raw graph. Algebraic rewrites could change the graph and its width. This screen measures structure only. [Standalone Rust experiment](circuit-width-screen.rs) · [Bounds and fill counts](circuit-width-screen.csv)
+
+### Native weighted decision-diagram probe (2026-11-28)
+
+The standalone Rust example shares normalized subvectors and stores their complex scales on edges. It applies gates directly to this graph and supports wide amplitudes, marginals and seeded sampling. It interns identical binary64 weights after signed-zero normalization and performs no tolerance-based merging. Reachable nodes count the current state. Retained heap also includes the node arena, hash table and unused capacity. This experiment measures a local implementation of the representation. Fujitsu’s QDD also supports multi-node execution with ring communication and automatic SWAP insertion. [Fujitsu article](https://global.fujitsu/en-global/technology/key-technologies/news/ta-quantumchallenge-20250328) · [Fujitsu/UTokyo QDD](https://github.com/Fujitsu-UTokyo-QDD/QDD)
+
+| Circuit | Qubits | Gates | Final reachable nodes | QDD (ms) | Dense (ms) | QDD retained (MiB) | QDD peak (MiB) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GHZ | 16 | 16 | 31 | 0.130 | 0.943 | 0.030 | 0.043 |
+| Bell pairs, adjacent | 16 | 16 | 24 | 0.047 | 1.207 | 0.030 | 0.031 |
+| Bell pairs, split | 16 | 16 | 765 | 0.593 | 1.259 | 0.236 | 0.343 |
+| T-decorated cluster | 16 | 32 | 31 | 0.094 | 2.208 | 0.059 | 0.062 |
+| T-decorated cluster | 96 | 192 | 191 | 2.188 | — | 0.236 | 0.983 |
+| Sycamore, 1 round | 16 | 24 | 24 | 0.158 | 3.244 | 0.118 | 0.123 |
+| Sycamore, 4 rounds | 16 | 86 | 65,535 | 915.245 | 10.682 | 15.125 | 44.195 |
+| Sycamore, 8 rounds | 16 | 172 | 65,535 | 3,399.979 | 21.575 | 15.125 | 44.195 |
+| Sycamore, 16 rounds | 16 | 344 | 65,535 | 8,524.731 | 42.723 | 15.125 | 44.195 |
+| Sycamore (column order), 4 rounds | 16 | 86 | 65,535 | 330.369 | 10.838 | 15.125 | 43.942 |
+
+On the Apple M1 Max, each timing starts with zero-state construction and ends after the last logical gate. QDD and the repository's complex-double dense reference ran in alternating fresh release processes, five per engine for the structured circuits and three per engine for Sycamore. Readouts and per-gate diagnostics ran separately. Dense retained 1 MiB at 16 wires. QDD lowers each native Sycamore entangler to six elementary operations, while the dense reference applies its 4×4 matrix directly. The timings include that implementation difference. Dense at 96 wires would require 2^100 bytes just for the amplitudes. [Evolution and heap trials](qdd-evolution.csv)
+
+With adjacent Bell pairs, eight independent pairs use 24 reachable nodes. Placing the two halves on opposite sides of the register raises that to 765. On the 2×8 Sycamore patch, column-interleaving postpones the first 10,000-node crossing from gate 50 to gate 73. Both orders reach the full 65,535-node binary tree at gate 74. The transient sharing makes column order 2.77× faster over four rounds. [Nodes after each logical gate](qdd-nodes.csv)
+
+![Reachable decision nodes for two wire orders on the four-round Sycamore patch](qdd-sycamore-node-growth.png)
+
+For all nine 16-wire cases, every complex amplitude and wire marginal was compared with dense evolution. The largest absolute amplitude difference was 5.77e−16. The 96-wire T-decorated cluster state has 2^96 populated addresses. Its 130 analytic amplitude probes had maximum relative error 1.07e−14. All 640 seed-53 shots across the ten cases matched the independent dense-conditional or analytic sampler using the same random-number convention. A separate 96-wire W-state test retained 191 reachable nodes after 191 gates. It checked all 96 supported amplitudes (maximum absolute error 8.33e−17), all marginals and 2,048 seeded one-excitation shots. [Readout checks](qdd-readouts.csv)
+
+Run the example from the repository root. The case argument accepts `ghz`, `bell-adjacent`, `bell-split`, `cluster-t`, `sycamore` or `sycamore-columns`. The size argument is a round count for the two Sycamore cases and a wire count for the others.
+
+```sh
+cargo run --release --manifest-path crates/quantsim_core/Cargo.toml --example qdd_probe -- run sycamore 4 qdd
+cargo run --release --manifest-path crates/quantsim_core/Cargo.toml --example qdd_probe -- trace sycamore-columns 4
+cargo run --release --manifest-path crates/quantsim_core/Cargo.toml --example qdd_probe -- check cluster-t 96
+cargo test --release --manifest-path crates/quantsim_core/Cargo.toml --example qdd_probe
+```
+
+#### QDD width and connectivity sweep (2026-11-28)
+
+Three fresh release processes per engine and circuit timed evolution from zero. The dense control used the same complex-double kernels as the 16-wire probe. Dense timing was limited to 24 wires. The node counts came from separate traces. [Raw timing and heap trials](qdd-width.csv)
+
+| Circuit | Qubits | Gates | Reachable nodes | QDD (ms) | Dense (ms) | QDD peak heap (MiB) |
+|---|---:|---:|---:|---:|---:|---:|
+| cluster-t | 20 | 40 | 39 | 0.145 | 50.349 | 0.123 |
+| cluster-t | 24 | 48 | 47 | 0.170 | 901.959 | 0.123 |
+| cluster-t | 32 | 64 | 63 | 0.282 | — | 0.246 |
+| cluster-cross-t | 32 | 72 | 23,762 | 31.072 | — | 10.125 |
+| cluster-t | 128 | 256 | 255 | 3.813 | — | 0.983 |
+| bell-adjacent | 32 | 32 | 48 | 0.136 | — | 0.123 |
+| bell-split | 24 | 24 | 12,285 | 13.007 | 497.248 | 4.617 |
+| bell-split | 32 | 32 | 196,605 | 247.945 | — | 73.875 |
+
+At 32 wires, `cluster-cross-t` adds eight CZ gates across the middle cut of `cluster-t`, joining pairs (i, i+16) for i from zero through seven. The two circuits have the same width, wire order, one T gate and nonzero amplitude at every address. The additional pair phases raised the final node count from 63 to 23,762. The 128-wire chain retained 255 reachable nodes. These tests vary width, cut connectivity and wire order. They do not measure deep universal circuits or a crossover against stabilizer, grouped or MPS simulation.
+
+The five cluster cases each passed 130 analytic amplitude checks. The three Bell cases each checked 64 supported addresses and their one-bit unsupported neighbors. All eight cases matched every wire marginal and all 64 ordered seed-53 shots per case. Maximum relative error on supported amplitude probes was 1.40e−14. Reproduce the fixed-width control with `qdd_probe run cluster-cross-t 32 qdd` and `qdd_probe check cluster-cross-t 32`.
+
+### QDD crossover with separated entangled pairs (2026-11-28)
+
+A chain of Bell pairs connected by CZ gates starts with short MPS bonds. Each crossing layer moves the pair partners farther apart and adds controlled-T phases. Moving the partners stresses the MPS bonds while preserving repeated suffixes that the QDD can share. The paired-order control implements the same logical circuit by relabeling wires. Its fixed-order MPS implementation routes nonlocal gates with adjacent swaps. At 64 wires the workload contains four independent 16-wire blocks.
+
+Each entry gives median evolution time across three fresh release processes and peak requested Rust heap in MiB. Timing includes initialization and gate application. Circuit generation, final structure traversal and readout are outside the timer. Memory is allocator-tracked heap rather than process RSS.
+
+| Wires | Layout | Layers | Gates | QDD ms / MiB | MPS ms / MiB | Grouped ms / MiB | Final QDD nodes | Final max MPS bond |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 20 | crossing | 1 | 47 | 0.321 / 0.246 | 0.092 / 0.014 | 127.666 / 20.001 | 57 | 4 |
+| 20 | crossing | 2 | 63 | 0.561 / 0.493 | 0.101 / 0.014 | 227.666 / 20.001 | 105 | 4 |
+| 20 | crossing | 3 | 77 | 1.044 / 0.984 | 1.251 / 0.161 | 310.990 / 20.001 | 189 | 16 |
+| 20 | crossing | 4 | 89 | 1.677 / 0.984 | 1.276 / 0.161 | 381.055 / 20.001 | 333 | 16 |
+| 20 | crossing | 5 | 99 | 2.552 / 0.984 | 39.337 / 2.045 | 442.909 / 20.001 | 573 | 64 |
+| 20 | crossing | 6 | 107 | 4.007 / 1.013 | 39.918 / 2.045 | 488.724 / 20.001 | 957 | 64 |
+| 20 | crossing | 7 | 113 | 5.972 / 1.013 | 1,063.526 / 24.651 | 524.181 / 20.001 | 1,533 | 256 |
+| 20 | crossing | 8 | 117 | 8.286 / 1.081 | 1,070.765 / 24.651 | 543.058 / 20.001 | 2,301 | 256 |
+| 20 | crossing | 9 | 119 | 10.116 / 1.191 | 5,321.841 / 74.151 | 556.944 / 20.001 | 3,069 | 1,024 |
+| 20 | keep-pairs | 1 | 38 | 0.152 / 0.125 | 0.054 / 0.007 | 129.359 / 20.001 | 39 | 2 |
+| 20 | keep-pairs | 3 | 53 | 0.291 / 0.248 | 0.880 / 0.043 | 307.132 / 20.001 | 163 | 8 |
+| 20 | keep-pairs | 5 | 64 | 0.940 / 0.582 | 23.029 / 0.461 | 439.094 / 20.001 | 1,138 | 32 |
+| 20 | keep-pairs | 7 | 71 | 2.325 / 1.161 | 66.792 / 0.577 | 518.660 / 20.001 | 1,702 | 24 |
+| 20 | keep-pairs | 9 | 74 | 3.085 / 1.161 | 77.167 / 0.577 | 551.807 / 20.001 | 1,878 | 10 |
+| 24 | crossing | 5 | 125 | 4.351 / 0.989 | 60.458 / 2.545 | 8,738.362 / 320.002 | 765 | 64 |
+| 24 | crossing | 7 | 147 | 11.625 / 1.081 | 2,393.366 / 32.651 | 10,740.438 / 320.002 | 2,301 | 256 |
+| 24 | keep-pairs | 5 | 80 | 2.262 / 1.163 | 48.688 / 0.564 | 8,782.088 / 320.002 | 2,557 | 32 |
+| 24 | keep-pairs | 7 | 91 | 7.840 / 2.750 | 475.388 / 2.305 | 11,013.018 / 320.002 | 5,766 | 64 |
+| 64 | cross-blocks | 1 | 148 | 2.486 / 0.983 | 0.239 / 0.032 | 24.923 / 4.254 | 180 | 4 |
+| 64 | cross-blocks | 3 | 236 | 8.964 / 0.999 | 3.053 / 0.344 | 57.415 / 4.254 | 564 | 16 |
+| 64 | cross-blocks | 5 | 292 | 21.109 / 1.051 | 72.634 / 3.446 | 79.343 / 4.254 | 1,524 | 64 |
+| 64 | cross-blocks | 7 | 316 | 35.502 / 1.174 | 435.663 / 11.040 | 87.034 / 4.254 | 3,060 | 256 |
+
+At 20 wires and nine crossing layers the middle cut separates all ten pairs. Each of the 1,024 left strings has a distinct orthogonal right partner, so the exact middle bond is 1,024 regardless of the diagonal phases. The QDD shares suffixes across those strings, retaining 3,069 nodes versus 11,263 in an ordinary trie storing only the supported strings. Keeping pairs together reduces the final maximum MPS bond to 10. Intermediate work and routing still matter for evolution time.
+
+Across 22 configurations we compared 48,384 supported and unsupported amplitude probes with the analytic state, including its complex phases. The largest absolute error was 5.31e−15. All 1,168 common conditional shots agreed shot for shot between MPS, QDD and the oracle. All 1,168 grouped shots passed the native-stream check. Grouped consumes randomness per independent factor, so its seeded bitstrings on the four-block circuit are compared using that stream assignment.
+
+Run `python3 docs/benchmarks/qdd-depth.py target/audit/release/examples/qdd_depth crossing` after building the release example into `target/audit`. [Raw timings](qdd-crossing.csv) · [Per-case amplitude and seed checks](qdd-crossing-checks.json)
+
+### Reusing MPS contractions for a variational energy (2026-11-28)
+
+For the open transverse-field Ising Hamiltonian H = −0.7 Σ Xᵢ − Σ ZᵢZᵢ₊₁, the native microbenchmark prepares a three-layer, non-Clifford rotation/CZ ansatz at each of three parameter values. Its largest MPS bond was 8. Each method evaluates exactly the same terms on the same prepared state. The baseline contracts the entire tensor chain for each term. The shared method builds the needed right environments and advances one left environment as it walks through terms in site order. All environment setup is included in readout time. These are single-node, exact-expectation measurements. Fujitsu’s separate HPC study examined distributed parallelism and Hamiltonian term cutoffs. [Morita et al.](https://arxiv.org/abs/2402.11878)
+
+| Wires | Terms | Independent (ms) | Shared (ms) | Independent / shared |
+|---:|---:|---:|---:|---:|
+| 8 | 1 | 0.0074 | 0.0077 | 0.96× |
+| 8 | 15 | 0.1125 | 0.0509 | 2.21× |
+| 64 | 1 | 0.2447 | 0.2472 | 0.99× |
+| 64 | 127 | 30.816 | 1.700 | 18.13× |
+
+Medians pool five alternating trials at each of three parameter values. Adding the measured preparation cost to each 64-wire full-Hamiltonian readout gives estimated single-objective times of 31.810 and 2.672 ms. The 8-wire expectations matched independent dense evolution within 2.06e−15 per term. The two 64-wire methods agreed within 1.12e−15. Gradients, optimization convergence and finite-shot measurement were outside this experiment. [Raw timings and energy checks](vqe-energy.csv) · [Reproducible Rust example](../../crates/quantsim_core/examples/vqe_energy_probe.rs)
+
+### Production MPS expectation plan (2026-11-28)
+
+The same three-parameter VQE sweep now compiles one production contraction plan per width and observable list, reusing it across parameter values. Numerical environments are rebuilt for each prepared state. Timings include the weighted energy sum. The plan build is a single separate observation per batch.
+
+| Qubits | Terms | Per-term median (ms) | Reused plan median (ms) | Readout speedup | One-time build (µs) |
+|---:|---:|---:|---:|---:|---:|
+| 8 | 1 | 0.00717 | 0.00775 | 0.92× | 11.96 |
+| 8 | 15 | 0.10692 | 0.05025 | 2.13× | 12.17 |
+| 64 | 1 | 0.23913 | 0.24721 | 0.97× | 0.54 |
+| 64 | 127 | 30.45488 | 1.67117 | 18.22× | 17.25 |
+
+Including state preparation, median time for one 64-wire full energy evaluation was 31.449 ms independently and 2.666 ms with plan reuse. Across all 120 trial records, each term and the weighted total were checked. The maximum absolute planned-versus-independent errors were 1.12e−15 per term and 7.11e−15 in energy. At eight wires the planned terms and total also agreed with dense evolution within 2.00e−15 and 4.89e−15. Run `cargo run --release --manifest-path crates/quantsim_core/Cargo.toml --example vqe_energy_probe` to reproduce. [Trial data](vqe-energy-plan.csv)
+
+### Full VQE optimization with parameter-shift gradients (2026-11-29)
+
+Both methods minimize the same open transverse-field Ising energy with three rotation/CZ layers and a single shared parameter starting at 0.37 radians. For each gradient, shift each of the 3N individual Ry occurrences by ±π/2 in turn, take half the two-energy difference and sum over occurrences. Each shifted state includes the full ansatz. A scalar inverse-BFGS update uses Armijo backtracking, limits the step to 0.35 radians, and stops when the absolute gradient falls below 1e−6.
+
+Two single-threaded release trials per method and width ran in opposite orders. Times are medians from Hamiltonian and optional plan construction through the final gradient check. They include every preparation, contraction, weighted sum, and optimizer step. The planned path builds one plan per optimization. Independent validation runs outside the timer.
+
+| Qubits | Terms | Updates | Energy evaluations | Per-term (s) | Reused plan (s) | Speedup | Final energy |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 8 | 15 | 6 | 344 | 0.05954 | 0.03276 | 1.82× | -0.155539299524 |
+| 64 | 127 | 11 | 4622 | 172.21534 | 14.26793 | 12.07× | -27.552076903870 |
+
+At every accepted iterate, the two optimization traces agree within 1e−9 radians in parameter, 1e−8 in gradient and 1e−10 in energy. A separate five-point finite difference of the tied parameter (step 1e−4) checks each gradient within 1e−7, using dense statevectors at eight qubits and independent MPS contractions at 64. Each reference energy is also checked within 1e−10. The stopping criterion identifies a stationary point for this initialization and tied ansatz.
+
+Run `cargo run --release --locked --manifest-path crates/quantsim_core/Cargo.toml --example vqe_energy_probe -- optimize`. The CSV repeats the total run time and evaluation count on each iterate of the same run. [Raw optimizer traces](vqe-optimization.csv)
+
+### Full VQE optimization with an MPS adjoint gradient (2026-11-29)
+
+The comparator is the planned parameter-shift optimizer above. Both methods use the same batched energy plan, Hamiltonian, scalar optimizer, initial angle and stopping rule. The adjoint consumes the prepared state from the accepted energy evaluation. It applies the Ising Hamiltonian as a three-channel matrix product operator to form the unnormalized state H|ψ⟩, reverses the rotation and CZ layers on both states, and contracts the contributions from all rotations sharing the angle. It performs one reverse circuit traversal per gradient. This implementation targets the uncapped MPS and this ansatz and Hamiltonian.
+
+Times are single-threaded release medians over two complete runs per method in reversed order, including plan setup, forward state preparation, energy readout, line search, adjoint construction and differentiation where applicable. Independent validation is outside the timer.
+
+| Qubits | Updates | Gradient evaluations | Preparations, shift / adjoint | Shift (s) | Adjoint (s) | Speedup | Final adjoint energy |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 8 | 6 | 7 | 344 / 8 | 0.033776 | 0.003157 | 10.70× | -0.155539299524 |
+| 64 | 11 | 12 | 4622 / 14 | 14.321357 | 0.931920 | 15.37× | -27.552076903870 |
+
+| Qubits | Max gradient difference at identical angles | Max adjoint vs finite-difference gradient | Final energy difference |
+|---:|---:|---:|---:|
+| 8 | 1.160e-14 | 3.340e-12 | 8.049e-16 |
+| 64 | 1.627e-12 | 3.208e-09 | 2.238e-13 |
+
+At every parameter-shift iterate a separate adjoint evaluation uses that exact angle. Each method's own iterates are also checked against a five-point central difference and an independent energy evaluation (dense at 8 qubits and independent MPS term contractions at 64). Both trials verify the iteration counts, preparation savings and optimizer trajectories.
+
+Run `cargo run --release --locked --manifest-path crates/quantsim_core/Cargo.toml --example vqe_energy_probe -- adjoint`. The CSV labels planned parameter shift as `planned`. [Raw optimizer traces](vqe-adjoint.csv) · [Adjoint implementation](../../crates/quantsim_core/examples/vqe_energy_probe/adjoint.rs)
+
+### External VQE comparison on Apple M1 Max (2026-11-29)
+
+Matched native CPU runs use the same three-layer Ising circuit, all 15 or 127 Hamiltonian terms, tied angle, initial value, optimizer, and convergence test. Quantsim evolves the whole chain as an uncapped MPS. The external harnesses exploit the objective's locality. An X term can spread by one neighbor per side through each of three commuting CZ layers. A ZZ term commutes with the last CZ layer. Seven adjacent wires therefore cover either term's full backward light cone. Summing all local expectations gives the full energy and its derivative. [Qulacs](https://github.com/qulacs/qulacs) · [TensorCircuit-NG](https://github.com/tensorcircuit/tensorcircuit-ng)
+
+| CPU method | Timing boundary | 8 wires | 64 wires |
+|---|---|---:|---:|
+| Quantsim MPS adjoint | Build plan and optimize | 2.69 ms | 787.30 ms |
+| Qulacs 0.6.14, C++ backprop | Build circuits and optimize | 1.38 ms | 47.43 ms |
+| TensorCircuit-NG 1.11.0 / JAX 0.10.2 | Build, JIT compile and optimize | 733.08 ms | 721.55 ms |
+| TensorCircuit-NG / JAX | Repeat with compiled objective | 1.57 ms | 21.50 ms |
+
+Each cell is a median full optimization. Package import, executable startup and independent verification are outside the timers. Qulacs used one thread and compared full-state and blocked cones at eight wires, then six block sizes at 64. Finalists ran in nine fresh processes each. Its best group sizes were four and two consecutive term origins respectively (seven and eight wires at peak). Eight-wire full-state Qulacs took 1.47 ms. TensorCircuit batched exact statevectors with JAX on CPU in complex128, sweeping seven- and eight-wire windows. Seven was fastest at both widths. Three fresh processes per window each ran the widths in order, with four repeat solves after the first solve per width. The first 64-wire solve includes its own compilation with the JAX runtime already initialized. BLAS/OpenMP thread controls were set to one; XLA managed its CPU scheduling. Quantsim used its single-thread release benchmark and two complete solves per width. These measurements cover objective evaluation and optimization. Only the full-chain methods retain a global state for other readouts.
+
+All methods took six updates at eight wires and eleven at 64. Across all measured configurations and optimizer iterates, the maximum absolute difference from Quantsim was below 2.2e−12 in energy and 6.7e−11 in gradient. Final 64-wire energies agreed within 1.5e−12. [Quantsim traces](vqe-external-quantsim.csv) · [Qulacs trials](vqe-qulacs.csv) · [TensorCircuit trials](vqe-tensorcircuit.csv)
+
+Reproduce from the repository root in separate Python 3.11 environments with `qulacs==0.6.14` or `tensorcircuit-ng==1.11.0 jax==0.10.2`. The Qulacs script documents its block-size sweep. For TensorCircuit, repeat with `--window 8` for the other window size.
+
+```sh
+cargo run --locked --release --manifest-path crates/quantsim_core/Cargo.toml --example vqe_energy_probe -- adjoint
+python docs/benchmarks/vqe-qulacs.py --wires 64 --block 2 --trials 1
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 JAX_PLATFORMS=cpu python docs/benchmarks/vqe-tensorcircuit.py --window 7
+```
+
+#### Where the 64-wire VQE loop spends time
+
+Instrumented release runs on the M1 Max used the same 127 terms, 11 optimizer updates and stopping rule. Values below are medians for a complete solve. JAX warm timings use four repeats after compilation. Quantsim and Qulacs use five solves. [Stage timings](vqe-stage-profile.csv)
+
+| Backend | Measured stage or control | Time per solve |
+|---|---|---:|
+| Quantsim, full-chain MPS | Prepare states / evaluate energy / construct Hψ | 12.6 / 22.9 / 47.5 ms |
+| Quantsim, full-chain MPS | Reverse inter-site CZ on primal / on adjoint Hψ | 11.9 / 650.9 ms |
+| Quantsim, full-chain MPS | Contract derivative contributions | 7.6 ms |
+| Qulacs, 32 groups of local terms | Build groups / bind angles / evolve / read energy / backpropagate | 0.8 / 1.5 / 5.6 / 1.2 / 29.5 ms |
+| TensorCircuit/JAX, compiled | Seven-wire windows, serial map / batched map | 86.0 / 20.4 ms |
+| TensorCircuit/JAX, compiled | Eight-wire windows, batched map | 35.8 ms |
+
+Quantsim's adjoint inter-site CZ updates consumed 85% of its 765.7 ms loop. A second run timed operations inside those updates: moving the orthogonality center took 72.7 ms, joining the site tensors took 82.4 ms, and pivoted QR with matrix unpacking took 475.4 ms. These are nested timings. At the initial angle, maximum primal bonds entering the three reverse layers were 8, 4 and 2, versus 24, 16 and 16 for the adjoint. [MPS two-site update](../../crates/quantsim_core/examples/sycamore_mps/chain.rs)
+
+The external benchmark adapters construct local circuits explicitly. Qulacs evolves at most eight wires per group, then calls its native backpropagator. Its complete instrumented loop took 38.8 ms. TensorCircuit computes value and gradient together across 58 seven-wire windows. Replacing JAX's batched map with a compiled serial map over the same windows increased warm runtime 4.2×. The JAX loop evaluated 14 energy/gradient pairs, including line-search proposals. Quantsim and Qulacs evaluated 14 energies and 12 gradients. These controls isolate the effect of JAX batching on this objective. The cross-engine comparison also changes state representation and kernels. [Qulacs harness](vqe-qulacs.py) · [TensorCircuit harness](vqe-tensorcircuit.py)
+
+### Matched VQE rerun with automatic selection (2026-11-29)
+
+Median CPU time for the complete three-layer Ising optimization on Apple M1 Max, including the requested energy and gradient.
+
+| Method | 8 qubits | 64 qubits |
+|---|---:|---:|
+| Quantsim automatic selection, batched seven-wire windows | 0.084 ms | 3.01 ms |
+| Qulacs 0.6.14, blocked circuits and backpropagation | 1.16 ms | 40.19 ms |
+| TensorCircuit-NG 1.11.0 / JAX 0.10.2, including compilation | 738.08 ms | 731.19 ms |
+| TensorCircuit-NG / JAX, compiled objective reused | 1.64 ms | 21.75 ms |
+
+Quantsim and Qulacs each ran in nine fresh processes. Qulacs grouped four consecutive term origins at eight wires and two at 64. TensorCircuit used seven-wire windows in three fresh processes, with four warm solves per width and process. Timings exclude imports and process startup. Every method took six updates at eight wires and eleven at 64. The maximum final differences from Quantsim across both widths were 3.6 × 10⁻¹⁵ in energy and 3.6 × 10⁻¹⁴ in gradient. [Per-run timings and final values](vqe-auto-comparison.csv)
+
+### Compact planner verification (2026-11-29)
+
+Median end-to-end time for `run_compact_prefix` on 256 wires, in milliseconds. Three release builds ran in rotating order on Apple M1 Max, with 108 solves per build and circuit. Circuit construction and readout were outside the timer.
+
+| Circuit | Before shared planner | First shared planner | Tuned planner |
+|---|---:|---:|---:|
+| Clifford | 0.0920 | 0.1081 | 0.0915 |
+| Product | 0.6947 | 0.7936 | 0.3063 |
+| Paired-site | 0.2783 | 0.2853 | 0.2863 |
+| Grouped | 2.6806 | 2.6198 | 2.1457 |
+
+The Clifford circuit applies 32 full layers of H. Product adds an Rz, and grouped adds H and CX after that rotation. Paired-site prepares 128 Bell pairs and applies two alternating layers of controlled phases. Ordered single-wire layers avoid occupancy bookkeeping, and compact one-wire updates reuse fixed gate coefficients. A separate reference replay matched backend dispatch, sampled shots, amplitudes and error diagnostics across 5,750 prefixes.
+
+The Ising VQE example ran nine solves per width and output mode. At 8 and 64 wires, energy and gradient alone took 0.085 and 3.089 ms (medians). Including the final MPS took 0.159 and 4.079 ms. Both modes followed the same optimizer trajectory and reported identical final energies and gradients.
+
+### Seven-wire Rust windows and reverse CZ factorization (2026-11-29)
+
+The same three-layer Ising objective admits two exact strategies. The full-chain adjoint retains a global MPS. Its specialized reverse CZ splits the left control into two disjoint sectors, factors a smaller matrix, and leaves the orthogonality center on the left for the next cut. The local strategy assigns every X and ZZ term to one seven-wire window containing its backward light cone. At 64 wires this gives 58 overlapping windows for all 127 terms. The Rust kernel computes energy and gradient together using dense local states and saved layer inputs. The serial and two-lane kernels perform the same arithmetic on one or two windows at a time.
+
+| Wires | Full-chain adjoint (ms) | Full-chain factored CZ (ms) | Serial windows (ms) | Two-lane windows (ms) | Serial / two-lane |
+|---:|---:|---:|---:|---:|---:|
+| 8 | 3.179 | 3.468 | 0.129 | 0.088 | 1.47× |
+| 64 | 938.857 | 520.379 | 5.802 | 3.611 | 1.61× |
+
+Medians of eight single-threaded release trials on Apple M1 Max, rotating all four methods in the same process. Timers include plan construction and the full optimizer loop. At 64 wires, each method evaluated 14 candidate angles and accepted 11 updates. Windows also differentiate rejected proposals, while the full-chain path differentiates only the 12 accepted or initial states. Serial windows reduced runtime by 162× relative to the original full-chain path here. That comparison includes the move from MPS to dense local states and a different adjoint implementation. The serial versus two-lane columns isolate batching. The factored CZ improved the full-chain run by 1.80× at 64 wires and cost 9% at eight.
+
+Against a fresh parameter-shift run, all methods agreed within 2.2e−12 in energy and 2.7e−10 in gradient at corresponding optimizer iterates. The largest final energy difference was 1.8e−12. Separate dense tests cover the window boundaries and an incomplete batch. The benchmark uses explicit methods for this objective. Reproduce with `cargo run --release --locked --manifest-path crates/quantsim_core/Cargo.toml --example vqe_energy_probe -- windows`. [Per-iterate results](vqe-windows.csv) · [Window kernel](../../crates/quantsim_core/examples/vqe_energy_probe/windows.rs) · [CZ factorization](../../crates/quantsim_core/examples/sycamore_mps/chain.rs)
+
+### QDD, MPS and grouped depth sweep on encoded pairs (2026-11-28)
+
+All three backends evolve the same ordered gates from zero on consecutive physical wires. Each logical bit occupies a pair with states 00 and 11. The first layer prepares the leading wire of each pair with H. In each round, decode any existing pairs with CX, apply T followed by H on the leading wires, then re-encode with CX. CZ gates connect neighboring pairs within the specified blocks. The repeated H changes the basis, so phases affect later measurement probabilities. Omitting bridges gives independent pairs; keeping all bridges gives one connected chain. Blocks of 8 or 16 physical wires interpolate between these cases with all 64 wires active.
+
+The example runs the native weighted QDD, the uncapped column MPS kernel using the known adjacent pairs as sites, and the production grouped executor with automatic factor detection. The MPS adapter uses the same site order throughout and alternates the two internal digit positions so adjacent wires can use the existing tensor kernels. It retains singular directions above the kernel’s numerical roundoff cutoff. This explicitly selected MPS path benchmarks the representation with supplied geometry; it does not measure automatic pattern recognition.
+
+Each cell shows median evolution time in milliseconds / peak requested Rust heap in KiB. Three fresh release processes ran per engine at each depth on the M1 Max, rotating engine order. Each process constructed and evolved one state from zero to the indicated depth. Circuit generation, amplitude queries, sampling and final size inspection were outside the timer. Grouped execution includes its ordinary circuit validation. Peak heap includes transient workspace above the prepared circuit baseline and excludes stack and allocator overhead. The final three columns describe the final state. [Raw trials](qdd-depth.csv)
+
+| Physical wires | Connections | Rounds | Gates | QDD ms / KiB | MPS ms / KiB | Grouped ms / KiB | QDD nodes | Max MPS bond | Largest group |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10 | chain | 1 | 24 | 0.050 / 31.7 | 0.014 / 3.4 | 0.034 / 20.8 | 19 | 2 | 10 |
+| 10 | chain | 2 | 48 | 0.179 / 128.8 | 0.034 / 7.9 | 0.180 / 24.7 | 63 | 4 | 10 |
+| 10 | chain | 4 | 96 | 0.582 / 502.3 | 0.086 / 8.7 | 0.434 / 24.7 | 63 | 4 | 10 |
+| 10 | chain | 8 | 192 | 1.406 / 1,004.6 | 0.155 / 8.7 | 0.936 / 24.7 | 63 | 4 | 10 |
+| 22 | chain | 1 | 54 | 0.176 / 126.1 | 0.023 / 5.2 | 83.818 / 81,921.6 | 43 | 2 | 22 |
+| 22 | chain | 2 | 108 | 8.240 / 2,221.0 | 0.076 / 14.3 | 898.340 / 98,305.5 | 4,095 | 4 | 22 |
+| 22 | chain | 4 | 216 | 66.379 / 2,624.0 | 0.989 / 139.8 | 2,502.161 / 98,305.5 | 4,095 | 16 | 22 |
+| 22 | chain | 8 | 432 | 178.780 / 2,624.0 | 15.619 / 472.8 | 5,750.934 / 98,305.5 | 4,095 | 32 | 22 |
+| 64 | pairs | 1 | 128 | 1.028 / 1,006.4 | 0.010 / 4.9 | 0.036 / 6.5 | 96 | 1 | 2 |
+| 64 | pairs | 2 | 256 | 2.216 / 1,006.4 | 0.013 / 4.9 | 0.072 / 6.5 | 96 | 1 | 2 |
+| 64 | pairs | 4 | 512 | 4.372 / 1,006.4 | 0.024 / 4.9 | 0.127 / 6.5 | 96 | 1 | 2 |
+| 64 | pairs | 8 | 1024 | 8.655 / 1,006.4 | 0.041 / 4.9 | 0.248 / 6.5 | 96 | 1 | 2 |
+| 64 | blocks8 | 1 | 152 | 1.298 / 1,006.4 | 0.047 / 10.0 | 0.085 / 37.3 | 120 | 2 | 8 |
+| 64 | blocks8 | 2 | 304 | 4.290 / 1,014.6 | 0.124 / 15.6 | 0.367 / 38.3 | 248 | 4 | 8 |
+| 64 | blocks8 | 4 | 608 | 13.978 / 1,014.6 | 0.290 / 16.1 | 0.878 / 38.3 | 248 | 4 | 8 |
+| 64 | blocks8 | 8 | 1216 | 31.821 / 1,014.6 | 0.599 / 16.1 | 1.861 / 38.3 | 248 | 4 | 8 |
+| 64 | blocks16 | 1 | 156 | 1.364 / 1,006.4 | 0.048 / 11.0 | 5.492 / 4,356.4 | 124 | 2 | 16 |
+| 64 | blocks16 | 2 | 312 | 20.583 / 1,202.5 | 0.158 / 28.4 | 46.428 / 4,612.3 | 2,044 | 4 | 16 |
+| 64 | blocks16 | 4 | 624 | 118.700 / 1,202.5 | 1.361 / 128.9 | 131.292 / 4,612.3 | 2,044 | 16 | 16 |
+| 64 | blocks16 | 8 | 1248 | 310.308 / 1,202.5 | 5.479 / 136.9 | 297.098 / 4,612.3 | 2,044 | 16 | 16 |
+
+MPS used the least time and peak heap in all 20 cases. Grouped stayed compact when pairs were independent. On the connected 22-wire case, grouped retained a single dense 22-wire factor; at eight rounds QDD used about 2.56 MiB peak against grouped’s 96.0 MiB, while MPS used 0.46 MiB. At fixed width 64 with 16-wire blocks, QDD beat grouped through four rounds and grouped was faster by eight. QDD finished with 2,044 reachable nodes at both depths. A small final diagram alone does not predict the work spent transforming it gate by gate.
+
+For each of the 20 cases the verifier compared raw complex amplitudes, including global phase. All 10-wire cases were exhaustive. Wider cases used uniform physical and pair-encoded probes, sampled outcomes and unsupported neighbors. Across 15,955 probes the largest absolute difference was 6.78e−15. QDD and the MPS tensor sampler reproduced all 1,280 ordered seed-53 outcomes using descending-wire conditional draws independently computed from grouped amplitudes. The native grouped sampler draws per factor; separately, all its shots reproduced in order on replay and lay on support. [Per-case checks](qdd-depth-checks.json)
+
+```sh
+CARGO_TARGET_DIR=target/audit cargo build --release --locked --manifest-path crates/quantsim_core/Cargo.toml --example qdd_depth
+python3 docs/benchmarks/qdd-depth.py target/audit/release/examples/qdd_depth
+```
+
+### Adaptive native amplitude indexes and repeated lookups (2026-11-28)
+
+For the native quadratic-index feature, a dense state starts with blocked dot products at 8,192 wires for full rank and at 4,096 wires for rank deficit one to eight. The reduced index handles smaller eligible states. Sparse and low-rank paths retain their existing dispatch. The blocked representation keeps the forward generator rows so a later conversion can reuse them. Only supported queries accrue coordinate-solve time. The first amplitude lookup after that time reaches the measured forward-elimination time pays for backward reduction. The resulting compact index is shared across clones.
+
+| Circuit | Qubits | Gates | Previous build (ms) | Adaptive build (ms) | Previous build + queries (ms) | Adaptive build + queries (ms) | Adaptive / previous |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GHZ | 20,480 | 20,480 | 20.728 | 20.982 | 21.035 | 21.303 | 1.01× |
+| Scrambled | 512 | 18,432 | 0.434 | 0.441 | 0.713 | 0.727 | 1.02× |
+| Scrambled | 2,048 | 73,728 | 10.451 | 10.432 | 12.041 | 12.039 | 1.00× |
+| Scrambled | 10,240 | 368,640 | 563.691 | 383.470 | 601.853 | 482.776 | 0.80× |
+| Scrambled | 20,480 | 737,280 | 4,237.050 | 2,998.301 | 4,306.777 | 3,170.701 | 0.74× |
+| Scrambled | 32,768 | 1,179,648 | 15,008.882 | 12,430.489 | 15,618.311 | 13,934.254 | 0.89× |
+
+Release builds on the M1 Max used the same saved circuits and one mixed query set per process (2,048 scalar probes plus a batch of 2,048 dense addresses). The table reports medians of per-trial sums after evolution. Each case alternated the previous reduced-index build and adaptive build in fresh processes for 5, 13, 9, 4, 3 and 3 pairs respectively. GHZ took the sparse path throughout. Both smaller scrambled circuits took the reduced path. [Trials including heap and peak RSS](stabilizer-adaptive-index.csv)
+
+| Scrambled qubits | Query sets | Previous reduced (s) | Always blocked (s) | Adaptive (s) | Conversion round¹ | Conversion time¹ |
+|---:|---:|---:|---:|---:|---:|---:|
+| 10,240 | 24 | 1.356 | 2.737 | 1.826 | 7 | 0.254 s |
+| 20,480 | 56 | 8.101 | 12.565 | 11.411 | 26 | 1.969 s |
+
+¹ Each row gives the diagnostic conversion interval for one extra run. Timing trials ran exactly one build per process and reused its live index for every query set. Totals include the synchronous conversion and exclude circuit loading and evolution. Three rotated trials per strategy ran at 10,240 wires and two at 20,480. The always-blocked control uses the adaptive implementation with its conversion time budget pinned to the maximum, retaining the same storage and query kernels. The trigger uses historical solve time to estimate the benefit of future reuse. The measured forward pass serves as an estimate of conversion cost. Against staying blocked, the cumulative build-plus-lookup time recovered the conversion by set 10 at 10,240 wires and set 45 at 20,480 wires. Upfront reduction was fastest over the full repeated workloads. [Reuse trials](stabilizer-adaptive-index-reuse.csv) · [Conversion intervals](stabilizer-adaptive-index-conversion.csv)
+
+The 32,768-qubit case used 24 seed-53 scrambling rounds, 1,179,648 gates, and had full support rank. Median adaptive process wall time was 15.11 s, including 0.10 s parsing, 1.05 s evolution, 12.43 s index construction, 0.14 s scalar lookup and 1.37 s dense batch lookup. Each stage has its own median. Process timing also includes probe setup and teardown. Before conversion the adaptive index retained 320.9 MiB against 64.9 MiB for immediate reduction. Median process peak RSS was 1.04 GiB versus 0.79 GiB. A separate three-pair replay isolates tableau evolution on the same input in Quantsim and Stim. [Evolution trials](stabilizer-adaptive-32k-evolution.csv)
+
+All six cases matched byte for byte on 12,288 exact amplitude results and 384 ordered seed-53 shots. Repeated queries also matched before and after conversion at both reuse-test widths. A separate 32,768-qubit oracle propagated 128 random positive Z stabilizers through the circuit, then checked all predicted phases relative to the index reference, the reference itself and the out-of-bounds case (130 addresses, scalar and batched). [Per-circuit verification digests](stabilizer-adaptive-index-checks.csv)
+
+### Blocked dot products on forward-echelon generators (2026-11-28)
+
+The native prototype replaces backward row reduction on the near-full-rank path with Cha and Lee’s blocked GF(2) dot products. For each pair of commuting generators it uses the shorter echelon X prefix to evaluate the pair coefficient. Eight input bits select an XOR product across up to 256 output pivots. The two widest scrambled cases use four workers for this step. The index retains the echelon X rows for coordinate solves and computes the reduced free columns needed to reproduce the production sampler’s shot order. [Cha and Lee, §6.5](https://arxiv.org/html/2604.15405v4) · [Prototype against 5cc2da2](stabilizer-blocked-dots.patch)
+
+| Circuit | Qubits | Gates | Production build (ms) | Blocked build (ms) | Production build + queries (ms) | Blocked build + queries (ms) | Ratio |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GHZ | 20,480 | 20,480 | 20.592 | 20.420 | 20.869 | 20.742 | 0.99× |
+| Scrambled | 512 | 18,432 | 0.420 | 0.360 | 0.699 | 1.679 | 2.40× |
+| Scrambled | 2,048 | 73,728 | 10.362 | 7.845 | 11.941 | 23.117 | 1.94× |
+| Scrambled | 10,240 | 368,640 | 563.757 | 386.269 | 596.742 | 488.008 | 0.82× |
+| Scrambled | 20,480 | 737,280 | 4,199.535 | 2,978.888 | 4,269.097 | 3,155.783 | 0.74× |
+
+Each total is the median of per-process sums for consuming index construction, 2,048 scalar probes, and one batch of 2,048 dense addresses. Both query timings include coordinate conversion in the prototype. Gate evolution, parsing and the separate correctness replay are outside the timers. Production and prototype release builds ran in alternating fresh processes on the M1 Max, with 5, 17, 13, 5 and 3 pairs respectively. Ratio is blocked total divided by production total. GHZ exercises the same sparse path in both builds. [Individual trials and live heap](stabilizer-blocked-dots.csv)
+
+At 20,480 scrambled qubits the median build saved 1.221 s. Scalar lookup rose from 1.03 to 22.05 ms and the dense batch from 68.97 to 151.46 ms. Three additional replays measured 0.742 s for the blocked product tiles and 81.98 ms for the coordinate solve inside the dense batch. Retained index heap grew from 25.57 to 75.57 MiB and peak build heap from 200.00 to 201.13 MiB. The prototype wins on the two widest mixed workloads, while the production path wins on both smaller mixed workloads. [Diagnostic timings](stabilizer-blocked-dots-stages.csv)
+
+Scalar and batched exact amplitudes agreed at all 10,240 tested addresses across the five cases. Both builds emitted identical exact results and all 320 ordered shots at seed 53. The largest circuit also matched the archived output byte for byte and passed 515 independent support, phase and bounds checks at rank 20,478. All 76 native release library tests passed with the quadratic-index feature enabled.
+
+#### Width and query break-even sweep (2026-11-28)
+
+Each row uses four alternating pairs of fresh processes, the same native binaries, 24 scrambling rounds, 2,048 scalar probes and one batch of 2,048 dense probes per index. The supported column counts dense probes returning nonzero exact amplitudes. Each circuit passed byte-for-byte comparison of 2,048 exact scalar and batch results and 64 ordered seed-53 shots. The seed column controls circuit generation. [Raw trials](stabilizer-blocked-dots-crossover.csv)
+
+| Circuit seed | Qubits | Dense probes on support | Current total (ms) | Blocked total (ms) | Estimated break-even query sets per build |
+|---:|---:|---:|---:|---:|---:|
+| 53 | 2,304 | 1,017 | 27.13 | 32.78 | 0.61 |
+| 53 | 2,560 | 2,048 | 33.29 | 55.41 | 0.35 |
+| 53 | 3,072 | 1,020 | 48.61 | 50.35 | 0.90 |
+| 53 | 3,584 | 1,017 | 58.00 | 59.38 | 0.94 |
+| 53 | 4,096 | 1,066 | 73.37 | 72.01 | 1.05 |
+| 53 | 5,120 | 1,027 | 113.81 | 108.61 | 1.17 |
+| 53 | 6,144 | 2,048 | 177.21 | 190.04 | 0.81 |
+| 53 | 7,168 | 2,048 | 236.08 | 255.20 | 0.76 |
+| 53 | 8,192 | 2,048 | 333.89 | 327.18 | 1.07 |
+| 53 | 9,216 | 1,062 | 432.91 | 372.11 | 2.02 |
+| 54 | 6,144 | 2,048 | 171.13 | 190.33 | 0.71 |
+| 55 | 6,144 | 264 | 175.99 | 125.12 | 5.68 |
+| 56 | 6,144 | 2,048 | 188.77 | 203.43 | 0.80 |
+| 57 | 6,144 | 529 | 161.47 | 129.15 | 2.65 |
+
+Totals are medians of trial totals after evolution. One query set is the full scalar workload plus the dense batch. The break-even estimate divides median build time saved by the increase in median time per query set, assuming repeated sets cost the same. A value greater than one favors blocked dots for a single such set. The previously measured 10,240- and 20,480-qubit circuits yield 2.61 and 11.78 sets per build. For exclusively dense batches of 2,048 addresses those estimates are 4.11 and 14.80 batches. Additional repetitions on a single live index were not timed.
+
+Uniform random addresses land on an affine support of rank r with probability 2^(r − n). Forward elimination already computes r. It is a candidate input to a dispatch rule alongside width and expected index reuse. Structured scalar probes can have a different support fraction.
 
 ### Contiguous native workers during forward elimination (2026-11-28)
 
@@ -678,7 +1041,7 @@ RAYON_NUM_THREADS=1 cargo run --release --locked --manifest-path crates/quantsim
 
 ### Selection and numerical policy
 
-The library exposes the compact simulators as separate prefix methods, and `Circuit::run` uses the dense backend. The editor takes the dense path through 21 wires. Above that it tries tableau, product, then grouped, restarting each attempt from the prepared input. The benchmark calls each backend directly, including the native dense API at 24 wires. [Editor dispatcher](../../crates/quantsim_ui/src/handlers/simulation_handler.rs#L70)
+The library exposes the compact simulators as separate prefix methods, and `Circuit::run` uses the dense backend. The editor takes the dense path through 21 wires. Above that it plans the requested prefix before execution. The priority order is tableau, product, paired-site MPS, then grouped. Controlled gates whose separability depends on the wire state can still require a grouped retry. The benchmark calls each backend directly, including the native dense API at 24 wires. [Editor dispatcher](../../crates/quantsim_ui/src/handlers/simulation_handler.rs#L70)
 
 The fixed MPS ladder has its own desktop **Run echo** control. Its all-zero return measures how well the circuit reverses. The original small-patch sweep contracts the full state to compare forward-state fidelity and Z/ZZ readouts against dense simulation. [Ladder implementation](../../crates/quantsim_core/src/mps_ladder.rs) · [Sweep](../../crates/quantsim_core/examples/sycamore_mps/sweep.rs#L33) · [Readouts](../../crates/quantsim_core/examples/sycamore_mps/readouts.rs#L12)
 
@@ -744,7 +1107,7 @@ On the 16-qubit, eight-round ladder, **the middle cut accounted for most of the 
 | Paired, 585 KiB tensor budget | **0.6748** | **25.10 ms** | **1.140 MiB** | 0.571 MiB | **0.6769** |
 | Paired, uncapped | 1.0000 | 38.47 ms | 4.201 MiB | 2.133 MiB | 1.0000 |
 
-The budgeted run spent 15.91 ms profiling and 9.18 ms evolving with the selected caps. The 16-wire native example accepts the resulting profile `4,16,32,128,32,16,4` for a single-pass replay. At sixteen rounds on the same seed, a separate full-vector check selected the same caps and obtained 0.1732 fidelity, compared with 0.0324 for the original cap 32. Reproduce that depth check with `--adaptive 32 585 16`. The uncapped control matched all 65,536 dense amplitudes to phase-aligned L2 error of $8.61 \times 10^{-15}$ forward and $1.90 \times 10^{-14}$ after reversal. The editor’s dense f32 path achieved 0.9999999999994 forward fidelity on this fixture in the original audit. [Native CLI examples](../../crates/quantsim_core/README.md#paired-gates-and-per-cut-caps) · [Original dense control](benchmark.csv)
+The budgeted run spent 15.91 ms profiling and 9.18 ms evolving with the selected caps. The 16-wire native example accepts the resulting profile `4,16,32,128,32,16,4` for a single-pass replay. At sixteen rounds on the same seed, a separate full-vector check selected the same caps and obtained 0.1732 fidelity, compared with 0.0324 for the original cap 32. Reproduce that depth check with `--adaptive 32 585 16`. The uncapped control matched all 65,536 dense amplitudes to phase-aligned L2 error of $8.61 \times 10^{-15}$ forward and $1.90 \times 10^{-14}$ after reversal. The editor’s dense f32 path achieved 0.9999999999994 forward fidelity on this fixture in the original audit. [Native CLI examples](../../crates/quantsim_core/examples/sycamore_mps/README.md#paired-gates-and-per-cut-caps) · [Original dense control](benchmark.csv)
 
 | 256-qubit policy | Forward time including pilot | Forward peak incremental heap | Echo return | Echo time including pilot | Echo peak incremental heap | Echo peak RSS |
 |---|---:|---:|---:|---:|---:|---:|

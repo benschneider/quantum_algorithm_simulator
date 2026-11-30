@@ -178,7 +178,7 @@ pub fn circuit_grid(
                     ui.painter().rect_stroke(
                         *rect,
                         0.0,
-                        egui::Stroke::new(2.0, egui::Color32::from_rgb(255, 255, 0)),
+                        egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(255, 255, 0)),
                         egui::StrokeKind::Middle,
                     );
                 }
@@ -302,7 +302,7 @@ pub fn circuit_grid(
                 let start_pos = last_rect.center();
                 ui.painter().line_segment(
                     [start_pos, hover_pos],
-                    egui::Stroke::new(2.0, egui::Color32::YELLOW),
+                    egui::Stroke::new(2.0_f32, egui::Color32::YELLOW),
                 );
             }
 

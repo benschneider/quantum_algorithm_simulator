@@ -60,6 +60,21 @@ Try **Scale experiments → bell 256** under **File → Load Template**. Only th
 
 **Est. peak RAM** beside **Run** estimates the memory the simulation will use. Click it to set your own warning threshold. You can still run above it. [What the qubit counts mean, with measured examples](docs/benchmarks/README.md#what-the-qubit-counts-mean)
 
+## Benchmark evolution on a 64-qubit VQE circuit
+
+A variational quantum eigensolver (VQE) adjusts a circuit parameter to lower its energy. In this native 64-qubit Ising benchmark, all four versions took 11 optimizer updates and reached the same energy to 12 significant digits (−27.5520769039).
+
+| Energy readout | Gradient method | Preparations or evaluations | Full runtime |
+|---|---|---:|---:|
+| Evaluate 127 terms separately | Parameter shift | 4,622 | 172.22 s |
+| Reuse contractions across terms | Parameter shift | 4,622 | 14.27 s |
+| Reuse contractions across terms | Full-chain adjoint sweep | 14 | 0.932 s |
+| Evaluate terms in exact seven-wire windows | Batched local adjoint | 14 local objective evaluations | **3.01 ms** |
+
+The first change made each energy evaluation cheaper. The second removed 384 shifted circuit preparations per gradient. The shared planner in the VQE example selects local windows for this objective. The first three timings are medians of two release runs per method, and the window timing is the median of nine. [Parameter-shift runs](docs/benchmarks/vqe-optimization.csv) · [Adjoint runs](docs/benchmarks/vqe-adjoint.csv) · [Matched objective comparison](docs/benchmarks/README.md#matched-vqe-rerun-with-automatic-selection-2026-11-29) · [Solver ranges and other benchmarks](docs/benchmarks/solver-selection.md)
+
+We also ran the same Clifford circuits in Quantsim and Stim to see where Quantsim spent time and memory and to check its results. The two simulators agreed on all 95,541 single-wire Z-basis probabilities we checked. [Stim project](https://github.com/quantumlib/stim) · [Comparison and correctness checks](docs/benchmarks/README.md#matched-evolution-replay-after-panel-tuning-2026-11-28)
+
 ## Explore further
 
 - **Try another experiment.** Open **Help → Tutorial** for guided exercises. The template guide covers Fourier waves, teleportation, and error correction, with steps to inspect and changes to try. [Template guide](crates/quantsim_ui/assets/docs/tutorials/template_guide.md)

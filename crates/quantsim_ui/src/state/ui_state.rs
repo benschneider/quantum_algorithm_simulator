@@ -108,18 +108,13 @@ pub enum WelcomeStep {
 }
 
 /// Represents the current placement mode for gates on the circuit grid.
-#[derive(PartialEq, Eq, Clone, Debug)]
+#[derive(PartialEq, Eq, Clone, Debug, Default)]
 pub enum PlacementMode {
+    #[default]
     Idle,
     Placing,
     Moving,
     PendingPlacement { qubits: Vec<usize>, col: usize },
-}
-
-impl Default for PlacementMode {
-    fn default() -> Self {
-        Self::Idle
-    }
 }
 
 /// Represents an item being dragged on the circuit grid.

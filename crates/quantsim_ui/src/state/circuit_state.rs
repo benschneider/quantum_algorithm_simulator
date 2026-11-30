@@ -70,7 +70,7 @@ impl CircuitState {
             // Check for collisions
             for q in &qubits {
                 for op in &self.circuit.steps[col] {
-                    if op.qubits.contains(&(*q as u32)) {
+                    if op.qubits.contains(q) {
                         log::warn!("Collision detected at timestep {}, qubit {}", col, q);
                         return false;
                     }

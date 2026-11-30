@@ -60,7 +60,7 @@ fn parametric_gate_editor(ui: &mut egui::Ui, op: &Operation, messages: &mut Vec<
 fn render_semantics_panel(ui: &mut egui::Ui, gate: &Gate) {
     Frame::group(ui.style())
         .fill(ui.visuals().faint_bg_color)
-        .stroke(Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color))
+        .stroke(Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color))
         .inner_margin(10.0)
         .show(ui, |ui| {
             ui.label(RichText::new("Gate Semantics").strong());
@@ -103,7 +103,7 @@ fn render_matrix_panel(ui: &mut egui::Ui, matrix: &DMatrix<nalgebra::Complex<f32
     let formatted = format_matrix(&GateMatrix::BigEndian(matrix.clone()).to_sparse_matrix());
     Frame::group(ui.style())
         .fill(ui.visuals().extreme_bg_color)
-        .stroke(Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color))
+        .stroke(Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color))
         .inner_margin(10.0)
         .show(ui, |ui| {
             ui.label(RichText::new("Gate Matrix").strong());

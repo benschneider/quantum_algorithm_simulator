@@ -1,0 +1,55 @@
+# Solver selection and measured crossovers
+
+## Editor dispatch
+
+A single structural scan classifies the requested prefix and records the paired-site layout when applicable. A `ProductOrGrouped` plan tests state-dependent separability during execution and can retry with grouped statevectors. Widths below apply to the editor. [Dispatcher](../../crates/quantsim_ui/src/handlers/simulation_handler.rs) · [Compact solver order](../../crates/quantsim_core/src/core/compact.rs)
+
+| Solver | Editor wires | Priority | Eligible circuit or state |
+|---|---:|---|---|
+| Dense statevector | ≤21 | Default | General dense evolution. [Width limit](../../crates/quantsim_ui/src/state/circuit_state.rs) |
+| Packed tableau | ≥22 | 1 | Supported Clifford gates and preparations |
+| Product | ≥22 | 2 | Wires stay separable throughout the prefix |
+| Paired-site MPS | ≥22 | 3 | Zero-input H/CX Bell pairs cover all wires. Same-leg CZPow edges form one path, one edge per neighboring pair. Local ZPow allowed. [Recognizer](../../crates/quantsim_core/src/core/paired_site.rs) |
+| Grouped statevectors | ≥22 | 4 | Supported gates on independent factors. A joined factor of k wires needs 2ᵏ amplitudes. [Executor](../../crates/quantsim_core/src/core/grouped.rs) |
+
+**Dense QFT shortcut.** A complete canonical full-register forward QFT, including output swaps, uses an FFT when per-step snapshots are off. Partial or edited blocks run gate by gate. [Matcher](../../crates/quantsim_core/src/core/circuit/fourier.rs)
+
+## Stabilizer indexing
+
+*n* = wires, *r* = X-generator rank, *d* = *n − r*. Support contains 2ʳ basis states.
+
+| Stage | Method | Operating range | Additional condition |
+|---|---|---|---|
+| Build | Sparse columns | n < 64, or sparse sample | At n ≥ 64, switch to packed rows if any of three sampled X columns has ≥ ⌊n/8⌋ set bits. [Builder](../../crates/quantsim_core/src/core/stabilizer/tableau/index.rs) |
+| Forward elimination | Scalar | n < 256 or <128 rows remain | Packed-row path |
+| Forward elimination | Panels | n ≥ 256 and ≥128 rows remain | 6 pivots below 512 rows, 8 from 512. Exactly 32 words per plane uses paired 6-pivot panels. [Panel rules](../../crates/quantsim_core/src/core/stabilizer/tableau/index/rows/panels.rs) |
+| Panel updates | Four native workers | >32 words/plane and ≥512 target rows | Quadratic-index feature. Shared pool for both passes, sequential pivots. WebAssembly stays sequential. [Pool](../../crates/quantsim_core/src/core/stabilizer/tableau/index/rows.rs) |
+| Index | Packed translations | d > 8 | Also used at any deficit with the quadratic-index feature off |
+| Index | Reduced quadratic | d = 0–8, feature on | WebAssembly at all eligible widths. Native below the blocked thresholds. [Selector](../../crates/quantsim_core/src/core/stabilizer/tableau/index/rows.rs) |
+| Index | Blocked quadratic | **n ≥ 8,192 at d = 0** or **n ≥ 4,096 at d = 1–8** | Native, feature on. Converts to reduced on a subsequent lookup once cumulative supported-query solve time reaches forward-elimination time. [Conversion](../../crates/quantsim_core/src/core/stabilizer/tableau/packed_lookup/quadratic/blocked.rs) |
+| Lookup | Direct singleton | r = 0 | One supported basis state. [Readout](../../crates/quantsim_core/src/core/stabilizer/tableau/amplitudes.rs) |
+| Quadratic lookup | Four Russians batch | ≥256 addresses | ≥5 of 8 sampled addresses are in range with ≥ ⌊n/4⌋ set bits each. Otherwise use scalar lookup. [Selector](../../crates/quantsim_core/src/core/stabilizer/tableau/packed_lookup/quadratic/batch.rs) |
+
+## Measured crossovers
+
+**Circuit evolution.** Native benchmarks select the backend explicitly. Times are median milliseconds for the specified layout and depth. [Crossing-pair trials](qdd-crossing.csv) · [Encoded-chain trials](qdd-depth.csv)
+
+| Circuit / wire order | Wires | Layers | MPS ms | QDD ms | Grouped ms | Fastest at tested depths |
+|---|---:|---:|---:|---:|---:|---|
+| Crossing pairs | 20 | 9 | 5,321.84 | **10.12** | 556.94 | MPS at 1, 2, 4. QDD at 3 and 5–9. |
+| Same pairs kept adjacent | 20 | 9 | 77.17 | **3.09** | 551.81 | MPS at 1. QDD at 3, 5, 7, 9. |
+| Connected encoded chain | 22 | 8 | **15.62** | 178.78 | 5,750.93 | MPS at 1, 2, 4, 8. |
+
+**MPS readout and VQE.** The Ising example plans the requested outputs once per solve. `auto` uses batched windows for the energy and gradient from seven wires. `auto-state` runs the same optimizer and prepares the global paired MPS once at the converged angle. Callers that need a global state at every angle can request it from the full-chain plan. On the full-chain path, 64 wires is the conservative threshold for factored reverse CZ based on the 8- and 64-wire trials. Both modes reuse the plan across parameter changes. [Planner](../../crates/quantsim_core/examples/vqe_energy_probe/plan.rs) · [Plan API](../../crates/quantsim_core/src/core/paired_site/expectations.rs) · [Window and CZ trials](vqe-windows.csv)
+
+| Operation | Wires | Workload | Baseline | Alternative | Speedup |
+|---|---:|---|---:|---:|---:|
+| Energy readout | 64 | 1 term | Per-term 0.239 ms | Plan 0.247 ms | 0.97× |
+| Energy readout | 8 | 15 terms | Per-term 0.107 ms | Plan 0.050 ms | 2.13× |
+| Energy readout | 64 | 127 terms | Per-term 30.455 ms | Plan 1.671 ms | 18.22× |
+| Full VQE loop | 8 | 6 updates | Shift 33.78 ms | Adjoint 3.16 ms | 10.70× |
+| Full VQE loop | 64 | 11 updates | Shift 14.32 s | Adjoint 0.932 s | 15.37× |
+| Full VQE loop | 64 | Global MPS required | Standard adjoint 938.86 ms | Factored reverse CZ 520.38 ms | 1.80× |
+| Full VQE loop | 64 | Local Ising energy and gradient | Serial windows 5.802 ms | Two-lane windows 3.611 ms | 1.61× |
+
+Matched runs with Stim guide Clifford profiling and check single-wire Z marginals and small state vectors. The native MPS ladder echo uses an explicitly selected bond cap. [Benchmark index](README.md)

@@ -45,6 +45,13 @@ impl Circuit {
         step_count: usize,
     ) -> Result<StabilizerState, ValidationError> {
         self.validate_stabilizer_prefix(step_count)?;
+        self.execute_clifford_prefix(step_count)
+    }
+
+    pub(super) fn execute_clifford_prefix(
+        &self,
+        step_count: usize,
+    ) -> Result<StabilizerState, ValidationError> {
         let mut state =
             StabilizerState::zero(self.num_qubits).map_err(|message| ValidationError {
                 step: 0,
@@ -73,13 +80,14 @@ impl Circuit {
     }
 }
 
-enum CliffordOperation {
+pub(super) enum CliffordOperation {
     Single(fn(&mut StabilizerState, usize), usize),
     Cx(usize, usize),
 }
 
 impl CliffordOperation {
-    fn decode(op: &Operation) -> Result<Self, &'static str> {
+    #[inline]
+    pub(super) fn decode(op: &Operation) -> Result<Self, &'static str> {
         if op.id == Gate::CX {
             return match op.qubits.as_slice() {
                 &[control, target] => Ok(Self::Cx(control as usize, target as usize)),

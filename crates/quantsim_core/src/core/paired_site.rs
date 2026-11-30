@@ -2,16 +2,20 @@
 use super::{
     circuit::Circuit,
     compact::gate_parameter,
-    types::{Gate, QubitPrep},
+    types::{Gate, Operation, QubitPrep},
 };
 use crate::BasisIndex;
 use nalgebra::DMatrix;
 use num_complex::Complex64;
 use rand::{rngs::StdRng, Rng, SeedableRng};
+use std::collections::HashMap;
 
 #[allow(dead_code)]
 #[path = "../../examples/sycamore_mps/chain.rs"]
 mod chain;
+mod expectations;
+pub use chain::ColumnMps;
+pub use expectations::{LocalExpectationPlan, LocalPauliTerm, Pauli};
 
 #[derive(Debug)]
 pub struct PairedSiteState {
@@ -20,6 +24,25 @@ pub struct PairedSiteState {
 }
 
 impl PairedSiteState {
+    /// Compile wire-local observables using the circuit's inferred site order.
+    pub fn local_expectation_plan(
+        &self,
+        terms: &[LocalPauliTerm],
+    ) -> Result<LocalExpectationPlan, &'static str> {
+        LocalExpectationPlan::new(&self.sites, terms)
+    }
+
+    /// Evaluate a previously compiled plan on this parameter setting.
+    pub fn local_expectations(
+        &self,
+        plan: &LocalExpectationPlan,
+    ) -> Result<Vec<f64>, &'static str> {
+        if plan.layout != self.sites {
+            return Err("state layout differs from expectation plan");
+        }
+        plan.evaluate(&self.state)
+    }
+
     pub fn amplitude_wide(&self, index: &BasisIndex) -> Option<Complex64> {
         (index.bits() <= (self.sites.len() * 2) as u64).then(|| {
             self.state.basis_amplitude(self.sites.iter().map(|&[a, b]| {
@@ -52,82 +75,104 @@ impl PairedSiteState {
     }
 }
 
-impl Circuit {
-    pub(crate) fn paired_site_prefix(&self, depth: usize) -> Option<PairedSiteState> {
-        self.validate_compact_input("Paired-site MPS").ok()?;
-        if self.num_qubits % 2 != 0
-            || self
+// Only touched wires need scratch while the prefix is still a candidate.
+pub(super) struct PairPath {
+    // A touched wire is either awaiting its CX (None) or belongs to a pair.
+    owner: HashMap<usize, Option<(usize, usize)>>,
+    pairs: Vec<[usize; 2]>,
+    neighbors: Vec<Vec<usize>>,
+}
+
+impl PairPath {
+    pub(super) fn new(circuit: &Circuit) -> Option<Self> {
+        (circuit.num_qubits % 2 == 0
+            && circuit
                 .initial_preps
                 .iter()
                 .flatten()
-                .any(|p| *p != QubitPrep::Zero)
-        {
-            return None;
-        }
-        let mut plus = vec![false; self.num_qubits];
-        let mut owner = vec![None; self.num_qubits];
-        let mut pairs = Vec::new();
-        let mut neighbors: Vec<Vec<usize>> = Vec::new();
-        self.visit_compact_operations(depth, "Paired-site MPS", |op| {
-            gate_parameter(op, &self.registry)?;
-            let a = *op.qubits.first().ok_or("expected a wire")? as usize;
-            match (op.id.clone(), op.qubits.as_slice()) {
-                (Gate::H, [_]) if owner[a].is_none() && !plus[a] => plus[a] = true,
-                (Gate::CX, [_, b])
-                    if plus[a]
-                        && !plus[*b as usize]
-                        && owner[a].is_none()
-                        && owner[*b as usize].is_none() =>
-                {
-                    let b = *b as usize;
-                    owner[a] = Some((pairs.len(), 0));
-                    owner[b] = Some((pairs.len(), 1));
-                    pairs.push([a, b]);
-                    neighbors.push(Vec::new());
-                }
-                (Gate::ZPow, [_]) if owner[a].is_some() => {}
-                (Gate::CZPow, [_, b]) => {
-                    let ((i, leg), (j, other)) =
-                        owner[a].zip(owner[*b as usize]).ok_or("unpaired phase")?;
-                    if i == j
-                        || leg != other
-                        || neighbors[i].contains(&j)
-                        || neighbors[i].len() == 2
-                        || neighbors[j].len() == 2
-                    {
-                        return Err("unsupported phase graph".into());
-                    }
-                    neighbors[i].push(j);
-                    neighbors[j].push(i);
-                }
-                _ => return Err("outside paired-site circuit family".into()),
-            }
-            Ok(())
+                .all(|p| *p == QubitPrep::Zero))
+        .then(|| Self {
+            owner: HashMap::new(),
+            pairs: Vec::new(),
+            neighbors: Vec::new(),
         })
-        .ok()?;
-        if pairs.len() * 2 != self.num_qubits {
+    }
+
+    pub(super) fn has_bell_pair(&self) -> bool {
+        !self.pairs.is_empty()
+    }
+
+    pub(super) fn accept(&mut self, op: &Operation) -> Option<()> {
+        let a = *op.qubits.first()? as usize;
+        match (&op.id, op.qubits.as_slice()) {
+            (Gate::H, [_]) if self.owner.insert(a, None).is_none() => {}
+            (Gate::CX, [_, b])
+                if self.owner.get(&a) == Some(&None)
+                    && !self.owner.contains_key(&(*b as usize)) =>
+            {
+                let b = *b as usize;
+                self.owner.insert(a, Some((self.pairs.len(), 0)));
+                self.owner.insert(b, Some((self.pairs.len(), 1)));
+                self.pairs.push([a, b]);
+                self.neighbors.push(Vec::new());
+            }
+            (Gate::ZPow, [_]) if matches!(self.owner.get(&a), Some(Some(_))) => {}
+            (Gate::CZPow, [_, b]) => {
+                let (i, leg) = (*self.owner.get(&a)?)?;
+                let (j, other) = (*self.owner.get(&(*b as usize))?)?;
+                if i == j
+                    || leg != other
+                    || self.neighbors[i].contains(&j)
+                    || self.neighbors[i].len() == 2
+                    || self.neighbors[j].len() == 2
+                {
+                    return None;
+                }
+                self.neighbors[i].push(j);
+                self.neighbors[j].push(i);
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+
+    pub(super) fn finish(self, wires: usize) -> Option<PairLayout> {
+        if self.pairs.len() * 2 != wires {
             return None;
         }
-        let mut current = neighbors.iter().position(|n| n.len() == 1)?;
+        let mut current = self.neighbors.iter().position(|n| n.len() == 1)?;
         let mut previous = None;
         let mut sites = Vec::new();
-        let mut position = vec![0; pairs.len()];
+        let mut owner = vec![(0, 0); wires];
         loop {
-            position[current] = sites.len();
-            sites.push(pairs[current]);
-            let Some(&next) = neighbors[current].iter().find(|&&n| Some(n) != previous) else {
+            let pair = self.pairs[current];
+            owner[pair[0]] = (sites.len(), 0);
+            owner[pair[1]] = (sites.len(), 1);
+            sites.push(pair);
+            let Some(&next) = self.neighbors[current]
+                .iter()
+                .find(|&&n| Some(n) != previous)
+            else {
                 break;
             };
             previous = Some(current);
             current = next;
         }
-        if sites.len() != pairs.len() {
-            return None;
-        }
+        (sites.len() == self.pairs.len()).then_some(PairLayout { sites, owner })
+    }
+}
+
+pub(super) struct PairLayout {
+    sites: Vec<[usize; 2]>,
+    owner: Vec<(usize, usize)>,
+}
+
+impl PairLayout {
+    pub(super) fn execute(self, circuit: &Circuit, depth: usize) -> Option<PairedSiteState> {
+        let Self { sites, owner } = self;
         let mut state = chain::ColumnMps::new(sites.len());
-        for op in self.steps.iter().take(depth).flatten() {
-            let (pair, leg) = owner[op.qubits[0] as usize]?;
-            let a = position[pair];
+        for op in circuit.steps.iter().take(depth).flatten() {
+            let (a, leg) = owner[op.qubits[0] as usize];
             match op.id {
                 Gate::H => {
                     let h = Complex64::from(std::f64::consts::FRAC_1_SQRT_2);
@@ -139,14 +184,14 @@ impl Circuit {
                     state.apply_rung(a, &m);
                 }
                 Gate::ZPow | Gate::CZPow => {
-                    let exponent = gate_parameter(op, &self.registry).ok()?;
+                    let exponent = gate_parameter(op, &circuit.registry).ok()?;
                     let size = 1 << op.qubits.len();
                     let mut m = DMatrix::identity(size, size);
                     m[(size - 1, size - 1)] = super::product_state::z_eigenvalue(exponent);
                     if op.id == Gate::ZPow {
                         state.apply_one(a, leg, &m);
                     } else {
-                        let b = position[owner[op.qubits[1] as usize]?.0];
+                        let b = owner[op.qubits[1] as usize].0;
                         state.apply_leg(a.min(b), leg, &m).ok()?;
                     }
                 }

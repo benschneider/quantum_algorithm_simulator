@@ -54,7 +54,6 @@ impl BlochSphere {
                 self.paint_sphere(
                     &painter,
                     rect.center_top() + Vec2::new(0.0, 130.0),
-                    98.0,
                     (animated_x, animated_y, animated_z),
                     (initial_x, initial_y, initial_z),
                     (final_x, final_y, final_z),
@@ -88,12 +87,12 @@ impl BlochSphere {
         &self,
         painter: &Painter,
         center: Pos2,
-        radius: f32,
         animated_vec: (f64, f64, f64),
         initial_vec: (f64, f64, f64),
         final_vec: (f64, f64, f64),
         visuals: &egui::Visuals,
     ) {
+        let radius = 98.0;
         // Faint latitude and longitude lines
         painter.circle_filled(center, radius, visuals.extreme_bg_color.linear_multiply(0.7));
         painter.circle_filled(
@@ -104,7 +103,7 @@ impl BlochSphere {
         painter.circle_stroke(
             center,
             radius,
-            Stroke::new(1.5, visuals.widgets.noninteractive.bg_stroke.color),
+            Stroke::new(1.5_f32, visuals.widgets.noninteractive.bg_stroke.color),
         );
 
         let wireframe_color = visuals
@@ -130,7 +129,7 @@ impl BlochSphere {
             } else {
                 wireframe_color
             };
-            painter.add(Shape::line(points, Stroke::new(1.0, stroke)));
+            painter.add(Shape::line(points, Stroke::new(1.0_f32, stroke)));
         }
         for i in 0..10 {
             let mut points = Vec::new();
@@ -143,7 +142,7 @@ impl BlochSphere {
                     (lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()),
                 ));
             }
-            painter.add(Shape::line(points, Stroke::new(1.0, hidden_wireframe)));
+            painter.add(Shape::line(points, Stroke::new(1.0_f32, hidden_wireframe)));
         }
 
         // Axes
@@ -185,7 +184,7 @@ impl BlochSphere {
             .color
             .linear_multiply(0.5);
         let text_color = visuals.widgets.noninteractive.fg_stroke.color;
-        painter.line_segment([start, end], Stroke::new(1.5, axis_color));
+        painter.line_segment([start, end], Stroke::new(1.5_f32, axis_color));
         painter.text(
             end + Vec2::new(5.0, 0.0),
             egui::Align2::LEFT_CENTER,

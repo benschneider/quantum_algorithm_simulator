@@ -131,14 +131,7 @@ fn apply_target_ranges(
     #[cfg(not(target_arch = "wasm32"))]
     if words > PAIRED_WORDS && phases.len() >= WIDE_PANEL_ROWS {
         use rayon::prelude::*;
-        use std::sync::OnceLock;
-
-        // Share the four workers across panels, passes and concurrent builds.
-        // If native threads are unavailable the calling thread can do the work.
-        static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
-        if let Some(pool) =
-            POOL.get_or_init(|| rayon::ThreadPoolBuilder::new().num_threads(4).build().ok())
-        {
+        if let Some(pool) = super::native_pool() {
             let chunk = phases.len().div_ceil(pool.current_num_threads());
             pool.install(|| {
                 rows.par_chunks_mut(chunk * 2 * words)

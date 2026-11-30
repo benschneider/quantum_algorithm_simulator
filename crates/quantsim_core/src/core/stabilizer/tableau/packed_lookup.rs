@@ -11,6 +11,8 @@ const INLINE_WORDS: usize = 64;
 /// produced by dense elimination.
 #[derive(Debug, Clone)]
 pub(super) struct PackedTranslations {
+    #[cfg(all(feature = "quadratic-stabilizer-index", not(target_arch = "wasm32")))]
+    adaptive: Option<std::sync::Arc<std::sync::RwLock<PackedTranslations>>>,
     reference: Vec<u64>,
     data: Vec<u64>,
     phases: Vec<u8>,
@@ -36,6 +38,8 @@ impl PackedTranslations {
             }
         }
         Self {
+            #[cfg(all(feature = "quadratic-stabilizer-index", not(target_arch = "wasm32")))]
+            adaptive: None,
             reference,
             data,
             phases,
@@ -47,6 +51,10 @@ impl PackedTranslations {
     }
 
     pub(super) fn rank(&self) -> usize {
+        #[cfg(all(feature = "quadratic-stabilizer-index", not(target_arch = "wasm32")))]
+        if let Some(index) = &self.adaptive {
+            return index.read().unwrap().phases.len();
+        }
         self.phases.len()
     }
 
@@ -60,6 +68,10 @@ impl PackedTranslations {
     }
 
     pub(super) fn x_masks(&self) -> Vec<BasisIndex> {
+        #[cfg(all(feature = "quadratic-stabilizer-index", not(target_arch = "wasm32")))]
+        if let Some(adaptive) = &self.adaptive {
+            return adaptive.read().unwrap().x_masks();
+        }
         #[cfg(feature = "quadratic-stabilizer-index")]
         if let Some(index) = &self.quadratic {
             return index.x_masks(&self.by_pivot);
@@ -72,6 +84,10 @@ impl PackedTranslations {
     }
 
     pub(super) fn phase(&self, index: &BasisIndex) -> Option<u8> {
+        #[cfg(all(feature = "quadratic-stabilizer-index", not(target_arch = "wasm32")))]
+        if let Some(rows) = self.adaptive_rows() {
+            return rows.phase(index);
+        }
         #[cfg(feature = "quadratic-stabilizer-index")]
         if let Some(quadratic) = &self.quadratic {
             return self.quadratic_phase(index, quadratic);

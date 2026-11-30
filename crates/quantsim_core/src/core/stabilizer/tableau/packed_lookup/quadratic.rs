@@ -3,6 +3,8 @@ use super::{highest_bit, PackedTranslations, INLINE_WORDS};
 use crate::BasisIndex;
 
 mod batch;
+#[cfg(not(target_arch = "wasm32"))]
+mod blocked;
 
 #[derive(Debug, Clone)]
 pub(super) struct SupportConstraint {
@@ -12,6 +14,8 @@ pub(super) struct SupportConstraint {
 
 #[derive(Debug, Clone)]
 pub(super) struct QuadraticIndex {
+    #[cfg(not(target_arch = "wasm32"))]
+    blocked: Option<blocked::BlockedRows>,
     constraints: Vec<SupportConstraint>,
     row_offsets: Vec<usize>,
 }
@@ -44,6 +48,11 @@ impl PackedTranslations {
     /// The X half must already be reduced on the pivot wires. Nonpivot
     /// bits then depend linearly on the selected pivot bits.
     pub(in super::super) fn with_quadratic_phase(mut self) -> Self {
+        self.compact_quadratic_phase();
+        self
+    }
+
+    fn compact_quadratic_phase(&mut self) {
         let words = self.reference.len();
         let mut constraints: Vec<_> = self
             .by_pivot
@@ -99,10 +108,11 @@ impl PackedTranslations {
         self.data.truncate(write);
         self.data.shrink_to_fit();
         self.quadratic = Some(QuadraticIndex {
+            #[cfg(not(target_arch = "wasm32"))]
+            blocked: None,
             constraints,
             row_offsets,
         });
-        self
     }
 
     pub(super) fn quadratic_phase(
@@ -122,6 +132,16 @@ impl PackedTranslations {
         if !self.supported_delta(index, &quadratic.constraints, delta) {
             return None;
         }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        let coordinates;
+        #[cfg(not(target_arch = "wasm32"))]
+        let delta: &[u64] = if let Some(blocked) = &quadratic.blocked {
+            coordinates = blocked.time_solve(|| self.scalar_coordinates(delta, blocked));
+            &coordinates
+        } else {
+            delta
+        };
 
         let mut phase = 0;
         for (word, &selected) in delta.iter().enumerate().rev() {

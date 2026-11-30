@@ -10,7 +10,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) -> Option<Message> {
         return None;
     }
     let view = &mut state.ui_state;
-    if wires >= 4 && wires % 2 == 0 {
+    if wires >= 4 && wires.is_multiple_of(2) {
         ui.horizontal_wrapped(|ui| {
             ui.label("Site order");
             let previous = view.cut_order;

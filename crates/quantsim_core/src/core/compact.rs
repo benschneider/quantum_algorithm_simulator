@@ -1,6 +1,8 @@
 use super::circuit::{Circuit, ValidationError};
 use super::gates::registry::GateRegistry;
-use super::types::{Operation, Param};
+use super::paired_site::{PairLayout, PairPath};
+use super::stabilizer::CliffordOperation;
+use super::types::{Gate, Operation, Param};
 
 use std::collections::HashSet;
 
@@ -58,12 +60,29 @@ impl Circuit {
         let mut occupied = smallvec::SmallVec::<[u64; 4]>::new();
         let mut sparse = HashSet::new();
         for (step, column) in self.steps.iter().take(step_count).enumerate() {
+            // A leading sequence q0, q1, ... of one-wire gates is disjoint by
+            // construction. Record its length instead of setting one bit per wire.
+            let mut ordered = 0;
+            for op in column.iter().take(self.num_qubits) {
+                if op.matrix.is_some() || op.qubits.as_slice() != [ordered as u32] {
+                    break;
+                }
+                apply(op).map_err(|message| ValidationError {
+                    step,
+                    op_index: ordered,
+                    message,
+                })?;
+                ordered += 1;
+            }
+            if ordered == column.len() {
+                continue;
+            }
             // Bound bitmap storage by the work in this column. Sparse gates on
             // very high wire labels can use the overflow set without a wide allocation.
             occupied.clear();
             occupied.resize(self.num_qubits.div_ceil(64).min(column.len()), 0);
             sparse.clear();
-            for (op_index, op) in column.iter().enumerate() {
+            for (op_index, op) in column.iter().enumerate().skip(ordered) {
                 let error = |message| ValidationError {
                     step,
                     op_index,
@@ -81,7 +100,9 @@ impl Circuit {
                             self.num_qubits
                         )));
                     }
-                    let fresh = if let Some(word) = occupied.get_mut(wire as usize / 64) {
+                    let fresh = if (wire as usize) < ordered {
+                        false
+                    } else if let Some(word) = occupied.get_mut(wire as usize / 64) {
                         let mask = 1_u64 << (wire % 64);
                         let fresh = *word & mask == 0;
                         *word |= mask;
@@ -100,6 +121,28 @@ impl Circuit {
         }
         Ok(())
     }
+
+    pub(super) fn execute_compact_operations(
+        &self,
+        depth: usize,
+        backend: &str,
+        checked: bool,
+        mut apply: impl FnMut(&Operation) -> Result<(), String>,
+    ) -> Result<(), ValidationError> {
+        if !checked {
+            return self.visit_compact_operations(depth, backend, apply);
+        }
+        for (step, column) in self.steps.iter().take(depth).enumerate() {
+            for (op_index, op) in column.iter().enumerate() {
+                apply(op).map_err(|message| ValidationError {
+                    step,
+                    op_index,
+                    message,
+                })?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Compact backend selected for an authored circuit prefix.
@@ -110,26 +153,283 @@ pub enum CompactState {
     Grouped(super::grouped::GroupedState),
 }
 
+/// Initial execution route. ProductOrGrouped resolves controlled gates from
+/// the actual wire states; an allocation failure can also require a fallback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompactMethod {
+    Stabilizer,
+    Product,
+    ProductOrGrouped,
+    PairedSite,
+    Grouped,
+}
+
+/// Prepared routing decision borrowing the exact prefix whose wires and
+/// timestep conflicts were checked. Gate-specific execution errors remain possible.
+pub struct CompactPlan<'a> {
+    circuit: &'a Circuit,
+    depth: usize,
+    method: CompactMethod,
+    paired_layout: Option<PairLayout>,
+    product_possible: bool,
+}
+
 impl Circuit {
+    /// Inspect the requested prefix once without evolving a simulator state.
+    pub fn plan_compact_prefix(&self, depth: usize) -> Result<CompactPlan<'_>, ValidationError> {
+        self.validate_compact_input("Grouped")?;
+        let mut clifford = true;
+        let mut product_possible = true;
+        let mut conditional = false;
+        // On zero input the first occupied column of a pair path can only
+        // create future Bell controls with H. Each needs a distinct target.
+        let first = self.steps.iter().take(depth).find(|layer| !layer.is_empty());
+        let mut paired = if first.is_some_and(|layer| layer.len() <= self.num_qubits / 2) {
+            PairPath::new(self)
+        } else {
+            None
+        };
+        self.visit_compact_operations(depth, "Grouped", |op| {
+            if clifford {
+                clifford = CliffordOperation::decode(op).is_ok();
+            }
+            if clifford {
+                conditional |= op.id == Gate::CX;
+            } else if product_possible {
+                match (&op.id, op.qubits.as_slice()) {
+                    (Gate::Custom, _) => product_possible = false,
+                    (_, [_]) | (Gate::SWAP, [_, _]) => {}
+                    (Gate::CX | Gate::CZ | Gate::CZPow, [_, _]) => conditional = true,
+                    _ => product_possible = false,
+                }
+            }
+            if let Some(path) = &mut paired {
+                if op.params.iter().any(|Param::Scalar(v)| !v.is_finite())
+                    || path.accept(op).is_none()
+                {
+                    paired = None;
+                } else if path.has_bell_pair() {
+                    // The accepted first H/CX pair on zero input already ruled
+                    // out Product, even if the rest of the path later fails.
+                    product_possible = false;
+                }
+            }
+            Ok(())
+        })?;
+
+        let paired_layout = if clifford {
+            None
+        } else {
+            paired.and_then(|p| p.finish(self.num_qubits))
+        };
+        let method = if clifford {
+            CompactMethod::Stabilizer
+        } else if paired_layout.is_some() {
+            CompactMethod::PairedSite
+        } else if product_possible {
+            if conditional {
+                CompactMethod::ProductOrGrouped
+            } else {
+                CompactMethod::Product
+            }
+        } else {
+            CompactMethod::Grouped
+        };
+        Ok(CompactPlan {
+            circuit: self,
+            depth,
+            method,
+            paired_layout,
+            product_possible,
+        })
+    }
+
+    fn compact_error(
+        &self,
+        depth: usize,
+        clifford: Option<ValidationError>,
+        product: Option<ValidationError>,
+        grouped: ValidationError,
+    ) -> ValidationError {
+        // A backend rejected statically can still supply a later, more precise
+        // location than the one whose execution failed.
+        [
+            clifford.or_else(|| self.validate_stabilizer_prefix(depth).err()),
+            product.or_else(|| self.run_product_prefix(depth).err()),
+            Some(grouped),
+        ]
+        .into_iter()
+        .flatten()
+        .max_by_key(|e| (e.step, e.op_index))
+        .unwrap()
+    }
+
     pub fn run_compact_prefix(&self, depth: usize) -> Result<CompactState, ValidationError> {
-        let stabilizer_error = match self.run_stabilizer_prefix(depth) {
-            Ok(state) => return Ok(CompactState::Stabilizer(state)),
-            Err(error) => error,
-        };
-        let product_error = match self.run_product_prefix(depth) {
-            Ok(state) => return Ok(CompactState::Product(state)),
-            Err(error) => error,
-        };
-        if let Some(state) = self.paired_site_prefix(depth) {
+        match self.plan_compact_prefix(depth) {
+            Ok(plan) => plan.execute(),
+            Err(error) => {
+                // On malformed input, backends may each have stopped earlier.
+                // Retain the existing runner's furthest diagnostic. Planning
+                // by itself returns the structural error without evolving.
+                let grouped = self.run_grouped_prefix(depth).err().unwrap_or(error);
+                Err(self.compact_error(depth, None, None, grouped))
+            }
+        }
+    }
+}
+
+impl CompactPlan<'_> {
+    pub fn method(&self) -> CompactMethod {
+        self.method
+    }
+
+    /// Execute using the validated wire layout and the cached pair ordering.
+    pub fn execute(self) -> Result<CompactState, ValidationError> {
+        let mut clifford_error = None;
+        if self.method == CompactMethod::Stabilizer {
+            match self.circuit.execute_clifford_prefix(self.depth) {
+                Ok(state) => return Ok(CompactState::Stabilizer(state)),
+                Err(e) => clifford_error = Some(e),
+            }
+        }
+        let mut product_error = None;
+        if self.product_possible {
+            match self.circuit.execute_product_prefix(self.depth, true) {
+                Ok(state) => return Ok(CompactState::Product(state)),
+                Err(e) => product_error = Some(e),
+            }
+        }
+        if let Some(state) = self
+            .paired_layout
+            .and_then(|p| p.execute(self.circuit, self.depth))
+        {
             return Ok(CompactState::PairedSite(state));
         }
-        self.run_grouped_prefix(depth)
+        self.circuit
+            .execute_grouped_prefix(self.depth, true)
             .map(CompactState::Grouped)
-            .map_err(|error| {
-                [stabilizer_error, product_error, error]
-                    .into_iter()
-                    .max_by_key(|e| (e.step, e.op_index))
-                    .unwrap()
+            .map_err(|e| {
+                self.circuit
+                    .compact_error(self.depth, clifford_error, product_error, e)
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::BasisIndex;
+
+    fn push(circuit: &mut Circuit, gate: Gate, wires: &[u32], params: &[f32]) {
+        circuit
+            .steps
+            .push(vec![Operation::new(gate, wires.to_vec(), params.to_vec())]);
+    }
+
+    #[test]
+    fn ordered_prefix_and_sparse_tail_share_wire_occupancy() {
+        for target in [1, 2] {
+            let mut circuit = Circuit::new(257);
+            circuit.steps.push(vec![
+                Operation::new(Gate::H, vec![0], vec![]),
+                Operation::new(Gate::H, vec![1], vec![]),
+                Operation::new(Gate::CX, vec![256, target], vec![]),
+            ]);
+            let plan = circuit.plan_compact_prefix(1);
+            if target == 1 {
+                let err = plan.err().unwrap();
+                assert_eq!((err.step, err.op_index), (0, 2));
+                assert!(err.message.contains("Qubit 1 is used more than once"));
+            } else {
+                assert_eq!(plan.unwrap().method(), CompactMethod::Stabilizer);
+            }
+        }
+    }
+
+    #[test]
+    fn grouping_depends_on_the_wire_state_for_conditional_gates() {
+        for (angle, separable) in [(0.0, true), (0.7, false)] {
+            let mut circuit = Circuit::new(2);
+            push(&mut circuit, Gate::Ry, &[0], &[angle]);
+            push(&mut circuit, Gate::CX, &[0, 1], &[]);
+            let product = circuit.plan_compact_prefix(1).unwrap();
+            assert_eq!(product.method(), CompactMethod::Product);
+            let plan = circuit.plan_compact_prefix(2).unwrap();
+            assert_eq!(plan.method(), CompactMethod::ProductOrGrouped);
+            let state = plan.execute().unwrap();
+            match (state, separable) {
+                (CompactState::Product(state), true) => {
+                    let expected = circuit.run_product_prefix(2).unwrap();
+                    assert_eq!(state.sample_wide(64, 53), expected.sample_wide(64, 53));
+                    for q in 0..4 {
+                        assert_eq!(state.amplitude(q), expected.amplitude(q));
+                    }
+                }
+                (CompactState::Grouped(state), false) => {
+                    let expected = circuit.run_grouped_prefix(2).unwrap();
+                    assert_eq!(state.sample_wide(64, 53), expected.sample_wide(64, 53));
+                    for q in 0..4 {
+                        assert_eq!(
+                            state.amplitude_wide(&BasisIndex::from(q as u32)),
+                            expected.amplitude_wide(&BasisIndex::from(q as u32))
+                        );
+                    }
+                }
+                _ => panic!("wrong backend"),
+            }
+        }
+    }
+
+    #[test]
+    fn one_recognizer_selects_tableau_pair_path_then_grouped() {
+        let mut circuit = Circuit::new(4);
+        for (a, b) in [(2, 0), (3, 1)] {
+            push(&mut circuit, Gate::H, &[a], &[]);
+            push(&mut circuit, Gate::CX, &[a, b], &[]);
+        }
+        push(&mut circuit, Gate::CZPow, &[0, 1], &[0.25]);
+        push(&mut circuit, Gate::CZPow, &[0, 1], &[0.25]);
+        assert_eq!(
+            circuit.plan_compact_prefix(4).unwrap().method(),
+            CompactMethod::Stabilizer
+        );
+        let plan = circuit.plan_compact_prefix(5).unwrap();
+        assert_eq!(plan.method(), CompactMethod::PairedSite);
+        let CompactState::PairedSite(state) = plan.execute().unwrap() else {
+            panic!("wrong backend")
+        };
+        let expected = circuit.run_grouped_prefix(5).unwrap();
+        for i in 0..16u32 {
+            let addr = BasisIndex::from(i);
+            assert!(
+                (state.amplitude_wide(&addr).unwrap() - expected.amplitude_wide(&addr).unwrap())
+                    .norm()
+                    < 1e-12
+            );
+        }
+        assert_eq!(
+            circuit.plan_compact_prefix(6).unwrap().method(),
+            CompactMethod::Grouped
+        );
+    }
+
+    #[test]
+    fn planning_is_prefix_local_and_runner_preserves_earliest_unsupported_location() {
+        let mut circuit = Circuit::new(2);
+        push(&mut circuit, Gate::Ry, &[0], &[0.1]);
+        push(&mut circuit, Gate::Custom, &[0], &[]);
+        push(&mut circuit, Gate::X, &[2], &[]);
+        assert_eq!(
+            circuit.plan_compact_prefix(1).unwrap().method(),
+            CompactMethod::Product
+        );
+        let planning_error = circuit.plan_compact_prefix(3).err().unwrap();
+        assert_eq!((planning_error.step, planning_error.op_index), (2, 0));
+        let error = circuit.run_compact_prefix(3).err().unwrap();
+        let grouped = circuit.run_grouped_prefix(3).unwrap_err();
+        assert_eq!(
+            (error.step, error.op_index, error.message),
+            (1, 0, grouped.message)
+        );
     }
 }

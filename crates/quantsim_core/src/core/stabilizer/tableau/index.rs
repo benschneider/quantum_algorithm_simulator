@@ -4,7 +4,7 @@ use super::{packed_lookup::PackedTranslations, set_bits, Pauli, StabilizerState}
 use crate::BasisIndex;
 use std::ops::Range;
 
-mod rows;
+pub(super) mod rows;
 
 #[derive(Clone, Copy)]
 struct RowBit {
