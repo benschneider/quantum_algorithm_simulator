@@ -5,6 +5,8 @@
 //! results.
 
 mod fourier;
+mod phase;
+pub use phase::PhaseIndex;
 mod layout;
 mod sections;
 pub use fourier::forward_qft_steps;
@@ -310,6 +312,37 @@ impl Circuit {
     /// 5.  **Measure**: The final state is measured if shots are requested.
     pub fn run(&self, opts: &RunOptions) -> RunResult {
         self.run_prefix(self.steps.len(), opts)
+    }
+
+    /// Full dense editor readout, with a uniform T/CX prefix materialized once
+    /// before running the remaining selected columns through the dense engine.
+    pub fn run_readout_prefix(&self, step_count: usize) -> RunResult {
+        let opts = RunOptions::default();
+        let Some((index, stop)) = PhaseIndex::prefix(self, step_count) else {
+            return self.run_prefix(step_count, &opts);
+        };
+        let mut tail = self.steps[stop..step_count.min(self.steps.len())].to_vec();
+        let qfts = fourier::full_register_blocks(&tail, self.num_qubits);
+        let mut diagnostics = self.prepare_and_validate_steps(&mut tail);
+        if !diagnostics.is_empty() {
+            for error in &mut diagnostics {
+                error.step += stop;
+            }
+            return RunResult {
+                diagnostics,
+                ..Default::default()
+            };
+        }
+        let mut state = QuantumState {
+            num_qubits: self.num_qubits,
+            state_vector: index.materialize().into(),
+        };
+        self.execute_steps(&mut state, &tail, &opts, &qfts);
+        RunResult {
+            final_probabilities: state.probabilities(),
+            final_state_vector: Some(state.state_vector.data.into()),
+            ..Default::default()
+        }
     }
 
     /// Runs the initial preparation and the first `step_count` circuit columns.

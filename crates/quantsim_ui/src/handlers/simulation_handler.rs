@@ -2,7 +2,7 @@ use crate::{
     messages::Message,
     state::{AppState, CircuitState, SimulationState},
 };
-use quantsim_core::core::circuit::{Circuit, RunOptions};
+use quantsim_core::core::circuit::Circuit;
 use quantsim_core::core::engine::QuantumState;
 
 pub(super) fn invalidate_edited_gate(state: &mut AppState, column: usize) {
@@ -85,7 +85,7 @@ fn simulate(
             return Ok(());
         }
     }
-    let result = circuit.run_prefix(step_count, &RunOptions::default());
+    let result = circuit.run_readout_prefix(step_count);
     if let Some(error) = result.diagnostics.into_iter().next() {
         return Err(error.message);
     }
