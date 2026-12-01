@@ -591,6 +591,8 @@ At every parameter-shift iterate a separate adjoint evaluation uses that exact a
 
 Run `cargo run --release --locked --manifest-path crates/quantsim_core/Cargo.toml --example vqe_energy_probe -- adjoint`. The CSV labels planned parameter shift as `planned`. [Raw optimizer traces](vqe-adjoint.csv) · [Adjoint implementation](../../crates/quantsim_core/examples/vqe_energy_probe/adjoint.rs)
 
+A matched rerun before and after MPS amplitude row reuse (`5022843` and `55624dc`) found no consistent change in VQE solve time. At 64 qubits the median full-chain adjoint took 807.58 and 807.34 ms, and automatic batched windows took 3.051 and 3.060 ms. These loops contract local observables and gradients directly. All reported parameter-shift and adjoint iterates, and the automatic solver's final gradients and energies, agreed across builds. The comparison used four solves per build for each full-chain method and eight for automatic selection, reversing build order between rounds. [8- and 64-qubit timings and checks](vqe-row-reuse.csv)
+
 ### External VQE comparison on Apple M1 Max (2026-11-29)
 
 Matched native CPU runs use the same three-layer Ising circuit, all 15 or 127 Hamiltonian terms, tied angle, initial value, optimizer, and convergence test. Quantsim evolves the whole chain as an uncapped MPS. The external harnesses exploit the objective's locality. An X term can spread by one neighbor per side through each of three commuting CZ layers. A ZZ term commutes with the last CZ layer. Seven adjacent wires therefore cover either term's full backward light cone. Summing all local expectations gives the full energy and its derivative. [Qulacs](https://github.com/qulacs/qulacs) · [TensorCircuit-NG](https://github.com/tensorcircuit/tensorcircuit-ng)
