@@ -673,6 +673,20 @@ A finer measurement split the Householder work into 3.48 ms for forming the refl
 
 To replay in a clean checkout of `a45d91d`, apply the profiling patch and run `cargo run --release --locked --manifest-path crates/quantsim_core/Cargo.toml --example vqe_energy_probe -- profile-pivot stages`. Use `outer` for the factorization timer or `deep` for the reflector split. [Profiling patch](vqe-adjoint-pivot-profile.patch)
 
+#### Selecting the next pivot during the Householder update (2026-12-01)
+
+The 64-qubit factored-CZ solve at `20de2f7` scanned the trailing submatrix at each pivot. Two variants selected the next pivot during the current column update sweep. Each used the same complex 1-norm, excluded the completed row of R, and retained the first column on ties.
+
+| Pivot search | Complete solve | Adjoint pivoted factorization |
+|---|---:|---:|
+| Separate matrix scan (`baseline`) | 378.66 ms | 105.87 ms |
+| Compare each entry as it is written (`scalar`) | 369.17 ms | 96.85 ms |
+| Update each column, then reduce its trailing entries (`fused`) | 342.31 ms | 71.91 ms |
+
+The selected column-at-a-time method keeps nalgebra's Householder update. It rereads each freshly updated column to find its maximum, eliminating the later traversal of the entire matrix. The first pivot and steps with an inactive reflector use the original search. Times are medians of 12 warmed native release runs per variant in each timing mode, using all six build orders twice. Complete solve times come from the uninstrumented builds. Adjoint factorization times come from separate builds with one timer per factorization. [Raw timings](vqe-fused-pivot.csv) · [Scalar comparison patch](vqe-fused-pivot-scalar.patch)
+
+Across the full solve, all 59,182 pivot choices matched the baseline, including 37,448 on the adjoint state. All 12 optimizer iterates matched bit for bit in angle, gradient and energy. The final energy was −27.552076903869843. At the same 64-qubit angles, the maximum absolute gradient difference against parameter shift was 2.56 × 10⁻¹² and the maximum energy difference against independent term contractions was 1.07 × 10⁻¹⁴.
+
 ### Matched VQE rerun with automatic selection (2026-11-29)
 
 Median CPU time for the complete three-layer Ising optimization on Apple M1 Max, including the requested energy and gradient.

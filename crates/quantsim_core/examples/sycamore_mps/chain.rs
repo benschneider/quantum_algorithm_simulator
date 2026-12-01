@@ -360,6 +360,35 @@ struct RetainedQr {
     discarded: f64,
 }
 
+/// Clear column i and select the next pivot from the updated trailing block.
+fn clear_column_and_find_pivot(packed: &mut DMatrix<Complex64>, i: usize) -> (Complex64, usize) {
+    let (mut left, mut right) = packed.columns_range_pair_mut(i, i + 1..);
+    let mut axis = left.rows_range_mut(i..);
+    let (norm, nonzero) = householder::reflection_axis_mut(&mut axis);
+    if !nonzero {
+        return (norm, i + 1 + right.rows_range(i + 1..).icamax_full().1);
+    }
+    let sign = norm.signum().conj();
+    let reflector = Reflection::new(Unit::new_unchecked(axis), Complex64::ZERO);
+    let mut best = 0.0;
+    let mut next = i + 1;
+    for (j, mut col) in right.rows_range_mut(i..).column_iter_mut().enumerate() {
+        reflector.reflect_with_sign(&mut col, sign);
+        // Row i belongs to R. Only the rows below it can select the next pivot.
+        let tail = &col.as_slice()[1..];
+        // Seed and break ties in the same column order as icamax_full.
+        if j == 0 {
+            best = tail[0].norm1();
+        }
+        let peak = tail.iter().map(|z| z.norm1()).fold(0.0, f64::max);
+        if peak > best {
+            best = peak;
+            next = i + 1 + j;
+        }
+    }
+    (norm, next)
+}
+
 /// Factor the whole matrix to measure the trailing residual, then materialize
 /// just the columns of Q that contribute to the retained bond.
 fn retained_pivoted_qr(
@@ -371,11 +400,20 @@ fn retained_pivoted_qr(
     let mut diagonal = Vec::with_capacity(width);
     // Match nalgebra's ColPivQR pivot rule and signed Householder convention.
     // Its unpack() always constructs the entire thin Q.
+    if width == 0 {
+        return Err("two-site state has zero numerical rank");
+    }
+    let mut pivot = packed.icamax_full().1;
     for i in 0..width {
-        let pivot = i + packed.view_range(i.., i..).icamax_full().1;
         packed.swap_columns(i, pivot);
         perm.append_permutation(i, pivot);
-        diagonal.push(householder::clear_column_unchecked(&mut packed, i, 0, None));
+        if i + 1 < width {
+            let (norm, next) = clear_column_and_find_pivot(&mut packed, i);
+            diagonal.push(norm);
+            pivot = next;
+        } else {
+            diagonal.push(householder::clear_column_unchecked(&mut packed, i, 0, None));
+        }
     }
     let mut r = packed.rows(0, width).upper_triangle();
     r.set_partial_diagonal(diagonal.iter().map(|z| Complex64::from(z.norm())));
@@ -550,6 +588,28 @@ mod tests {
                 (amplitude - expected).norm() < 1e-12,
                 "basis {basis}: {amplitude}"
             );
+        }
+    }
+
+    #[test]
+    fn next_pivot_uses_trailing_rows_and_keeps_the_first_tied_column() {
+        let i = 1;
+        for entry in [Complex64::ZERO, Complex64::new(0.0, 2.0)] {
+            let mut packed = DMatrix::zeros(4, 6);
+            packed[(i, i)] = entry;
+            packed[(i, 2)] = Complex64::from(100.0);
+            packed[(3, 3)] = Complex64::new(3.0, -4.0);
+            packed[(2, 4)] = Complex64::from(6.0);
+            packed[(2, 5)] = Complex64::new(0.0, 7.0);
+
+            let mut reference = packed.clone();
+            let expected_norm = householder::clear_column_unchecked(&mut reference, i, 0, None);
+            let expected_pivot = i + 1 + reference.view_range(i + 1.., i + 1..).icamax_full().1;
+            assert_eq!(expected_pivot, 3);
+
+            let (norm, pivot) = clear_column_and_find_pivot(&mut packed, i);
+            assert_eq!((norm, pivot), (expected_norm, expected_pivot));
+            assert_eq!(packed, reference);
         }
     }
 
