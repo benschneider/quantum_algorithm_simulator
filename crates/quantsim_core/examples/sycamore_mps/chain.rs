@@ -1,5 +1,6 @@
 use nalgebra::{
-    linalg::SymmetricEigen, DMatrix, DMatrixView, DMatrixViewMut, Dyn, Matrix4, Vector4,
+    linalg::{householder, PermutationSequence, SymmetricEigen},
+    ComplexField, DMatrix, DMatrixView, DMatrixViewMut, Dyn, Matrix4, Reflection, Unit, Vector4,
 };
 use num_complex::Complex64;
 use std::mem::size_of;
@@ -239,15 +240,19 @@ impl ColumnMps {
                 .copy_from(&product);
             bases.push(basis);
         }
-        let (q, r, perm) = core.adjoint().col_piv_qr().unpack();
-        // The sector bases are isometric. A residual of this core therefore
-        // has the same Frobenius norm as the original two-site residual.
-        let (rank, discarded) = roundoff_rank(&r, PHYSICAL * left.max(right))?;
-        let mut factors = r.rows(0, rank).into_owned();
-        perm.inv_permute_columns(&mut factors);
+        // The sector bases are isometric, so the core and two-site residuals
+        // have the same Frobenius norm.
+        let RetainedQr {
+            q,
+            mut r,
+            permutation,
+            discarded,
+        } = retained_pivoted_qr(core.adjoint(), PHYSICAL * left.max(right))?;
+        let rank = q.ncols();
+        permutation.inv_permute_columns(&mut r);
         let mut center = DMatrix::zeros(4 * left, rank);
         for (sector, basis) in bases.into_iter().enumerate() {
-            let block = basis * factors.columns(sector * sector_rank, sector_rank).adjoint();
+            let block = basis * r.columns(sector * sector_rank, sector_rank).adjoint();
             for other in 0..2 {
                 center
                     .rows_mut(digit(sector, other) * left, left)
@@ -255,10 +260,7 @@ impl ColumnMps {
             }
         }
         self.sites[column] = center;
-        self.sites[column + 1] = q
-            .columns(0, rank)
-            .adjoint()
-            .reshape_generic(Dyn(4 * rank), Dyn(right));
+        self.sites[column + 1] = q.adjoint().reshape_generic(Dyn(4 * rank), Dyn(right));
         self.center = column;
         self.discarded_weight += discarded;
         self.discarded_weights[column] += discarded;
@@ -282,18 +284,23 @@ impl ColumnMps {
         }
 
         let dim = pair.nrows().max(pair.ncols());
-        let (q, mut r, permutation) = pair.col_piv_qr().unpack();
-        let (rank, mut discarded) = roundoff_rank(&r, dim)?;
+        let RetainedQr {
+            q,
+            mut r,
+            permutation,
+            mut discarded,
+        } = retained_pivoted_qr(pair, dim)?;
+        let rank = q.ncols();
         let cap = self.cut_caps[column];
         let mut center = if rank > cap {
             let (basis, projected, lost) = truncate_schmidt(r.rows_mut(0, rank), cap)?;
-            self.sites[column] = q.columns(0, rank) * basis;
+            self.sites[column] = q * basis;
             discarded += lost;
             self.cap_discarded_weights[column] += lost;
             projected
         } else {
-            self.sites[column] = q.columns(0, rank).into_owned();
-            r.rows(0, rank).into_owned()
+            self.sites[column] = q;
+            r
         };
         self.discarded_weight += discarded;
         self.discarded_weights[column] += discarded;
@@ -344,6 +351,51 @@ impl ColumnMps {
         }
         dense
     }
+}
+
+struct RetainedQr {
+    q: DMatrix<Complex64>,
+    r: DMatrix<Complex64>,
+    permutation: PermutationSequence<Dyn>,
+    discarded: f64,
+}
+
+/// Factor the whole matrix to measure the trailing residual, then materialize
+/// just the columns of Q that contribute to the retained bond.
+fn retained_pivoted_qr(
+    mut packed: DMatrix<Complex64>,
+    cutoff_dimension: usize,
+) -> Result<RetainedQr, &'static str> {
+    let width = packed.nrows().min(packed.ncols());
+    let mut perm = PermutationSequence::identity_generic(Dyn(width));
+    let mut diagonal = Vec::with_capacity(width);
+    // Match nalgebra's ColPivQR pivot rule and signed Householder convention.
+    // Its unpack() always constructs the entire thin Q.
+    for i in 0..width {
+        let pivot = i + packed.view_range(i.., i..).icamax_full().1;
+        packed.swap_columns(i, pivot);
+        perm.append_permutation(i, pivot);
+        diagonal.push(householder::clear_column_unchecked(&mut packed, i, 0, None));
+    }
+    let mut r = packed.rows(0, width).upper_triangle();
+    r.set_partial_diagonal(diagonal.iter().map(|z| Complex64::from(z.norm())));
+    let (rank, discarded) = roundoff_rank(&r, cutoff_dimension)?;
+    let mut q = DMatrix::identity(packed.nrows(), rank);
+    // Reflectors starting below row rank leave the leading identity columns fixed.
+    for i in (0..rank).rev() {
+        let axis = Unit::new_unchecked(packed.view_range(i.., i));
+        let reflector = Reflection::new(axis, Complex64::ZERO);
+        reflector.reflect_with_sign(&mut q.view_range_mut(i.., i..), diagonal[i].signum());
+    }
+    if rank < width {
+        r.resize_vertically_mut(rank, Complex64::ZERO);
+    }
+    Ok(RetainedQr {
+        q,
+        r,
+        permutation: perm,
+        discarded,
+    })
 }
 
 fn roundoff_rank(r: &DMatrix<Complex64>, dim: usize) -> Result<(usize, f64), &'static str> {
@@ -499,6 +551,36 @@ mod tests {
                 "basis {basis}: {amplitude}"
             );
         }
+    }
+
+    #[test]
+    fn retained_q_matches_full_pivoted_qr_for_complex_rectangular_inputs() {
+        for (rows, cols, rank) in [(1, 1, 1), (13, 7, 3), (5, 12, 1), (6, 11, 6), (9, 5, 5)] {
+            let matrix = DMatrix::from_fn(rows, cols, |i, j| {
+                let k = j % rank;
+                let x = (1 + i + k * rows) as f64;
+                let z = Complex64::new((x * x).sin(), (x + k as f64).cos());
+                if j >= rank {
+                    z * Complex64::new(0., 2.)
+                } else {
+                    z
+                }
+            });
+            let dim = rows.max(cols);
+            let (full_q, full_r, perm) = matrix.clone().col_piv_qr().unpack();
+            let (expected_rank, lost) = roundoff_rank(&full_r, dim).unwrap();
+            assert_eq!(expected_rank, rank);
+            let kept = retained_pivoted_qr(matrix, dim).unwrap();
+            assert_eq!(kept.discarded, lost);
+            assert_eq!(kept.q, full_q.columns(0, rank));
+            assert_eq!(kept.r, full_r.rows(0, rank));
+            let mut expected = full_r.rows(0, rank).into_owned();
+            perm.inv_permute_columns(&mut expected);
+            let mut actual = kept.r;
+            kept.permutation.inv_permute_columns(&mut actual);
+            assert_eq!(actual, expected);
+        }
+        assert!(retained_pivoted_qr(DMatrix::zeros(3, 4), 4).is_err());
     }
 
     #[test]

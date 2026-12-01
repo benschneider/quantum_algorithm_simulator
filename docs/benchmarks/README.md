@@ -651,6 +651,20 @@ The last two rows are nested. Factorization starts with the prepared input matri
 
 To reproduce the timers in a clean checkout of `b56b978`, apply the profiling patch and run `cargo run --release --locked --manifest-path crates/quantsim_core/Cargo.toml --example vqe_energy_probe -- profile-factored-cz`. The probe prints times in nanoseconds and emits each iterate as hexadecimal floating-point bits. [Profiling patch](vqe-factored-cz-profile.patch)
 
+#### Retained Q columns in the factored-CZ solve (2026-12-01)
+
+The 64-qubit baseline at `2a1fa7d` built 59,182 thin-Q columns across 3,534 pivoted QR decompositions. The existing roundoff criterion kept 25,384. The revised two-site updates perform the same full factorization and rank check, then apply the stored Householder reflections only to the leading identity columns needed for Q.
+
+| Pivoted QR stage | Calls | Calls dropping columns | Columns built by baseline | Columns retained |
+|---|---:|---:|---:|---:|
+| State preparation | 1,302 | 1,246 | 11,704 | 5,963 |
+| Reverse CZ, primal state | 1,116 | 1,092 | 10,030 | 2,614 |
+| Reverse CZ, adjoint state | 1,116 | 976 | 37,448 | 16,807 |
+
+Median complete solves took 429.84 ms with full Q, 382.22 ms with retained columns in reverse CZ only, and 380.61 ms with retained columns in both preparation and reverse CZ. Each build ran 12 measured trials after a warm-up, rotating through all six build orders twice. In eight separately timed trials per build, forming Q for the adjoint pivoted cores fell from 59.41 to 13.23 ms. Factorization there took 106.34 and 106.26 ms. [Rank histogram by stage and matrix shape](vqe-factored-cz-retained-ranks.csv) · [Matched loop and Q-construction timings](vqe-retained-q.csv)
+
+All 12 optimizer iterates matched bit for bit in angle, energy and gradient. The 64-qubit final energy was −27.552076903869843. At those same angles, the maximum absolute gradient difference against parameter shift was 2.56 × 10⁻¹², and the maximum energy difference against independent term contractions was 1.07 × 10⁻¹⁴.
+
 ### Matched VQE rerun with automatic selection (2026-11-29)
 
 Median CPU time for the complete three-layer Ising optimization on Apple M1 Max, including the requested energy and gradient.
