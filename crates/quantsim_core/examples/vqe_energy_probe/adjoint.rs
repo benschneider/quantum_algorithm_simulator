@@ -60,16 +60,32 @@ fn layer_gradient(primal: &ColumnMps, adjoint: &ColumnMps) -> f64 {
         let dual_left = b.nrows() / 4;
         let mut next = Matrix::zeros(b.ncols(), a.ncols());
         let mut derivative = Matrix::zeros(b.ncols(), a.ncols());
+        // Each physical slice has the same bond dimensions at this site.
+        let mut bra = Matrix::zeros(b.ncols(), dual_left);
+        let mut inserted = Matrix::zeros(left, a.ncols());
+        let mut product = Matrix::zeros(dual_left, a.ncols());
+        let mut differentiated = Matrix::zeros(dual_left, a.ncols());
+        let mut contribution = Matrix::zeros(b.ncols(), a.ncols());
         for p in 0..4 {
             let ket = a.rows(p * left, left);
-            let bra = b.rows(p * dual_left, dual_left).adjoint();
+            b.rows(p * dual_left, dual_left).adjoint_to(&mut bra);
             // -iY maps |0> to |1> and |1> to -|0>. The two factors
             // 1/2 and 2 from the generator and the real energy cancel.
             let sign = |mask| if p & mask != 0usize { C::ONE } else { -C::ONE };
-            let inserted =
-                a.rows((p ^ 1) * left, left) * sign(1) + a.rows((p ^ 2) * left, left) * sign(2);
-            next += &bra * (&overlap * ket);
-            derivative += &bra * (&tangent * ket + &overlap * inserted);
+            inserted.zip_zip_apply(
+                &a.rows((p ^ 1) * left, left),
+                &a.rows((p ^ 2) * left, left),
+                |out, first, second| *out = first * sign(1) + second * sign(2),
+            );
+            overlap.mul_to(&ket, &mut product);
+            // Finish each matrix product before adding it, preserving the sum order.
+            bra.mul_to(&product, &mut contribution);
+            next += &contribution;
+            tangent.mul_to(&ket, &mut differentiated);
+            overlap.mul_to(&inserted, &mut product);
+            differentiated += &product;
+            bra.mul_to(&differentiated, &mut contribution);
+            derivative += &contribution;
         }
         overlap = next;
         tangent = derivative;
