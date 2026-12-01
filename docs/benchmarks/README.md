@@ -4,6 +4,8 @@
 
 [Seeded random-circuit sweep](random-wide.md) compares runtime, peak process memory, and readout accuracy from 24 to 30,000 qubits on scrambled Clifford circuits and local non-Clifford circuits. It also includes the 24-qubit Ising rerun.
 
+The paired-site Bell lookup benchmark times 4,096 public amplitude queries on the linked T-decorated Bell circuit. At 64 and 512 qubits the support check reduced uniform-random lookup batches from 3.43 and 26.15 ms to 0.047 and 0.048 ms. Fully supported batches took 4.6% and 5.1% longer. Values are medians of 12 release runs per build, alternating build order, with one warm-up batch per case and addresses prepared before timing. Seed 53 reproduced all amplitudes and ordered shots against the pre-check build at `2e1c64a`. [Raw trials](paired-site-bell-lookup.csv) · [Benchmark source](../../crates/quantsim_core/examples/paired_site_lookup.rs)
+
 ## What the qubit counts mean
 
 Measuring a qubit gives one bit, either 0 or 1. With two qubits there are four possible results (`00`, `01`, `10`, `11`). A third qubit doubles that list to eight. To predict what happens after *any* gate, one approach is to keep a number called an **amplitude** for every result. Its size determines how likely that result is. Its phase lets different paths to the same result reinforce or cancel each other.

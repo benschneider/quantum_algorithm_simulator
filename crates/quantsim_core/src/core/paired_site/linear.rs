@@ -258,7 +258,7 @@ pub(in crate::core) fn execute(circuit: &Circuit, depth: usize) -> Option<Paired
     Some(PairedSiteState {
         state,
         sites,
-        bell_pair_sampling: false,
+        bell_pair_support: false,
     })
 }
 #[cfg(test)]

@@ -13,7 +13,7 @@ pub struct PairedSiteReadout {
 impl PairedSiteState {
     pub fn computational_readout(&self) -> PairedSiteReadout {
         let n = self.sites.len() * 2;
-        if self.bell_pair_sampling {
+        if self.bell_pair_support {
             return PairedSiteReadout {
                 probability_one: vec![0.5; n],
                 window: (BasisIndex::ZERO, 1u8.into()),
@@ -94,8 +94,9 @@ mod tests {
         let state = PairedSiteState {
             state: ColumnMps::from_tensors(vec![low, high]).unwrap(),
             sites: vec![[0, 1], [3, 2]],
-            bell_pair_sampling: false,
+            bell_pair_support: false,
         };
+        assert!(state.amplitude_wide(&5u8.into()).unwrap().norm() > 0.7);
         let readout = state.computational_readout();
         assert_eq!(readout.probability_one, [1., 0., 0.5, 0.5]);
         assert_eq!(readout.window, (5u8.into(), 4u8.into()));

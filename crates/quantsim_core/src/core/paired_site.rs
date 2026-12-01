@@ -24,7 +24,7 @@ pub use expectations::{LocalExpectationPlan, LocalPauliTerm, Pauli};
 #[derive(Debug)]
 pub struct PairedSiteState {
     state: chain::ColumnMps,
-    bell_pair_sampling: bool,
+    bell_pair_support: bool,
     sites: Vec<[usize; 2]>,
 }
 
@@ -49,11 +49,29 @@ impl PairedSiteState {
     }
 
     pub fn amplitude_wide(&self, index: &BasisIndex) -> Option<Complex64> {
-        (index.bits() <= (self.sites.len() * 2) as u64).then(|| {
-            self.state.basis_amplitude(self.sites.iter().map(|&[a, b]| {
-                usize::from(index.bit(a as u64)) + 2 * usize::from(index.bit(b as u64))
-            }))
-        })
+        if index.bits() > (self.sites.len() * 2) as u64 {
+            return None;
+        }
+        if self.bell_pair_support {
+            // Diagonal gates preserve the equality established by each Bell pair.
+            if self
+                .sites
+                .iter()
+                .any(|&[a, b]| index.bit(a as u64) != index.bit(b as u64))
+            {
+                return Some(Complex64::ZERO);
+            }
+            return Some(
+                self.state.basis_amplitude(
+                    self.sites
+                        .iter()
+                        .map(|&[a, _]| 3 * usize::from(index.bit(a as u64))),
+                ),
+            );
+        }
+        Some(self.state.basis_amplitude(self.sites.iter().map(|&[a, b]| {
+            usize::from(index.bit(a as u64)) + 2 * usize::from(index.bit(b as u64))
+        })))
     }
     pub fn retained_bytes(&self) -> usize {
         self.state.state_bytes()
@@ -64,7 +82,7 @@ impl PairedSiteState {
 
     /// Seeded joint measurements in the original wire order.
     pub fn sample_wide(&self, shots: u32, seed: u64) -> Vec<BasisIndex> {
-        if !self.bell_pair_sampling {
+        if !self.bell_pair_support {
             return sampling::sample_chain(&self.state, &self.sites, shots, seed);
         }
         // Diagonal phases preserve the uniform distribution on equal Bell pair bits.
@@ -210,7 +228,7 @@ impl PairLayout {
         Some(PairedSiteState {
             state,
             sites,
-            bell_pair_sampling: true,
+            bell_pair_support: true,
         })
     }
 }
@@ -219,6 +237,49 @@ impl PairLayout {
 mod tests {
     use super::*;
     use crate::core::{compact::CompactState, types::Operation};
+
+    #[test]
+    fn bell_support_uses_inferred_pairs_and_preserves_supported_amplitudes() {
+        let mut circuit = Circuit::new(6);
+        let pairs = [[4, 1], [0, 5], [3, 2]];
+        for [a, b] in pairs {
+            circuit
+                .steps
+                .push(vec![Operation::new(Gate::H, vec![a], vec![])]);
+            circuit
+                .steps
+                .push(vec![Operation::new(Gate::CX, vec![a, b], vec![])]);
+        }
+        for wires in [[4, 0], [0, 3]] {
+            circuit.steps.push(vec![Operation::new(
+                Gate::CZPow,
+                wires.to_vec(),
+                vec![0.25],
+            )]);
+        }
+        let CompactState::PairedSite(state) =
+            circuit.run_compact_prefix(circuit.steps.len()).unwrap()
+        else {
+            panic!("expected paired-site MPS");
+        };
+        for address in 0u8..64 {
+            let index = BasisIndex::from(address);
+            let expected = if pairs
+                .iter()
+                .all(|&[a, b]| (address >> a) & 1 == (address >> b) & 1)
+            {
+                state
+                    .state
+                    .basis_amplitude(state.sites.iter().map(|&[a, b]| {
+                        usize::from((address >> a) & 1) + 2 * usize::from((address >> b) & 1)
+                    }))
+            } else {
+                Complex64::ZERO
+            };
+            assert_eq!(state.amplitude_wide(&index), Some(expected));
+        }
+        assert_eq!(state.amplitude_wide(&65u8.into()), None);
+    }
 
     #[test]
     fn unsupported_extension_falls_back_only_after_selected_prefix() {
