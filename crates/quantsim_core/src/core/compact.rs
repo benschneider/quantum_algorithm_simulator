@@ -1,6 +1,6 @@
 use super::circuit::{Circuit, ValidationError};
 use super::gates::registry::GateRegistry;
-use super::paired_site::{PairLayout, PairPath};
+use super::paired_site::{linear, PairLayout, PairPath};
 use super::stabilizer::CliffordOperation;
 use super::types::{Gate, Operation, Param};
 
@@ -170,8 +170,13 @@ pub struct CompactPlan<'a> {
     circuit: &'a Circuit,
     depth: usize,
     method: CompactMethod,
-    paired_layout: Option<PairLayout>,
+    paired_layout: Option<PlannedLayout>,
     product_possible: bool,
+}
+
+enum PlannedLayout {
+    Bell(PairLayout),
+    Linear,
 }
 
 impl Circuit {
@@ -183,13 +188,27 @@ impl Circuit {
         let mut conditional = false;
         // On zero input the first occupied column of a pair path can only
         // create future Bell controls with H. Each needs a distinct target.
-        let first = self.steps.iter().take(depth).find(|layer| !layer.is_empty());
+        let first = self
+            .steps
+            .iter()
+            .take(depth)
+            .find(|layer| !layer.is_empty());
         let mut paired = if first.is_some_and(|layer| layer.len() <= self.num_qubits / 2) {
             PairPath::new(self)
         } else {
             None
         };
+        let mut chain = linear::LinearChain::new(self);
         self.visit_compact_operations(depth, "Grouped", |op| {
+            // A local H affects only the Bell-pair recognizer. The remaining
+            // candidates accept it and its application cannot cross a site cut.
+            if paired.is_none() && op.id == Gate::H && op.qubits.len() == 1 && op.params.is_empty()
+            {
+                return Ok(());
+            }
+            if chain.as_mut().is_some_and(|c| !c.accept(op)) {
+                chain = None;
+            }
             if clifford {
                 clifford = CliffordOperation::decode(op).is_ok();
             }
@@ -220,7 +239,14 @@ impl Circuit {
         let paired_layout = if clifford {
             None
         } else {
-            paired.and_then(|p| p.finish(self.num_qubits))
+            paired
+                .and_then(|p| p.finish(self.num_qubits))
+                .map(PlannedLayout::Bell)
+                .or_else(|| {
+                    chain
+                        .filter(|c| c.eligible())
+                        .map(|_| PlannedLayout::Linear)
+                })
         };
         let method = if clifford {
             CompactMethod::Stabilizer
@@ -299,10 +325,10 @@ impl CompactPlan<'_> {
                 Err(e) => product_error = Some(e),
             }
         }
-        if let Some(state) = self
-            .paired_layout
-            .and_then(|p| p.execute(self.circuit, self.depth))
-        {
+        if let Some(state) = self.paired_layout.and_then(|layout| match layout {
+            PlannedLayout::Bell(p) => p.execute(self.circuit, self.depth),
+            PlannedLayout::Linear => linear::execute(self.circuit, self.depth),
+        }) {
             return Ok(CompactState::PairedSite(state));
         }
         self.circuit
@@ -324,6 +350,37 @@ mod tests {
         circuit
             .steps
             .push(vec![Operation::new(gate, wires.to_vec(), params.to_vec())]);
+    }
+
+    #[test]
+    fn entangled_local_prefix_switches_to_mps_when_a_rotation_breaks_clifford_structure() {
+        let mut circuit = Circuit::new(16);
+        push(&mut circuit, Gate::H, &[0], &[]);
+        for q in 0..15 {
+            push(&mut circuit, Gate::CX, &[q, q + 1], &[]);
+        }
+        push(&mut circuit, Gate::Rz, &[15], &[0.5]);
+        assert_eq!(
+            circuit.plan_compact_prefix(16).unwrap().method(),
+            CompactMethod::Stabilizer
+        );
+        let CompactState::PairedSite(state) = circuit.run_compact_prefix(17).unwrap() else {
+            panic!("expected automatic MPS");
+        };
+        let zero = BasisIndex::ZERO;
+        let ones = BasisIndex::from(u16::MAX);
+        let a = state.amplitude_wide(&zero).unwrap();
+        let b = state.amplitude_wide(&ones).unwrap();
+        assert!((a.norm_sqr() - 0.5).abs() < 1e-12);
+        assert!((b / a - num_complex::Complex64::from_polar(1.0, 0.5)).norm() < 1e-12);
+        let shots = state.sample_wide(128, 53);
+        assert!(shots.contains(&zero) && shots.contains(&ones));
+        assert!(shots.iter().all(|s| s == &zero || s == &ones));
+        push(&mut circuit, Gate::CX, &[0, 15], &[]);
+        assert_ne!(
+            circuit.plan_compact_prefix(18).unwrap().method(),
+            CompactMethod::PairedSite
+        );
     }
 
     #[test]

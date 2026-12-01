@@ -2,7 +2,7 @@
 
 ## Editor dispatch
 
-A single structural scan classifies the requested prefix and records the paired-site layout when applicable. A `ProductOrGrouped` plan tests state-dependent separability during execution and can retry with grouped statevectors. Widths below apply to the editor. [Dispatcher](../../crates/quantsim_ui/src/handlers/simulation_handler.rs) · [Compact solver order](../../crates/quantsim_core/src/core/compact.rs)
+A single structural scan classifies the requested prefix and estimates the storage of competing compact representations. A `ProductOrGrouped` plan tests state-dependent separability during execution and can retry with grouped statevectors. Widths below apply to the editor. [Dispatcher](../../crates/quantsim_ui/src/handlers/simulation_handler.rs) · [Compact solver order](../../crates/quantsim_core/src/core/compact.rs)
 
 | Solver | Editor wires | Priority | Eligible circuit or state |
 |---|---:|---|---|
@@ -10,7 +10,12 @@ A single structural scan classifies the requested prefix and records the paired-
 | Packed tableau | ≥22 | 1 | Supported Clifford gates and preparations |
 | Product | ≥22 | 2 | Wires stay separable throughout the prefix |
 | Paired-site MPS | ≥22 | 3 | Zero-input H/CX Bell pairs cover all wires. Same-leg CZPow edges form one path, one edge per neighboring pair. Local ZPow allowed. [Recognizer](../../crates/quantsim_core/src/core/paired_site.rs) |
+| Paired-site MPS, local interactions | ≥22, even width | 3 | Zero input, built-in gates on one site or two adjacent sites. Choose MPS when its estimated tensor storage is at most one quarter of the largest predicted dense factor and the estimated maximum bond is ≤64. [Cost model](../../crates/quantsim_core/src/core/paired_site/linear.rs) |
 | Grouped statevectors | ≥22 | 4 | Supported gates on independent factors. A joined factor of k wires needs 2ᵏ amplitudes. [Executor](../../crates/quantsim_core/src/core/grouped.rs) |
+
+The local-interaction estimate tracks connected wire groups and an upper bound on each MPS bond as gates arrive. A two-wire gate across a cut can increase its rank by at most its operator Schmidt rank. Gates inside a site leave the cut ranks unchanged. The estimate includes idle sites, and SWAP exchanges group membership. The fourfold storage margin and bond limit are conservative routing heuristics. Execution uses uncapped tensors. Product simulation still has priority when the state stays separable. Each backend reproduces samples for a fixed seed. Switching backends can change the shot sequence.
+
+The 24-qubit Ising adaptation took 0.180 ms and 2.31 MiB peak process RSS through automatic dispatch, including 256 complex-amplitude queries. The previous automatic grouped route took 6.37 s and 343.8 MiB. On the published 420-qubit circuit, planning, evolution and 1,679 local observable readouts took 1.80 ms and 3.72 MiB. Times and memory are medians of three native release processes per width. [Automatic routing trials](ising-selector.csv) · [Previous comparison](ising-24-simulator-comparison.csv)
 
 **Dense QFT shortcut.** A complete canonical full-register forward QFT, including output swaps, uses an FFT when per-step snapshots are off. Partial or edited blocks run gate by gate. [Matcher](../../crates/quantsim_core/src/core/circuit/fourier.rs)
 

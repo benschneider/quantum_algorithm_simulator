@@ -2,6 +2,8 @@
 
 [Solver selection and measured crossovers](solver-selection.md) lists the active dispatch rules, their source files, and the QDD, MPS and VQE benchmark results.
 
+[Seeded random-circuit sweep](random-wide.md) compares runtime, peak process memory, and readout accuracy from 24 to 30,000 qubits on scrambled Clifford circuits and local non-Clifford circuits. It also includes the 24-qubit Ising rerun.
+
 ## What the qubit counts mean
 
 Measuring a qubit gives one bit, either 0 or 1. With two qubits there are four possible results (`00`, `01`, `10`, `11`). A third qubit doubles that list to eight. To predict what happens after *any* gate, one approach is to keep a number called an **amplitude** for every result. Its size determines how likely that result is. Its phase lets different paths to the same result reinforce or cancel each other.

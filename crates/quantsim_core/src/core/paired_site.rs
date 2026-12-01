@@ -14,12 +14,17 @@ use std::collections::HashMap;
 #[path = "../../examples/sycamore_mps/chain.rs"]
 mod chain;
 mod expectations;
+mod readout;
+pub use readout::PairedSiteReadout;
+pub(super) mod linear;
+mod sampling;
 pub use chain::ColumnMps;
 pub use expectations::{LocalExpectationPlan, LocalPauliTerm, Pauli};
 
 #[derive(Debug)]
 pub struct PairedSiteState {
     state: chain::ColumnMps,
+    bell_pair_sampling: bool,
     sites: Vec<[usize; 2]>,
 }
 
@@ -57,8 +62,12 @@ impl PairedSiteState {
         self.state.bonds().into_iter().max().unwrap_or(1)
     }
 
-    /// Diagonal phases preserve the uniform distribution on equal pair bits.
+    /// Seeded joint measurements in the original wire order.
     pub fn sample_wide(&self, shots: u32, seed: u64) -> Vec<BasisIndex> {
+        if !self.bell_pair_sampling {
+            return sampling::sample_chain(&self.state, &self.sites, shots, seed);
+        }
+        // Diagonal phases preserve the uniform distribution on equal Bell pair bits.
         let mut rng = StdRng::seed_from_u64(seed);
         (0..shots)
             .map(|_| {
@@ -198,7 +207,11 @@ impl PairLayout {
                 _ => unreachable!(),
             }
         }
-        Some(PairedSiteState { state, sites })
+        Some(PairedSiteState {
+            state,
+            sites,
+            bell_pair_sampling: true,
+        })
     }
 }
 

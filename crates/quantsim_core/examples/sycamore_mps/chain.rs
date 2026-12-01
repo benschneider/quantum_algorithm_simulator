@@ -123,7 +123,7 @@ impl ColumnMps {
 
     /// Move the orthogonality center with thin QR. Outside the center, tensors
     /// are isometric, so a local residual has the same norm as the state's residual.
-    fn move_center(&mut self, target: usize) {
+    pub(super) fn move_center(&mut self, target: usize) {
         while self.center < target {
             let i = self.center;
             let (q, r) = self.sites[i].clone().qr().unpack();

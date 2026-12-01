@@ -245,15 +245,24 @@ fn gate_pair(circuit: &Circuit, op: &Operation) -> Result<Option<([usize; 2], us
     let [first, second] = *op.qubits.as_slice() else {
         return Ok(None);
     };
-    let controlled = op.matrix.is_none()
+    Ok(Some((
+        [first as usize, second as usize],
+        log2_gate_rank(op),
+    )))
+}
+
+/// Log2 of the operator Schmidt rank upper bound for a two-wire gate.
+pub(super) fn log2_gate_rank(op: &Operation) -> usize {
+    if op.matrix.is_none()
         && matches!(
             op.id,
             Gate::CX | Gate::CY | Gate::CZ | Gate::CRz | Gate::CXPow | Gate::CYPow | Gate::CZPow
-        );
-    Ok(Some((
-        [first as usize, second as usize],
-        if controlled { 1 } else { 2 },
-    )))
+        )
+    {
+        1
+    } else {
+        2
+    }
 }
 
 #[cfg(test)]
