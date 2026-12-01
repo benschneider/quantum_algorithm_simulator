@@ -6,6 +6,8 @@
 
 The paired-site Bell lookup benchmark times 4,096 public amplitude queries on the linked T-decorated Bell circuit. At 64 and 512 qubits the support check reduced uniform-random lookup batches from 3.43 and 26.15 ms to 0.047 and 0.048 ms. Fully supported batches took 4.6% and 5.1% longer. Values are medians of 12 release runs per build, alternating build order, with one warm-up batch per case and addresses prepared before timing. Seed 53 reproduced all amplitudes and ordered shots against the pre-check build at `2e1c64a`. [Raw trials](paired-site-bell-lookup.csv) · [Benchmark source](../../crates/quantsim_core/examples/paired_site_lookup.rs)
 
+A three-build rerun compared the original lookup (`2e1c64a`), the Bell support check (`5022843`), and the same check with two reusable MPS contraction rows. Reusing the rows reduced fully supported batches from 3.593 to 2.230 ms at 64 qubits and from 27.598 to 15.743 ms at 512 qubits. Random batches stayed within 0.001 ms of the support-check build. Each result is the median of 12 runs with rotating build order. All 16,384 amplitudes and 8,192 ordered shots matched across the three builds. [Three-build trials](paired-site-bell-row-reuse.csv)
+
 ## What the qubit counts mean
 
 Measuring a qubit gives one bit, either 0 or 1. With two qubits there are four possible results (`00`, `01`, `10`, `11`). A third qubit doubles that list to eight. To predict what happens after *any* gate, one approach is to keep a number called an **amplitude** for every result. Its size determines how likely that result is. Its phase lets different paths to the same result reinforce or cancel each other.

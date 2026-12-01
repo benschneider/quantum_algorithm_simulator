@@ -308,10 +308,16 @@ impl ColumnMps {
     pub fn basis_amplitude(&self, physical: impl ExactSizeIterator<Item = usize>) -> Complex64 {
         assert_eq!(physical.len(), self.sites.len());
         let mut boundary = nalgebra::RowDVector::from_element(1, Complex64::ONE);
+        // Reuse both contraction rows across sites with the same bond width.
+        let mut next = nalgebra::RowDVector::zeros(0);
         for (site, digit) in self.sites.iter().zip(physical) {
             assert!(digit < PHYSICAL);
             let left = site.nrows() / PHYSICAL;
-            boundary = boundary * site.rows(digit * left, left);
+            if next.len() != site.ncols() {
+                next.resize_horizontally_mut(site.ncols(), Complex64::ZERO);
+            }
+            boundary.mul_to(&site.rows(digit * left, left), &mut next);
+            std::mem::swap(&mut boundary, &mut next);
         }
         boundary[0]
     }
@@ -492,6 +498,29 @@ mod tests {
                 (amplitude - expected).norm() < 1e-12,
                 "basis {basis}: {amplitude}"
             );
+        }
+    }
+
+    #[test]
+    fn basis_amplitude_reuses_rows_across_uneven_bonds() {
+        let bonds = [1, 3, 2, 2, 1];
+        let tensors = bonds
+            .windows(2)
+            .map(|pair| {
+                DMatrix::from_fn(PHYSICAL * pair[0], pair[1], |i, j| {
+                    Complex64::new(((i + j) as f64).sin(), ((i * j + j) as f64).cos())
+                })
+            })
+            .collect();
+        let state = ColumnMps::from_tensors(tensors).unwrap();
+        for address in 0..PHYSICAL.pow(4) {
+            let digits = (0..4).map(|site| (address >> (site * 2)) & 3);
+            let mut expected = nalgebra::RowDVector::from_element(1, Complex64::ONE);
+            for (site, digit) in state.tensors().iter().zip(digits.clone()) {
+                let left = expected.len();
+                expected = expected * site.rows(digit * left, left);
+            }
+            assert_eq!(state.basis_amplitude(digits), expected[0]);
         }
     }
 
