@@ -1,0 +1,276 @@
+--- a/crates/quantsim_core/examples/sycamore_mps/chain.rs
++++ b/crates/quantsim_core/examples/sycamore_mps/chain.rs
+@@ -2,6 +2,7 @@
+     linalg::SymmetricEigen, DMatrix, DMatrixView, DMatrixViewMut, Dyn, Matrix4, Vector4,
+ };
+ use num_complex::Complex64;
++use quantsim_core::vqe_profile::{qr, Kind};
+ use std::mem::size_of;
+
+ // A column's physical index is top + 2 * bottom. A site's (left, physical,
+@@ -126,7 +127,10 @@
+     pub(super) fn move_center(&mut self, target: usize) {
+         while self.center < target {
+             let i = self.center;
+-            let (q, r) = self.sites[i].clone().qr().unpack();
++            let (q, r) = {
++                let input = self.sites[i].clone();
++                qr(Kind::CenterRight, || input.qr(), |d| d.unpack())
++            };
+             let next = &self.sites[i + 1];
+             let absorbed = r * right_unfold(next);
+             self.sites[i + 1] =
+@@ -136,7 +140,10 @@
+         }
+         while self.center > target {
+             let i = self.center;
+-            let (q, r) = right_unfold(&self.sites[i]).adjoint().qr().unpack();
++            let (q, r) = {
++                let input = right_unfold(&self.sites[i]).adjoint();
++                qr(Kind::CenterLeft, || input.qr(), |d| d.unpack())
++            };
+             self.sites[i - 1] = &self.sites[i - 1] * r.adjoint();
+             self.sites[i] = q
+                 .adjoint()
+@@ -226,7 +233,10 @@
+             let projected = DMatrix::from_fn(2 * left, a.ncols(), |i, j| {
+                 a[(digit(sector, i / left) * left + i % left, j)]
+             });
+-            let (basis, factor) = projected.qr().unpack();
++            let (basis, factor) = {
++                let input = projected;
++                qr(Kind::Sector, || input.qr(), |d| d.unpack())
++            };
+             let mut product = factor * b;
+             if sector == 1 {
+                 for (j, mut col) in product.column_iter_mut().enumerate() {
+@@ -239,7 +249,10 @@
+                 .copy_from(&product);
+             bases.push(basis);
+         }
+-        let (q, r, perm) = core.adjoint().col_piv_qr().unpack();
++        let (q, r, perm) = {
++            let input = core.adjoint();
++            qr(Kind::PivotedCore, || input.col_piv_qr(), |d| d.unpack())
++        };
+         // The sector bases are isometric. A residual of this core therefore
+         // has the same Frobenius norm as the original two-site residual.
+         let (rank, discarded) = roundoff_rank(&r, PHYSICAL * left.max(right))?;
+@@ -282,7 +295,10 @@
+         }
+
+         let dim = pair.nrows().max(pair.ncols());
+-        let (q, mut r, permutation) = pair.col_piv_qr().unpack();
++        let (q, mut r, permutation) = {
++            let input = pair;
++            qr(Kind::ForwardPair, || input.col_piv_qr(), |d| d.unpack())
++        };
+         let (rank, mut discarded) = roundoff_rank(&r, dim)?;
+         let cap = self.cut_caps[column];
+         let mut center = if rank > cap {
+--- a/crates/quantsim_core/examples/vqe_energy_probe.rs
++++ b/crates/quantsim_core/examples/vqe_energy_probe.rs
+@@ -228,6 +228,7 @@
+
+ fn main() {
+     match std::env::args().nth(1).as_deref() {
++        Some("profile-factored-cz") => return optimize::profile_factored_cz(),
+         Some("optimize") => return optimize::run(false),
+         Some("auto") => return optimize::run_auto(plan::Outputs::EnergyGradient),
+         Some("auto-state") => return optimize::run_auto(plan::Outputs::EnergyGradientAndState),
+--- a/crates/quantsim_core/examples/vqe_energy_probe/optimize.rs
++++ b/crates/quantsim_core/examples/vqe_energy_probe/optimize.rs
+@@ -1,5 +1,6 @@
+ //! Scalar inverse-BFGS with a capped step and Armijo backtracking.
+ use super::*;
++use quantsim_core::vqe_profile::{stage, Stage};
+ use std::f64::consts::FRAC_PI_2;
+
+ #[derive(Debug)]
+@@ -26,9 +27,9 @@
+     let evaluations = std::cell::Cell::new(0);
+     let evaluate = |theta, shift| {
+         evaluations.set(evaluations.get() + 1);
+-        let state = prepare_shifted(n, theta, shift);
++        let state = stage(Stage::Prepare, || prepare_shifted(n, theta, shift));
+         let values = match &plan {
+-            Some(plan) => plan.evaluate(&state).unwrap(),
++            Some(plan) => stage(Stage::Energy, || plan.evaluate(&state).unwrap()),
+             None => independent(state.tensors(), &terms),
+         };
+         (energy(&terms, &values), state)
+@@ -312,3 +313,18 @@
+         assert!(optimize_auto(7, plan::Outputs::EnergyGradientAndState).is_err());
+     }
+ }
++
++pub(super) fn profile_factored_cz() {
++    let start = Instant::now();
++    let (trace, evaluations) = optimize(64, Method::FastAdjoint);
++    println!("solve,{},{}", start.elapsed().as_nanos(), evaluations);
++    quantsim_core::vqe_profile::report();
++    for step in trace {
++        println!(
++            "step,{:016x},{:016x},{:016x}",
++            step.theta.to_bits(),
++            step.energy.to_bits(),
++            step.gradient.to_bits()
++        );
++    }
++}
+--- a/crates/quantsim_core/examples/vqe_energy_probe/adjoint.rs
++++ b/crates/quantsim_core/examples/vqe_energy_probe/adjoint.rs
+@@ -1,5 +1,6 @@
+ //! Reverse unitary evolution for the tied rotation/CZ ansatz.
+ use super::*;
++use quantsim_core::vqe_profile::{stage, Stage};
+
+ /// Apply the open Ising Hamiltonian as a three-channel matrix product operator.
+ /// Channels carry an unfinished identity string, one pending inter-site ZZ,
+@@ -102,28 +103,30 @@
+ }
+
+ fn reverse_gradient(mut state: ColumnMps, n: usize, theta: f64, factored_cz: bool) -> f64 {
+-    let mut dual = hamiltonian_state(&state);
++    let mut dual = stage(Stage::Hamiltonian, || hamiltonian_state(&state));
+     let mut cz = Matrix::identity(4, 4);
+     cz[(3, 3)] = -C::ONE;
+     let mut sum = 0.;
+     for layer in (0..LAYERS).rev() {
+         for q in (0..n - 1).rev() {
+-            for s in [&mut state, &mut dual] {
++            for (role, s) in [(Stage::PrimalCz, &mut state), (Stage::AdjointCz, &mut dual)] {
+                 if q % 2 == 0 {
+-                    s.apply_rung(q / 2, &cz);
++                    stage(Stage::OnsiteCz, || s.apply_rung(q / 2, &cz));
+                 } else if factored_cz {
+-                    s.apply_leg_cz_left(q / 2, bit(q)).unwrap();
++                    stage(role, || s.apply_leg_cz_left(q / 2, bit(q)).unwrap());
+                 } else {
+                     s.apply_leg(q / 2, bit(q), &cz).unwrap();
+                 }
+             }
+         }
+-        for q in 0..n {
+-            let inverse = rotation(q, layer, theta).adjoint();
+-            state.apply_one(q / 2, bit(q), &inverse);
+-            dual.apply_one(q / 2, bit(q), &inverse);
+-        }
+-        sum += layer_gradient(&state, &dual);
++        stage(Stage::Rotations, || {
++            for q in 0..n {
++                let inverse = rotation(q, layer, theta).adjoint();
++                state.apply_one(q / 2, bit(q), &inverse);
++                dual.apply_one(q / 2, bit(q), &inverse);
++            }
++        });
++        sum += stage(Stage::Gradient, || layer_gradient(&state, &dual));
+     }
+     sum
+ }
+--- a/crates/quantsim_core/src/lib.rs
++++ b/crates/quantsim_core/src/lib.rs
+@@ -183,3 +183,5 @@
+ pub use crate::core::gates;
+ /// Re-export of the `types` module.
+ pub use crate::core::types;
++
++pub mod vqe_profile;
+--- /dev/null
++++ b/crates/quantsim_core/src/vqe_profile.rs
+@@ -0,0 +1,95 @@
++//! Wall-clock counters for the single-threaded, uncapped factored-CZ benchmark.
++use std::{
++    cell::{Cell, RefCell},
++    time::Instant,
++};
++
++#[derive(Clone, Copy, Debug)]
++pub enum Stage {
++    Prepare,
++    Energy,
++    Hamiltonian,
++    OnsiteCz,
++    PrimalCz,
++    AdjointCz,
++    Rotations,
++    Gradient,
++    Other,
++}
++#[derive(Clone, Copy, Debug)]
++pub enum Kind {
++    CenterRight,
++    CenterLeft,
++    ForwardPair,
++    Sector,
++    PivotedCore,
++}
++
++#[derive(Clone, Copy, Default)]
++struct Timings {
++    calls: u64,
++    factor_ns: u64,
++    unpack_ns: u64,
++}
++thread_local! {
++    static CURRENT: Cell<Stage> = const { Cell::new(Stage::Other) };
++    static STAGES: RefCell<[u64; 9]> = const { RefCell::new([0; 9]) };
++    static QR: RefCell<[[Timings; 5]; 9]> = RefCell::new([[Timings::default(); 5]; 9]);
++}
++
++pub fn stage<T>(stage: Stage, run: impl FnOnce() -> T) -> T {
++    let old = CURRENT.replace(stage);
++    let start = Instant::now();
++    let value = run();
++    let ns = start.elapsed().as_nanos() as u64;
++    STAGES.with_borrow_mut(|v| v[stage as usize] += ns);
++    CURRENT.set(old);
++    value
++}
++
++// The caller has already constructed the input matrix. Factorization and unpacking
++// are timed separately, with no change to the underlying nalgebra operations.
++pub fn qr<D, T>(kind: Kind, factor: impl FnOnce() -> D, unpack: impl FnOnce(D) -> T) -> T {
++    let start = Instant::now();
++    let decomposition = factor();
++    let split = Instant::now();
++    let result = unpack(decomposition);
++    let unpack_ns = split.elapsed().as_nanos() as u64;
++    QR.with_borrow_mut(|v| {
++        let bucket = &mut v[CURRENT.get() as usize][kind as usize];
++        bucket.calls += 1;
++        bucket.factor_ns += split.duration_since(start).as_nanos() as u64;
++        bucket.unpack_ns += unpack_ns;
++    });
++    result
++}
++
++pub fn report() {
++    use Kind::*;
++    use Stage::*;
++    for stage in [
++        Prepare,
++        Energy,
++        Hamiltonian,
++        OnsiteCz,
++        PrimalCz,
++        AdjointCz,
++        Rotations,
++        Gradient,
++        Other,
++    ] {
++        println!(
++            "stage,{stage:?},{}",
++            STAGES.with_borrow(|v| v[stage as usize])
++        );
++        for kind in [CenterRight, CenterLeft, ForwardPair, Sector, PivotedCore] {
++            let t = QR.with_borrow(|v| v[stage as usize][kind as usize]);
++            if t.calls != 0 {
++                println!(
++                    "qr,{stage:?},{kind:?},{},{},{}",
++                    t.calls, t.factor_ns, t.unpack_ns
++                );
++            }
++        }
++    }
++}

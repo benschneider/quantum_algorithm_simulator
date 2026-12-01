@@ -637,6 +637,20 @@ Ten uninstrumented solves per build and seven stage-timed solves per build used 
 
 The external benchmark adapters construct local circuits explicitly. Qulacs evolves at most eight wires per group, then calls its native backpropagator. Its complete instrumented loop took 38.8 ms. TensorCircuit computes value and gradient together across 58 seven-wire windows. Replacing JAX's batched map with a compiled serial map over the same windows increased warm runtime 4.2×. The JAX loop evaluated 14 energy/gradient pairs, including line-search proposals. Quantsim and Qulacs evaluated 14 energies and 12 gradients. These controls isolate the effect of JAX batching on this objective. The cross-engine comparison also changes state representation and kernels. [Qulacs harness](vqe-qulacs.py) · [TensorCircuit harness](vqe-tensorcircuit.py)
 
+#### QR inside the 64-qubit factored-CZ adjoint (2026-12-01)
+
+At `b56b978`, the factored-CZ full-chain solve took 426.7 ms with timers off and 427.9 ms with timers on. The instrumented medians were 314.3 ms reversing inter-site CZ on the adjoint state, 48.2 ms constructing Hψ, 23.1 ms evaluating energy, 12.8 ms preparing states, 10.0 ms reversing inter-site CZ on the primal state, 7.9 ms reversing rotations, 7.0 ms contracting gradients, and 4.6 ms reversing on-site CZ.
+
+| QR scope per solve | Factorization | Unpacking | Combined | Share of timed solve |
+|---|---:|---:|---:|---:|
+| All 10,650 decompositions | 160.9 ms | 113.9 ms | 274.8 ms | 64.2% |
+| Within adjoint inter-site CZ | 137.1 ms | 93.0 ms | 230.1 ms | 53.8% |
+| Pivoted core within those adjoint CZ gates | 106.1 ms | 61.2 ms | 167.3 ms | 39.1% |
+
+The last two rows are nested. Factorization starts with the prepared input matrix. Unpacking constructs the explicit Q and R factors. Totals are medians of per-solve sums. Twelve measured solves per build alternated order after one warm-up each. All 12 optimizer iterates matched bit for bit in angle, energy and gradient, with 14 energy evaluations per solve. [Per-trial stage and QR timings](vqe-factored-cz-profile.csv)
+
+To reproduce the timers in a clean checkout of `b56b978`, apply the profiling patch and run `cargo run --release --locked --manifest-path crates/quantsim_core/Cargo.toml --example vqe_energy_probe -- profile-factored-cz`. The probe prints times in nanoseconds and emits each iterate as hexadecimal floating-point bits. [Profiling patch](vqe-factored-cz-profile.patch)
+
 ### Matched VQE rerun with automatic selection (2026-11-29)
 
 Median CPU time for the complete three-layer Ising optimization on Apple M1 Max, including the requested energy and gradient.
