@@ -1,7 +1,9 @@
 use crate::BasisIndex;
 
 mod amplitudes;
-pub use amplitudes::StabilizerAmplitudes;
+mod index;
+mod packed_lookup;
+pub use amplitudes::{ExactStabilizerAmplitude, StabilizerAmplitudes};
 
 /// Represents i^phase X^x Z^z, with all X factors ordered before all Z factors.
 /// In particular Y = iXZ. This convention keeps the phase of a row product explicit.
@@ -29,147 +31,179 @@ impl Pauli {
     }
 }
 
-// On 32-bit targets BigUint takes ownership of base-2^32 digits. Reserve the
-// identity masks fallibly so wasm can report failed allocations during setup.
-fn identity_mask(wire: usize) -> Result<BasisIndex, String> {
-    #[cfg(target_pointer_width = "32")]
-    {
-        let word = wire / 32;
-        let mut digits = Vec::new();
-        digits
-            .try_reserve_exact(word + 1)
-            .map_err(|e| format!("Cannot allocate stabilizer mask for q{wire}: {e}."))?;
-        digits.resize(word, 0);
-        digits.push(1u32 << (wire % 32));
-        Ok(BasisIndex::new(digits))
-    }
-    #[cfg(not(target_pointer_width = "32"))]
-    {
-        Ok(BasisIndex::from(1u8) << wire)
-    }
-}
-
-/// Each row stores two variable-width packed Pauli masks. The first half are
-/// destabilizers paired with the stabilizers in the second half, as in the
-/// Aaronson–Gottesman tableau.
+/// Forward Aaronson–Gottesman tableau stored by qubit column. Each X or Z
+/// column packs the bits of every Pauli row, with the destabilizer and
+/// stabilizer halves padded to word boundaries. The two phase bit planes use
+/// the same row layout. Gates act on up to 64 rows with each word operation.
 #[derive(Clone, Debug)]
 pub struct StabilizerState {
-    rows: Vec<Pauli>,
+    wires: usize,
+    words_per_half: usize,
+    x: Vec<u64>,
+    z: Vec<u64>,
+    phase_low: Vec<u64>,
+    phase_high: Vec<u64>,
 }
 
 impl StabilizerState {
-    pub(super) fn zero(num_qubits: usize) -> Result<Self, String> {
-        debug_assert!(num_qubits > 0);
-        let count = num_qubits
-            .checked_mul(2)
-            .ok_or("Tableau row count overflow.")?;
-        // The initial X and Z identities alone need two copies of masks of
-        // bit lengths 1..=n, even before digit alignment and allocator overhead.
-        let n = num_qubits as u128;
-        let minimum_bytes =
-            (n * (n + 1)).div_ceil(8) + count as u128 * std::mem::size_of::<Pauli>() as u128;
-        if minimum_bytes > usize::MAX as u128 {
-            return Err(
-                "The initial stabilizer tableau exceeds this platform's address space.".into(),
-            );
+    /// Heap bytes requested for the packed tableau, excluding the circuit and readout.
+    pub fn packed_payload_bytes(wires: usize) -> u128 {
+        // Two components and two phase planes, each covering both row halves.
+        (wires as u128 + 1) * wires.div_ceil(64) as u128 * 32
+    }
+
+    pub(super) fn zero(wires: usize) -> Result<Self, String> {
+        debug_assert!(wires > 0);
+        let words_per_half = wires.div_ceil(64);
+        let column_words = 2 * words_per_half;
+        if Self::packed_payload_bytes(wires) > usize::MAX as u128 {
+            return Err("The stabilizer tableau exceeds this platform's address space.".into());
         }
-        let mut rows = Vec::new();
-        rows.try_reserve_exact(count).map_err(|e| {
-            format!("Cannot allocate a {num_qubits}-qubit stabilizer tableau: {e}.")
-        })?;
-        for wire in 0..num_qubits {
-            rows.push(Pauli {
-                x: identity_mask(wire)?,
-                ..Pauli::default()
-            });
+        let zero_words = |len| {
+            let mut words = Vec::new();
+            words
+                .try_reserve_exact(len)
+                .map_err(|e| format!("Cannot allocate a {wires}-qubit stabilizer tableau: {e}."))?;
+            words.resize(len, 0);
+            Ok::<_, String>(words)
+        };
+        let mut state = Self {
+            wires,
+            words_per_half,
+            x: zero_words(wires * column_words)?,
+            z: zero_words(wires * column_words)?,
+            phase_low: zero_words(column_words)?,
+            phase_high: zero_words(column_words)?,
+        };
+        for wire in 0..wires {
+            let word = wire * column_words + wire / 64;
+            let bit = 1 << (wire % 64);
+            state.x[word] = bit;
+            state.z[word + words_per_half] = bit;
         }
-        for wire in 0..num_qubits {
-            rows.push(Pauli {
-                z: identity_mask(wire)?,
-                ..Pauli::default()
-            });
-        }
-        Ok(Self { rows })
+        Ok(state)
+    }
+
+    fn column(&self, wire: usize) -> std::ops::Range<usize> {
+        let words = 2 * self.words_per_half;
+        wire * words..(wire + 1) * words
     }
 
     pub(super) fn h(&mut self, wire: usize) {
-        let wire = wire as u64;
-        for row in &mut self.rows {
-            let x = row.x.bit(wire);
-            let z = row.z.bit(wire);
-            if x && z {
-                row.phase ^= 2; // H exchanges X and Z, reversing XZ on this wire.
-            }
-            if x != z {
-                row.x.set_bit(wire, z);
-                row.z.set_bit(wire, x);
-            }
+        let column = self.column(wire);
+        for ((x, z), high) in self.x[column.clone()]
+            .iter_mut()
+            .zip(&mut self.z[column])
+            .zip(&mut self.phase_high)
+        {
+            *high ^= *x & *z; // Exchanging X and Z reverses XZ.
+            std::mem::swap(x, z);
         }
     }
 
     pub(super) fn s(&mut self, wire: usize) {
-        let wire = wire as u64;
-        for row in &mut self.rows {
-            if row.x.bit(wire) {
-                row.phase = (row.phase + 1) & 3; // S maps X to iXZ.
-                row.z.set_bit(wire, !row.z.bit(wire));
-            }
+        let column = self.column(wire);
+        for (((&x, z), low), high) in self.x[column.clone()]
+            .iter()
+            .zip(&mut self.z[column])
+            .zip(&mut self.phase_low)
+            .zip(&mut self.phase_high)
+        {
+            // S maps X to iXZ. Add the X bit to the phase modulo four.
+            *high ^= *low & x;
+            *low ^= x;
+            *z ^= x;
         }
     }
 
     pub(super) fn x(&mut self, wire: usize) {
-        self.conjugate_pauli(wire, true, false);
+        let column = self.column(wire);
+        for (phase, z) in self.phase_high.iter_mut().zip(&self.z[column]) {
+            *phase ^= z;
+        }
     }
 
     pub(super) fn y(&mut self, wire: usize) {
-        self.conjugate_pauli(wire, true, true);
+        let column = self.column(wire);
+        for ((phase, x), z) in self
+            .phase_high
+            .iter_mut()
+            .zip(&self.x[column.clone()])
+            .zip(&self.z[column])
+        {
+            *phase ^= x ^ z;
+        }
     }
 
     pub(super) fn z(&mut self, wire: usize) {
-        self.conjugate_pauli(wire, false, true);
-    }
-
-    fn conjugate_pauli(&mut self, wire: usize, x: bool, z: bool) {
-        for row in &mut self.rows {
-            if (z && row.x.bit(wire as u64)) ^ (x && row.z.bit(wire as u64)) {
-                row.phase ^= 2;
-            }
+        let column = self.column(wire);
+        for (phase, x) in self.phase_high.iter_mut().zip(&self.x[column]) {
+            *phase ^= x;
         }
     }
 
     pub(super) fn cx(&mut self, control: usize, target: usize) {
-        let (control, target) = (control as u64, target as u64);
-        for row in &mut self.rows {
-            if row.x.bit(control) {
-                row.x.set_bit(target, !row.x.bit(target));
-            }
-            if row.z.bit(target) {
-                row.z.set_bit(control, !row.z.bit(control));
-            }
+        let control = self.column(control);
+        let target = self.column(target);
+        let [x_control, x_target] = self
+            .x
+            .get_disjoint_mut([control.clone(), target.clone()])
+            .expect("validated distinct CX wires");
+        let [z_control, z_target] = self
+            .z
+            .get_disjoint_mut([control, target])
+            .expect("validated distinct CX wires");
+        // Xs remain before Zs under conjugation, so CX introduces no phase.
+        for (target, control) in x_target.iter_mut().zip(x_control) {
+            *target ^= *control;
         }
+        for (control, target) in z_control.iter_mut().zip(z_target) {
+            *control ^= *target;
+        }
+    }
+
+    fn stabilizer_phase(&self, row: usize) -> u8 {
+        let word = self.words_per_half + row / 64;
+        let bit = 1 << (row % 64);
+        u8::from(self.phase_low[word] & bit != 0)
+            | (u8::from(self.phase_high[word] & bit != 0) << 1)
+    }
+
+    fn stabilizer_row(&self, row: usize) -> Pauli {
+        let word = self.words_per_half + row / 64;
+        let bit = 1 << (row % 64);
+        let mut pauli = Pauli {
+            phase: self.stabilizer_phase(row),
+            ..Pauli::default()
+        };
+        for wire in 0..self.wires {
+            let index = self.column(wire).start + word;
+            pauli.x.set_bit(wire as u64, self.x[index] & bit != 0);
+            pauli.z.set_bit(wire as u64, self.z[index] & bit != 0);
+        }
+        pauli
     }
 
     /// Exact probability of reading 1 on a wire, or `None` for an invalid wire.
     /// Inspection leaves the state intact.
     pub fn probability_one(&self, wire: usize) -> Option<f32> {
-        if wire >= self.rows.len() / 2 {
+        if wire >= self.wires {
             return None;
         }
-        let wire = wire as u64;
-        let (destabilizers, stabilizers) = self.rows.split_at(self.rows.len() / 2);
-        if stabilizers.iter().any(|row| row.x.bit(wire)) {
+        let (destabilizers, stabilizers) = self.x[self.column(wire)].split_at(self.words_per_half);
+        if stabilizers.iter().any(|&bits| bits != 0) {
             // A stabilizer anticommutes with Z on this wire.
             return Some(0.5);
         }
         // Otherwise ±Z belongs to the group. Its sign comes from the product
         // of stabilizers whose paired destabilizers anticommute with Z.
         let mut product = Pauli::default();
-        for (destabilizer, stabilizer) in destabilizers.iter().zip(stabilizers) {
-            if destabilizer.x.bit(wire) {
-                product.multiply(stabilizer);
-            }
+        for row in set_bits(destabilizers) {
+            product.multiply(&self.stabilizer_row(row));
         }
-        debug_assert!(product.x.bits() == 0 && product.z.bit(wire) && product.z.count_ones() == 1);
+        debug_assert!(
+            product.x.bits() == 0 && product.z.bit(wire as u64) && product.z.count_ones() == 1
+        );
         debug_assert!(product.phase == 0 || product.phase == 2);
         Some(f32::from(product.phase / 2))
     }
@@ -180,18 +214,28 @@ impl StabilizerState {
     /// For registers wider than 128 qubits, use [`Self::sample_wide`].
     pub fn sample(&self, shots: u32, seed: u64) -> Vec<u128> {
         assert!(
-            self.rows.len() / 2 <= u128::BITS as usize,
+            self.wires <= u128::BITS as usize,
             "use sample_wide for registers wider than 128 wires"
         );
-        self.amplitude_view()
-            .sample_indices(seed)
-            .take(shots as usize)
-            .map(|bits| u128::try_from(bits).expect("wire count fits in u128"))
-            .collect()
+        self.amplitude_view().sample(shots, seed)
     }
 
     /// Draw reproducible joint samples with every outcome bit preserved.
     pub fn sample_wide(&self, shots: u32, seed: u64) -> Vec<BasisIndex> {
         self.amplitude_view().sample_wide(shots, seed)
     }
+}
+
+fn set_bits(words: &[u64]) -> impl Iterator<Item = usize> + '_ {
+    words.iter().enumerate().flat_map(|(word, &bits)| {
+        let mut bits = bits;
+        std::iter::from_fn(move || {
+            if bits == 0 {
+                return None;
+            }
+            let index = word * 64 + bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            Some(index)
+        })
+    })
 }

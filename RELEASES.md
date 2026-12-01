@@ -1,5 +1,27 @@
 # Quantum Algorithm Simulator releases
 
+## Unreleased
+
+- Wide Clifford circuits use packed tableau evolution and amplitude lookup. The core exposes exact support and phase even when the amplitude would underflow in floating point. The editor consumes the final tableau when building its readout.
+- The editor automatically selects paired-site matrix product states for eligible chains of Bell pairs. Complete forward QFT blocks in dense simulation use an FFT when snapshots are off. Partial blocks and per-step snapshots retain gate-by-gate execution.
+- Wide stabilizer index construction uses adaptive elimination panels and skips inactive X words in the backward pass. On the 20,480-qubit scrambled circuit, compacting forward product tables made construction 12.3% slower than the production kernel in a matched native release benchmark. The web bundle includes the production kernel. [Timings and correctness checks](docs/benchmarks/README.md#compact-forward-product-tables-2026-11-28)
+
+## 0.4.2
+
+**Results → Entanglement cut** lets you split a circuit into two groups of qubits and step through the gates that connect them. The inspector shows the rank and entropy bounds predicted from the gates. Through 16 qubits, it also calculates the numerical rank and entropy from the simulated state. [Open the simulator](https://benschneider.github.io/quantum_algorithm_simulator/)
+
+- **Try the Bell pair.** Load **File → Load Template → Entanglement → bell** and press **Run**. Across the cut between q0 and q1, the rank is 2 and the entropy is 1 bit. Remove the H gate and run again. The CNOT still gives a rank bound of 2, while the measured rank falls to 1 and the entropy to zero. [Illustrated introduction](README.md#your-first-experiment)
+- **Follow the Sycamore patch.** Under **Qubit layouts**, open **Sycamore 2×8 patch** and compare rounds 7 and 11 across the middle cut. The rank stays at 256 while the entropy falls from 7.632 to 7.199 bits. The circuit grid outlines the gates crossing the cut at the selected step. [Walkthrough and round-by-round results](crates/quantsim_ui/assets/docs/tutorials/template_guide.md#measure-entanglement-across-a-cut)
+- **Read the qubit counts.** The revised benchmark introduction starts with the eight possible outcomes of a three-qubit measurement, then shows how a much wider circuit can still fit in memory. [What the qubit counts mean](docs/benchmarks/README.md#what-the-qubit-counts-mean)
+
+## 0.4.1
+
+**File → Load Template** now groups 24 editable circuits into six categories. Under **Qubit layouts**, two new examples open directly in the 2D map. [Open the simulator](https://benschneider.github.io/quantum_algorithm_simulator/)
+
+- **Ring interferometer (8 qubits).** At step 7, q4 and q5 each have a 50% chance of carrying the excitation. The Z gate at step 8 changes one path’s phase. When the paths recombine at step 11, q4 reads 1 every time. In **Circuit**, right-click that Z to remove it and press **Run**. The excitation now exits at q5. [Ring and tree walkthrough](crates/quantsim_ui/assets/docs/tutorials/template_guide.md#follow-a-ring-or-a-tree)
+- **Binary tree GHZ (7 qubits).** Step through the CNOTs to watch the correlation reach each branch. At step 5 the only joint outcomes are seven zeros and seven ones, each with 50% probability.
+- **Circuit scrolling.** The horizontal scrollbar stays visible whenever the timeline extends past the viewport. Click near its right end to reach the final columns of a wide timeline such as **Fourier transforms → qft 50**.
+
 ## 0.4.0
 
 Install the desktop app from the `v0.4.0` Git tag. When this tag was cut, crates.io listed 0.2.2 for all three crates. [Desktop install command](crates/quantsim/README.md#quick-start)

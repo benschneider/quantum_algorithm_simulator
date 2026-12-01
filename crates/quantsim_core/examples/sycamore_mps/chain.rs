@@ -17,6 +17,7 @@ fn right_unfold(site: &DMatrix<Complex64>) -> DMatrixView<'_, Complex64> {
     )
 }
 
+#[derive(Debug, Clone)]
 pub struct ColumnMps {
     sites: Vec<DMatrix<Complex64>>,
     center: usize,
@@ -34,6 +35,27 @@ impl ColumnMps {
     pub fn with_bond_cap(columns: usize, cap: usize) -> Self {
         assert!(columns > 0 && cap > 0);
         Self::zero(columns, vec![cap; columns - 1])
+    }
+
+    /// Import an open chain in (physical * left) by right storage, preserving
+    /// its norm. A left-to-right QR sweep establishes an orthogonality center.
+    pub fn from_tensors(sites: Vec<DMatrix<Complex64>>) -> Result<Self, &'static str> {
+        let mut left = 1;
+        for site in &sites {
+            if site.nrows() % PHYSICAL != 0 || site.nrows() / PHYSICAL != left || site.ncols() == 0
+            {
+                return Err("incompatible MPS tensor bonds");
+            }
+            left = site.ncols();
+        }
+        if sites.is_empty() || left != 1 {
+            return Err("expected a nonempty open-boundary MPS");
+        }
+        let columns = sites.len();
+        let mut state = Self::new(columns);
+        state.sites = sites;
+        state.move_center(columns - 1);
+        Ok(state)
     }
 
     /// Set one positive maximum Schmidt rank per cut, in left-to-right order.
@@ -58,6 +80,11 @@ impl ColumnMps {
             cap_discarded_weights: vec![0.0; cut_caps.len()],
             cut_caps,
         }
+    }
+
+    /// Site tensors in (physical * left bond) by right bond storage.
+    pub fn tensors(&self) -> &[DMatrix<Complex64>] {
+        &self.sites
     }
 
     pub fn columns(&self) -> usize {
@@ -96,7 +123,7 @@ impl ColumnMps {
 
     /// Move the orthogonality center with thin QR. Outside the center, tensors
     /// are isometric, so a local residual has the same norm as the state's residual.
-    fn move_center(&mut self, target: usize) {
+    pub(super) fn move_center(&mut self, target: usize) {
         while self.center < target {
             let i = self.center;
             let (q, r) = self.sites[i].clone().qr().unpack();
@@ -177,6 +204,67 @@ impl ColumnMps {
         self.apply_legs(column, &[(0, top), (1, bottom)])
     }
 
+    /// Apply a CZ across a leg and leave the orthogonality center on the left.
+    /// Projecting the left physical index into the two control sectors gives
+    /// disjoint QR bases. The remaining pivoted QR sees at most twice the
+    /// incoming bond rank on that side of the cut.
+    pub fn apply_leg_cz_left(&mut self, column: usize, bit: usize) -> Result<(), &'static str> {
+        assert!(column + 1 < self.columns() && bit < 2);
+        if self.cut_caps[column] != usize::MAX {
+            return Err("left CZ sweep requires an uncapped bond");
+        }
+        self.move_center(self.center.clamp(column, column + 1));
+        let a = &self.sites[column];
+        let b = right_unfold(&self.sites[column + 1]);
+        let left = a.nrows() / PHYSICAL;
+        let right = self.sites[column + 1].ncols();
+        let sector_rank = (2 * left).min(a.ncols());
+        let digit = |sector: usize, other: usize| (sector << bit) | (other << (1 - bit));
+        let mut core = DMatrix::zeros(2 * sector_rank, b.ncols());
+        let mut bases = Vec::with_capacity(2);
+        for sector in 0..2 {
+            let projected = DMatrix::from_fn(2 * left, a.ncols(), |i, j| {
+                a[(digit(sector, i / left) * left + i % left, j)]
+            });
+            let (basis, factor) = projected.qr().unpack();
+            let mut product = factor * b;
+            if sector == 1 {
+                for (j, mut col) in product.column_iter_mut().enumerate() {
+                    if j & (1 << bit) != 0 {
+                        col.neg_mut();
+                    }
+                }
+            }
+            core.rows_mut(sector * sector_rank, sector_rank)
+                .copy_from(&product);
+            bases.push(basis);
+        }
+        let (q, r, perm) = core.adjoint().col_piv_qr().unpack();
+        // The sector bases are isometric. A residual of this core therefore
+        // has the same Frobenius norm as the original two-site residual.
+        let (rank, discarded) = roundoff_rank(&r, PHYSICAL * left.max(right))?;
+        let mut factors = r.rows(0, rank).into_owned();
+        perm.inv_permute_columns(&mut factors);
+        let mut center = DMatrix::zeros(4 * left, rank);
+        for (sector, basis) in bases.into_iter().enumerate() {
+            let block = basis * factors.columns(sector * sector_rank, sector_rank).adjoint();
+            for other in 0..2 {
+                center
+                    .rows_mut(digit(sector, other) * left, left)
+                    .copy_from(&block.rows(other * left, left));
+            }
+        }
+        self.sites[column] = center;
+        self.sites[column + 1] = q
+            .columns(0, rank)
+            .adjoint()
+            .reshape_generic(Dyn(4 * rank), Dyn(right));
+        self.center = column;
+        self.discarded_weight += discarded;
+        self.discarded_weights[column] += discarded;
+        Ok(())
+    }
+
     fn apply_legs(
         &mut self,
         column: usize,
@@ -195,22 +283,7 @@ impl ColumnMps {
 
         let dim = pair.nrows().max(pair.ncols());
         let (q, mut r, permutation) = pair.col_piv_qr().unpack();
-        // Column pivoting puts independent directions first. Drop trailing rows
-        // only when their combined norm is at the scale of roundoff.
-        let cutoff = dim as f64 * f64::EPSILON * r.norm();
-        let mut discarded = 0.0;
-        let mut rank = r.nrows();
-        while rank > 0 {
-            let residual = discarded + r.row(rank - 1).norm_squared();
-            if residual > cutoff * cutoff {
-                break;
-            }
-            discarded = residual;
-            rank -= 1;
-        }
-        if rank == 0 {
-            return Err("two-site state has zero numerical rank");
-        }
+        let (rank, mut discarded) = roundoff_rank(&r, dim)?;
         let cap = self.cut_caps[column];
         let mut center = if rank > cap {
             let (basis, projected, lost) = truncate_schmidt(r.rows_mut(0, rank), cap)?;
@@ -229,6 +302,18 @@ impl ColumnMps {
             center.reshape_generic(Dyn(PHYSICAL * self.sites[column].ncols()), Dyn(right));
         self.center = column + 1;
         Ok(())
+    }
+
+    /// Contract one physical basis slice per site without expanding the state.
+    pub fn basis_amplitude(&self, physical: impl ExactSizeIterator<Item = usize>) -> Complex64 {
+        assert_eq!(physical.len(), self.sites.len());
+        let mut boundary = nalgebra::RowDVector::from_element(1, Complex64::ONE);
+        for (site, digit) in self.sites.iter().zip(physical) {
+            assert!(digit < PHYSICAL);
+            let left = site.nrows() / PHYSICAL;
+            boundary = boundary * site.rows(digit * left, left);
+        }
+        boundary[0]
     }
 
     /// Contract the MPS for comparison only. The dense simulator uses
@@ -253,6 +338,26 @@ impl ColumnMps {
         }
         dense
     }
+}
+
+fn roundoff_rank(r: &DMatrix<Complex64>, dim: usize) -> Result<(usize, f64), &'static str> {
+    // Column pivoting puts independent directions first. Drop trailing rows
+    // only when their combined norm is at the scale of roundoff.
+    let cutoff = dim as f64 * f64::EPSILON * r.norm();
+    let mut discarded = 0.0;
+    let mut rank = r.nrows();
+    while rank > 0 {
+        let residual = discarded + r.row(rank - 1).norm_squared();
+        if residual > cutoff * cutoff {
+            break;
+        }
+        discarded = residual;
+        rank -= 1;
+    }
+    if rank == 0 {
+        return Err("two-site state has zero numerical rank");
+    }
+    Ok((rank, discarded))
 }
 
 fn apply_horizontal_gate(pair: &mut DMatrix<Complex64>, bit: usize, gate: &DMatrix<Complex64>) {
@@ -388,6 +493,38 @@ mod tests {
                 "basis {basis}: {amplitude}"
             );
         }
+    }
+
+    #[test]
+    fn descending_factored_cz_matches_dense_signs_and_preserves_weak_modes() {
+        let mut state = ColumnMps::new(3);
+        for site in 0..3 {
+            for bit in 0..2 {
+                let angle: f64 = if site == 2 && bit == 1 { 1e-9 } else { 0.53 };
+                let (s, c) = angle.sin_cos();
+                let imaginary = Complex64::new(0.0, s);
+                let rotation =
+                    DMatrix::from_row_slice(2, 2, &[c.into(), imaginary, imaginary, c.into()]);
+                state.apply_one(site, bit, &rotation);
+            }
+        }
+        let initial = state.statevector();
+        let mut expected = initial.clone();
+        for &(cut, bit) in &[(1, 1), (0, 0), (0, 0), (1, 1)] {
+            state.apply_leg_cz_left(cut, bit).unwrap();
+            let mask = 3 << (bit * state.columns() + cut);
+            for (i, value) in expected.iter_mut().enumerate() {
+                if i & mask == mask {
+                    *value = -*value;
+                }
+            }
+            assert!(state
+                .statevector()
+                .iter()
+                .zip(&expected)
+                .all(|(a, b)| (a - b).norm() < 1e-14));
+        }
+        assert_eq!(state.bonds(), [1, 1]);
     }
 
     #[test]

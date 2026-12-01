@@ -54,7 +54,7 @@ impl eframe::App for QCSimApp {
     /// in the message handlers, and the UI is implemented in the `render`
     /// functions.
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let messages: Vec<Message> = self.messages.drain(..).collect();
+        let messages: Vec<Message> = std::mem::take(&mut self.messages);
         for message in messages {
             handlers::handle_message(&mut self.state, message, &mut self.messages);
         }

@@ -91,23 +91,15 @@ fn simulate(
 }
 
 fn compact_readout(circuit: &Circuit, step_count: usize) -> Result<SimulationState, String> {
-    let stabilizer_error = match circuit.run_stabilizer_prefix(step_count) {
-        Ok(state) => return Ok(SimulationState::from_stabilizer(&state, circuit.num_qubits)),
+    use quantsim_core::core::compact::CompactState;
+    let wires = circuit.num_qubits;
+    let error = match circuit.run_compact_prefix(step_count) {
+        Ok(CompactState::Stabilizer(s)) => return Ok(SimulationState::from_stabilizer(s, wires)),
+        Ok(CompactState::Product(s)) => return Ok(SimulationState::from_product(s, wires)),
+        Ok(CompactState::PairedSite(s)) => return Ok(SimulationState::from_paired_site(s, wires)),
+        Ok(CompactState::Grouped(s)) => return Ok(SimulationState::from_grouped(s, wires)),
         Err(error) => error,
     };
-    let product_error = match circuit.run_product_prefix(step_count) {
-        Ok(state) => return Ok(SimulationState::from_product(state, circuit.num_qubits)),
-        Err(error) => error,
-    };
-    let grouped_error = match circuit.run_grouped_prefix(step_count) {
-        Ok(state) => return Ok(SimulationState::from_grouped(state, circuit.num_qubits)),
-        Err(error) => error,
-    };
-    // On ties prefer the grouped backend's diagnostic for the failing gate.
-    let error = [stabilizer_error, product_error, grouped_error]
-        .into_iter()
-        .max_by_key(|e| (e.step, e.op_index))
-        .expect("three backend diagnostics");
     // Input diagnostics share (0, 0) with the first authored gate.
     if error.step == 0 && error.op_index == 0 && circuit.validate_stabilizer_prefix(0).is_err() {
         return Err(error.message);
@@ -129,6 +121,35 @@ mod tests {
     use crate::{app::QCSimApp, messages::Message};
     use quantsim_core::{circuit::QubitRole, core::types::Gate, BasisIndex};
     use serde_json::json;
+
+    #[test]
+    fn automatic_paired_site_readout_tracks_bell_pairs() {
+        use quantsim_core::{circuit::Circuit, types::Operation};
+        let mut circuit = Circuit::new(24);
+        for i in 0..12 {
+            circuit
+                .steps
+                .push(vec![Operation::new(Gate::H, vec![i], vec![])]);
+            circuit
+                .steps
+                .push(vec![Operation::new(Gate::CX, vec![i, i + 12], vec![])]);
+        }
+        for i in 0..11 {
+            circuit.steps.push(vec![Operation::new(
+                Gate::CZPow,
+                vec![i, i + 1],
+                vec![0.25],
+            )]);
+        }
+        let mut readout = crate::state::SimulationState::default();
+        super::simulate(&circuit, circuit.steps.len(), &mut readout, true).unwrap();
+        assert_eq!(readout.retained_paired_site_bytes(), Some(2816));
+        assert_eq!(readout.wire_one_probabilities, vec![0.5; 24]);
+        for (bits, _) in &readout.compact_samples.as_ref().unwrap().rows {
+            let bits = u32::try_from(bits).unwrap();
+            assert_eq!(bits >> 12, bits & 4095);
+        }
+    }
 
     #[test]
     fn wide_ghz_samples_only_correlated_outcomes_at_the_selected_step() {

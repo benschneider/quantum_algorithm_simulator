@@ -122,7 +122,7 @@ pub fn render(state: &mut AppState, ctx: &Context) {
                             let rect2 = resp2.rect; let t2 = ui.input(|i| i.time) as f32;
                             let mid = rect2.center();
                             let r = 10.0 + (t2 * 3.0).sin().abs() * 6.0;
-                            painter2.circle_stroke(mid, r, egui::Stroke::new(2.0, Color32::from_rgb(120, 220, 255)));
+                            painter2.circle_stroke(mid, r, egui::Stroke::new(2.0_f32, Color32::from_rgb(120, 220, 255)));
                             ui.ctx().request_repaint();
 
                             ui.heading("Get Started");

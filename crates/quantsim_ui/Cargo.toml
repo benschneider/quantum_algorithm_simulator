@@ -1,6 +1,6 @@
 [package]
 name = "quantsim_ui"
-version = "0.4.0"
+version = "0.4.2"
 license = "MIT OR Apache-2.0"
 authors = ["Ben Schneider"]
 edition = "2021"
@@ -8,7 +8,7 @@ description = "A web-based GUI for the quantsim quantum circuit simulator."
 repository = "https://github.com/benschneider/quantum_algorithm_simulator"
 keywords = ["quantum", "gui", "webassembly", "education", "simulation"]
 categories = ["gui", "web-programming", "science"]
-include = ["**/*.rs", "Cargo.toml", "LICENSE", "assets/**/*", "tests/fixtures/*.json"]
+include = ["**/*.rs", "Cargo.toml", "LICENSE", "assets/**/*"]
 
 [package.metadata.docs.rs]
 all-features = true
@@ -32,7 +32,7 @@ log = "0.4.27"
 # You only need serde if you want app persistence:
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1.0"
-quantsim_core = { version = "0.4.0", path = "../quantsim_core" }
+quantsim_core = { version = "0.4.2", path = "../quantsim_core", features = ["quadratic-stabilizer-index"] }
 nalgebra = "0.34.0"
 smallvec = "1.11.0"
 
@@ -47,7 +47,7 @@ serde_json = "1.0"
 # native:
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 env_logger = "0.11.8"
-quantsim_core = { version = "0.4.0", path = "../quantsim_core", features = ["mps-ladder"] }
+quantsim_core = { version = "0.4.2", path = "../quantsim_core", features = ["mps-ladder"] }
 
 # web:
 [target.'cfg(target_arch = "wasm32")'.dependencies]

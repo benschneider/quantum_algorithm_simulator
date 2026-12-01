@@ -59,6 +59,81 @@ pub fn forward_qft_steps(first_wire: usize, width: usize) -> Result<Vec<Vec<Oper
     Ok(steps)
 }
 
+/// Match the generator's full-width schedule, including the output swaps.
+pub(super) fn full_register_blocks(
+    steps: &[Vec<Operation>],
+    wires: usize,
+) -> Vec<std::ops::Range<usize>> {
+    let mut blocks = Vec::new();
+    if wires == 0 || wires >= usize::BITS as usize {
+        return blocks;
+    }
+    let depth = if wires == 1 { 1 } else { 2 * wires };
+    let mut template = None;
+    let mut start = 0;
+    while start + depth <= steps.len() {
+        if let [op] = steps[start].as_slice() {
+            if op.id == Gate::H && op.qubits.as_slice() == [(wires - 1) as u32] {
+                let expected = template.get_or_insert_with(|| {
+                    forward_qft_steps(0, wires).expect("addressable dense width")
+                });
+                let end = start + depth;
+                let matches =
+                    steps[start..end]
+                        .iter()
+                        .zip(expected.iter())
+                        .all(|(actual, canonical)| {
+                            actual.len() == canonical.len()
+                                && actual.iter().zip(canonical).all(|(a, b)| {
+                                    a.matrix.is_none()
+                                        && a.id == b.id
+                                        && a.qubits == b.qubits
+                                        && a.params == b.params
+                                })
+                        });
+                if matches {
+                    blocks.push(start..end);
+                    start = end;
+                    continue;
+                }
+            }
+        }
+        start += 1;
+    }
+    blocks
+}
+
+/// The forward quantum transform uses a positive exponent and unitary scaling.
+pub(super) fn apply_forward_fft(state: &mut [num_complex::Complex32]) {
+    use num_complex::{Complex32, Complex64};
+    let bits = state.len().ilog2();
+    for index in 0..state.len() {
+        let reversed = index.reverse_bits() >> (usize::BITS - bits);
+        if index < reversed {
+            state.swap(index, reversed);
+        }
+    }
+    for stage in 1..=bits {
+        let width = 1usize << stage;
+        let root = Complex64::from_polar(1.0, std::f64::consts::TAU / width as f64);
+        for block in state.chunks_exact_mut(width) {
+            let (low, high) = block.split_at_mut(width / 2);
+            let mut phase = Complex64::ONE;
+            for (a, b) in low.iter_mut().zip(high) {
+                let x = *a;
+                let y = *b * Complex32::new(phase.re as f32, phase.im as f32);
+                *a = x + y;
+                *b = x - y;
+                phase *= root;
+            }
+        }
+    }
+    let scale = (state.len() as f32).sqrt().recip();
+    for amplitude in state {
+        *amplitude *= scale;
+    }
+}
+
 impl Circuit {
     /// Inserts a forward QFT after `after_step` existing columns (zero prepends).
     /// Returns the number of added columns. Original columns retain their
@@ -127,6 +202,57 @@ mod tests {
     use super::*;
     use crate::{circuit::CircuitData, circuits::load_template, types::QubitPrep};
     use num_complex::{Complex32, Complex64};
+
+    #[test]
+    fn only_complete_canonical_blocks_are_fused() {
+        let mut steps = forward_qft_steps(0, 4).unwrap();
+        assert_eq!(full_register_blocks(&steps, 4), vec![0..8]);
+        assert!(full_register_blocks(&steps[..7], 4).is_empty());
+        assert!(full_register_blocks(&steps, 5).is_empty());
+        steps[1][0].params[0] = crate::types::Param::Scalar(-0.5);
+        assert!(full_register_blocks(&steps, 4).is_empty());
+
+        let mut steps = forward_qft_steps(0, 4).unwrap();
+        steps[0][0].matrix = Circuit::new(4).registry.eval(&Gate::X, &[], &[3]);
+        assert!(full_register_blocks(&steps, 4).is_empty());
+    }
+
+    #[test]
+    fn dense_qft_prefixes_match_gate_execution_with_snapshots() {
+        let mut circuit = Circuit::new(4);
+        circuit.initial_preps[2] = Some(QubitPrep::Minus);
+        circuit.steps = forward_qft_steps(0, 4).unwrap();
+        circuit
+            .steps
+            .push(vec![Operation::new(Gate::X, vec![1], vec![])]);
+        circuit.steps.extend(forward_qft_steps(0, 4).unwrap());
+        let options = crate::circuit::RunOptions {
+            snapshot_state_per_step: true,
+            ..Default::default()
+        };
+        for end in 0..=circuit.steps.len() {
+            let actual = circuit.run_prefix(end, &Default::default());
+            let reference = circuit.run_prefix(end, &options);
+            assert!(actual.diagnostics.is_empty() && reference.diagnostics.is_empty());
+            assert!(actual.snapshots.is_empty());
+            assert_eq!(reference.snapshots.len(), end + 2); // X then H prepare |−⟩.
+            for (a, b) in actual
+                .final_state_vector
+                .unwrap()
+                .iter()
+                .zip(reference.final_state_vector.unwrap())
+            {
+                assert!((*a - b).norm() < 1e-6);
+            }
+            for (a, b) in actual
+                .final_probabilities
+                .iter()
+                .zip(reference.final_probabilities)
+            {
+                assert!((*a - b).abs() < 1e-6);
+            }
+        }
+    }
 
     #[test]
     fn forward_transform_on_middle_wires_matches_the_fourier_kernel() {

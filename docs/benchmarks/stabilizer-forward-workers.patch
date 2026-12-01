@@ -1,0 +1,18 @@
+--- a/crates/quantsim_core/src/core/stabilizer/tableau/index/rows/panels.rs
++++ b/crates/quantsim_core/src/core/stabilizer/tableau/index/rows/panels.rs
+@@ -262,6 +262,15 @@
+                 high_count,
+             );
+         } else {
++            #[cfg(all(feature = "quadratic-stabilizer-index", not(target_arch = "wasm32")))]
++            if words > PAIRED_WORDS && phases.len() >= WIDE_PANEL_ROWS {
++                let pattern = |r: &[u64]| pattern(r) as u8;
++                self.build(panel_rows, panel_phases, &pattern, pivot_mask as u8, words);
++                apply_target_ranges(remaining, phases, words, |rows, phases| {
++                    self.apply_products(rows, phases, &pattern, pivot_mask as u8, words);
++                });
++                return rank;
++            }
+             self.apply(
+                 (panel_rows, panel_phases),
+                 (remaining, phases),

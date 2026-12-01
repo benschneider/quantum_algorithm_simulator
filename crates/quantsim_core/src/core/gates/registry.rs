@@ -26,6 +26,9 @@ where
 /// Trait for gate evaluation functions.
 pub trait EvalFn: DynClone + Send + Sync {
     fn call(&self, params: &[Param], qubits: &[u32]) -> GateMatrix;
+    fn fixed_single(&self) -> Option<&[Complex<f32>; 4]> {
+        None
+    }
 }
 
 impl<F> EvalFn for F
@@ -34,6 +37,19 @@ where
 {
     fn call(&self, params: &[Param], qubits: &[u32]) -> GateMatrix {
         (self)(params, qubits)
+    }
+}
+
+#[derive(Clone)]
+struct FixedSingle([Complex<f32>; 4]);
+
+impl EvalFn for FixedSingle {
+    fn call(&self, _: &[Param], _: &[u32]) -> GateMatrix {
+        GateMatrix::BigEndian(DMatrix::from_row_slice(2, 2, &self.0))
+    }
+
+    fn fixed_single(&self) -> Option<&[Complex<f32>; 4]> {
+        Some(&self.0)
     }
 }
 
@@ -251,13 +267,9 @@ impl GateRegistry {
     }
 
 
-    fn create_one_qubit_unitary(matrix_data: &[Complex<f32>]) -> GateKind {
-        let matrix_data = matrix_data.to_vec();
+    fn create_one_qubit_unitary(matrix_data: &[Complex<f32>; 4]) -> GateKind {
         GateKind::Unitary {
-            eval: Box::new(move |_: &[_], _: &[u32]| {
-                let big_matrix = DMatrix::from_row_slice(2, 2, &matrix_data);
-                GateMatrix::BigEndian(big_matrix)
-            }),
+            eval: Box::new(FixedSingle(*matrix_data)),
             is_parametric: false,
         }
     }
@@ -679,6 +691,23 @@ impl GateRegistry {
 
     pub fn get_meta(&self, id: &Gate) -> Option<&GateMeta> {
         self.gates.get(id).map(|(meta, _)| meta)
+    }
+
+    /// Row-major coefficients used by the compact one-wire kernels.
+    pub(crate) fn single_qubit_coefficients(
+        &self,
+        op: &crate::types::Operation,
+    ) -> Option<[Complex<f32>; 4]> {
+        let (_, kind) = self.gates.get(&op.id)?;
+        if let GateKind::Unitary { eval, .. } = kind {
+            if let Some(coefficients) = eval.fixed_single() {
+                return Some(*coefficients);
+            }
+        }
+        let GateMatrix::BigEndian(m) = self.eval(&op.id, &op.params, &op.qubits)? else {
+            return None;
+        };
+        Some([m[(0, 0)], m[(0, 1)], m[(1, 0)], m[(1, 1)]])
     }
 
     pub fn eval(&self, operation_id: &Gate, params: &[Param], qubits: &[u32]) -> Option<GateMatrix> {

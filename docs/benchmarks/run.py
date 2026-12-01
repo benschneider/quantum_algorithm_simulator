@@ -33,6 +33,25 @@ COLUMNS = (
 ).split()
 
 
+READOUT_COLUMNS = (
+    "workload qubits variant implementation repetition status detail evolution_ns index_build_ns "
+    "lookup_batch_ns end_to_end_ns lookup_count probe_list_length peak_live_heap_above_baseline_bytes "
+    "peak_rss_bytes"
+).split()
+
+
+def measure_readout(writer, binaries, flags, rep, timeout, env):
+    family, width, _, variant, _ = flags
+    # Alternate order to keep startup or thermal drift from favoring one implementation.
+    order = binaries if rep % 2 else reversed(binaries)
+    for label, binary in order:
+        sample = child([binary, "readout", *flags], timeout, True, env)
+        writer.writerow(dict(workload=family, qubits=width, variant=variant,
+                             implementation=label, repetition=rep, **sample))
+        if sample["status"] != "ok":
+            print(sample, file=sys.stderr)
+
+
 def cases():
     for n in STRUCTURED:
         for family, backend, inverse in (
@@ -153,20 +172,32 @@ def main():
     parser.add_argument("--timeout", type=int, default=120)
     parser.add_argument("--workload", action="append", help="restrict to these families")
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--before-binary", type=Path,
+                        help="pre-change audit binary built with the same readout measurement")
     args = parser.parse_args()
+    if args.before_binary and not args.before_binary.is_file():
+        parser.error("--before-binary must point to a built audit binary")
     if args.repetitions < 1 or args.timeout < 1:
         parser.error("repetitions and timeout must be positive")
     if sys.platform not in {"linux", "darwin"}:
         parser.error("peak RSS collection supports macOS and Linux")
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    env = {**os.environ, "RAYON_NUM_THREADS": "1", "CARGO_TARGET_DIR": str(ROOT / "target/audit")}
+    target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target/audit")).resolve()
+    env = {**os.environ, "RAYON_NUM_THREADS": "1", "CARGO_TARGET_DIR": str(target)}
     build = ["cargo", "build", "--locked", "--release", "--manifest-path",
              str(CORE / "Cargo.toml"), "--example", "audit_benchmark"]
     if args.offline:
         build.insert(2, "--offline")
     sp.run(build, cwd=ROOT, env=env, check=True)
     binary = str(Path(env["CARGO_TARGET_DIR"]) / "release/examples/audit_benchmark")
+    readout_binaries = [("current", binary)]
+    if args.before_binary:
+        readout_binaries.insert(0, ("before", str(args.before_binary.resolve())))
+    binary_hashes = {label: hashlib.sha256(Path(path).read_bytes()).hexdigest()
+                     for label, path in readout_binaries}
+    if args.before_binary and binary_hashes["before"] == binary_hashes["current"]:
+        raise RuntimeError("the before and current executables are identical; use separate Cargo target directories")
     metadata = {
         "started_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
         "git_commit": command("git", "rev-parse", "HEAD"),
@@ -178,6 +209,7 @@ def main():
         "repetitions": args.repetitions,
         "timeout_seconds_per_child": args.timeout,
         "workload_filter": args.workload,
+        "readout_binary_sha256": binary_hashes,
         "ladder_seed": 53,
         "ladder_rounds": 8,
         "validation_l2_and_norm_tolerances": {"dense": 3e-5, "grouped": 2e-7, "compact_other_and_mps": 2e-10},
@@ -188,9 +220,12 @@ def main():
     (out / "correctness-probes.json").write_text(json.dumps(issues, indent=2) + "\n")
     if issues.get("status"):
         raise RuntimeError(issues)
-    with (out / "benchmark.csv").open("w", newline="") as file:
+    with (out / "benchmark.csv").open("w", newline="") as file, \
+         (out / "tableau-readout.csv").open("w", newline="") as readout:
         writer = csv.DictWriter(file, COLUMNS)
+        readout_writer = csv.DictWriter(readout, READOUT_COLUMNS)
         writer.writeheader()
+        readout_writer.writeheader()
         for family, n, backend, variant, cap, skip in cases():
             if args.workload and family not in args.workload:
                 continue
@@ -218,6 +253,10 @@ def main():
                 file.flush()
                 if result.get("validation_status") in {None, "failed"}:
                     print(result, file=sys.stderr)
+                if backend == "tableau":
+                    for rep in range(1, args.repetitions + 1):
+                        measure_readout(readout_writer, readout_binaries, flags, rep, args.timeout, env)
+                    readout.flush()
 
 
 if __name__ == "__main__":

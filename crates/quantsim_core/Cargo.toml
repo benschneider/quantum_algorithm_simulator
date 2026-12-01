@@ -1,6 +1,6 @@
 [package]
 name = "quantsim_core"
-version = "0.4.0"
+version = "0.4.2"
 edition = "2021"
 authors = ["Ben Schneider"]
 license = "MIT OR Apache-2.0"
@@ -10,6 +10,7 @@ keywords = ["quantum", "simulation", "circuit", "physics", "education"]
 categories = ["science", "simulation"]
 
 [features]
+quadratic-stabilizer-index = []
 mps-ladder = []
 
 [dependencies]

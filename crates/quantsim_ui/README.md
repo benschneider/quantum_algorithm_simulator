@@ -1,7 +1,7 @@
 # quantsim_ui
 
-[![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-informational?style=flat-square)](https://github.com/benschneider/quantum_algorithm_simulator/blob/v0.4.0/COPYRIGHT.md)
-[![Rust](https://img.shields.io/badge/Rust-1.87.0-orange?logo=rust)](https://github.com/benschneider/quantum_algorithm_simulator/blob/v0.4.0/crates/quantsim_ui/rust-toolchain)
+[![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-informational?style=flat-square)](https://github.com/benschneider/quantum_algorithm_simulator/blob/735b481d5659d03b5f8a9a919480ac9a9cd60f43/COPYRIGHT.md)
+[![Rust](https://img.shields.io/badge/Rust-1.87.0-orange?logo=rust)](https://github.com/benschneider/quantum_algorithm_simulator/blob/735b481d5659d03b5f8a9a919480ac9a9cd60f43/crates/quantsim_ui/rust-toolchain)
 [![WASM](https://img.shields.io/badge/Target-WASM-563d7c?logo=webassembly&logoColor=white)]
 
 A quantum circuit editor built with `egui` for the desktop and WebAssembly. Build gates on the timeline, inspect their physical positions in **2D layout**, or follow a wire through successive timesteps in **3D stack**.
@@ -23,11 +23,9 @@ Try the application online: https://benschneider.github.io/quantum_algorithm_sim
 
 ## Building and Running
 
-To embed the editor in a Rust application, add `quantsim_ui = "0.4"` to your dependencies and import `quantsim_ui::QCSimApp`. To build the browser app from source, use the repository checkout below.
-
 ### Prerequisites
 
-- Rust 1.87.0 and the `wasm32-unknown-unknown` target for the web build, as specified in the [UI toolchain](https://github.com/benschneider/quantum_algorithm_simulator/blob/v0.4.0/crates/quantsim_ui/rust-toolchain)
+- Rust 1.87.0 and the `wasm32-unknown-unknown` target for the web build, as specified in the [UI toolchain](https://github.com/benschneider/quantum_algorithm_simulator/blob/735b481d5659d03b5f8a9a919480ac9a9cd60f43/crates/quantsim_ui/rust-toolchain)
 - Trunk (for WASM builds)
 
 ### Local Development
@@ -52,6 +50,8 @@ The application will be available at `http://localhost:8080`.
 trunk build --release
 ```
 
+To update the GitHub Pages build, run `./deploy-web.sh` from the repository root with Trunk 0.21.14, Python 3 and the WebAssembly target installed. When Pages serves `main /docs`, commit the regenerated `docs/` assets with the source. When Pages uses the GitHub Actions source, a push to `main` builds and deploys the site. [Deployment workflow](https://github.com/benschneider/quantum_algorithm_simulator/blob/735b481d5659d03b5f8a9a919480ac9a9cd60f43/.github/workflows/pages.yml)
+
 ## Usage
 
 ### Interface Overview
@@ -70,14 +70,16 @@ The application consists of several key panels:
 2. **Build Circuit**: Click on the circuit grid to place gates
 3. **Configure**: Set initial states and circuit parameters
 4. **Simulate**: Click "Run ▶" to execute the simulation
-5. Choose **3D stack** and click a site to select its wire and step in **Results**. Drag to rotate the stack. For a five-wire example, load **File → Load Template → plaquette z check** and compare q4 at steps 4 and 5.
+5. Choose **3D stack** and click a site to select its wire and step in **Results**. Drag to rotate the stack. For a five-wire example, load **File → Load Template → Error correction → plaquette z check** and compare q4 at steps 4 and 5.
 
 ### Key Features
 
 #### Circuit Construction
-- Visual drag-and-drop gate placement
-- Support for multi-qubit gates
-- Real-time circuit validation
+
+- Choose a gate from the palette and click an empty cell to place it. For a controlled-X gate, click the control and then the target in the same column.
+- Choose **Insert QFT…** to insert an editable Fourier transform. Select its first wire, width and starting point. Later gates move to the right.
+- Use **Layout → Edit layout** to set site positions and physical links. The circuit JSON stores one integer `[x, y]` position per wire and lists each link as a pair of wire indices. You can apply gates between unlinked sites too.
+- Use **Sections** beside the timestep slider to label a range of steps. In **JSON**, choose **Copy to Clipboard** to save a copy of the circuit or paste an edited version and choose **Apply Changes**.
 
 #### Simulation
 
@@ -85,7 +87,20 @@ The application consists of several key panels:
 - Up to 21 wires, **Joint state** lists the populated basis states above the display threshold. For wider circuits, **Joint samples** summarizes 1,024 shots and **Wire readout** gives each wire’s probability directly from the simulated state.
 - Open the estimated peak RAM beside **Run** to set **Warn above** in MiB. The estimate covers simulation buffers. A warning still lets you run the circuit.
 
-**File → Load Template** includes two editable wide circuits, **phase echo 512** and **grouped blocks 1024**. **MPS ladder echo 256** opens a separate bond-cap experiment. Its browser view shows the recorded return curve, and its desktop **Run echo** button executes the selected cap. [Wide circuit walkthroughs](https://github.com/benschneider/quantum_algorithm_simulator/blob/v0.4.0/crates/quantsim_ui/assets/docs/tutorials/template_guide.md#try-a-wider-circuit)
+<details>
+<summary>Memory estimates for three 30-wire circuits</summary>
+
+These estimates were read before running in Chrome on November 23, 2026. The warning threshold in the second case was set to 1 MiB.
+
+| Gates | Estimated peak RAM | Browser check |
+| --- | ---: | --- |
+| H on q0, then a chain of 29 CNOTs | ≤197 KiB | Inspected at step 0 |
+| Controlled quarter-phase gates joining 16 wires | ≤3 MiB | Completed all 16 steps |
+| Controlled quarter-phase gates joining all 30 wires | ≤32.1 GiB | Inspected at step 0 |
+
+</details>
+
+In this checkout, **File → Load Template** includes two editable wide circuits, **phase echo 512** and **grouped blocks 1024**. **MPS ladder echo 256** opens a separate bond-cap experiment. Its browser view shows the recorded return curve, and its desktop **Run echo** button executes the selected cap. [Wide circuit walkthroughs](https://github.com/benschneider/quantum_algorithm_simulator/blob/735b481d5659d03b5f8a9a919480ac9a9cd60f43/crates/quantsim_ui/assets/docs/tutorials/template_guide.md#try-a-wider-circuit)
 
 #### Learning Tools
 - Interactive tutorials covering quantum concepts
@@ -115,7 +130,7 @@ See the main repository for contribution guidelines.
 
 Licensed under either of
 
-- Apache License, Version 2.0 ([LICENSE-APACHE](https://github.com/benschneider/quantum_algorithm_simulator/blob/v0.4.0/LICENSE-APACHE) or https://www.apache.org/licenses/LICENSE-2.0)
-- MIT license ([LICENSE-MIT](https://github.com/benschneider/quantum_algorithm_simulator/blob/v0.4.0/LICENSE-MIT) or https://opensource.org/licenses/MIT)
+- Apache License, Version 2.0 ([LICENSE-APACHE](https://github.com/benschneider/quantum_algorithm_simulator/blob/735b481d5659d03b5f8a9a919480ac9a9cd60f43/LICENSE-APACHE) or https://www.apache.org/licenses/LICENSE-2.0)
+- MIT license ([LICENSE-MIT](https://github.com/benschneider/quantum_algorithm_simulator/blob/735b481d5659d03b5f8a9a919480ac9a9cd60f43/LICENSE-MIT) or https://opensource.org/licenses/MIT)
 
 at your option.

@@ -287,7 +287,7 @@ mod tests {
             .initial_preps
             .fill(Some(quantsim_core::types::QubitPrep::Plus));
         let state = circuit.run_stabilizer_prefix(0).unwrap();
-        let mut sim = SimulationState::from_stabilizer(&state, wires);
+        let mut sim = SimulationState::from_stabilizer(state, wires);
         let last_index = (BasisIndex::from(1u8) << wires) - 1u8;
         let first = &last_index - &stride * WAVEFORM_POINTS;
         sim.set_waveform_window(123u8.into(), 17u8.into());

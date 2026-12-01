@@ -1,0 +1,31 @@
+--- a/crates/quantsim_core/src/core/stabilizer/tableau/index/rows.rs
++++ b/crates/quantsim_core/src/core/stabilizer/tableau/index/rows.rs
+@@ -181,13 +181,24 @@
+ fn multiply_row(target: &mut [u64], phase: &mut u8, pivot: &[u64], pivot_phase: u8, words: usize) {
+     let (target_x, target_z) = target.split_at_mut(words);
+     let (pivot_x, pivot_z) = pivot.split_at(words);
+-    let mut parity = 0;
+-    for (((x, z), px), pz) in target_x.iter_mut().zip(target_z).zip(pivot_x).zip(pivot_z) {
+-        // Use the old target Z bits to account for crossing the pivot X bits.
+-        parity ^= *z & px;
++    let mut lanes = [0u64; 2];
++    let (xs, xt) = target_x.as_chunks_mut::<2>();
++    let (zs, zt) = target_z.as_chunks_mut::<2>();
++    let (pxs, pxt) = pivot_x.as_chunks::<2>();
++    let (pzs, pzt) = pivot_z.as_chunks::<2>();
++    for (((x, z), px), pz) in xs.iter_mut().zip(zs).zip(pxs).zip(pzs) {
++        for i in 0..2 {
++            lanes[i] ^= z[i] & px[i];
++            x[i] ^= px[i];
++            z[i] ^= pz[i];
++        }
++    }
++    for (((x, z), px), pz) in xt.iter_mut().zip(zt).zip(pxt).zip(pzt) {
++        lanes[0] ^= *z & px;
+         *x ^= px;
+         *z ^= pz;
+     }
++    let parity = lanes[0] ^ lanes[1];
+     *phase = (*phase + pivot_phase + 2 * (parity.count_ones() & 1) as u8) & 3;
+ }
+ 

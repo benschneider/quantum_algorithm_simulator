@@ -5,6 +5,7 @@ use quantsim_core::stabilizer::{StabilizerAmplitudes, StabilizerState};
 use quantsim_core::BasisIndex;
 
 use super::pagination::PaginationState;
+pub(crate) mod cut;
 mod waveform;
 pub(crate) use waveform::{Waveform, WAVEFORM_POINTS};
 
@@ -12,6 +13,10 @@ pub(crate) use waveform::{Waveform, WAVEFORM_POINTS};
 enum CompactAmplitudes {
     Product(ProductState),
     Grouped(GroupedState),
+    PairedSite(
+        quantsim_core::core::paired_site::PairedSiteState,
+        nalgebra::Complex<f64>,
+    ),
     Stabilizer(StabilizerAmplitudes),
 }
 
@@ -63,6 +68,7 @@ impl CompactSamples {
 #[derive(Debug)]
 pub struct SimulationState {
     pub quantum_state: Option<QuantumState>,
+    pub(crate) cut: Option<cut::CutInspection>,
     pub(crate) compact_samples: Option<CompactSamples>,
     compact_amplitudes: Option<CompactAmplitudes>,
     waveform: Option<Waveform>,
@@ -84,6 +90,7 @@ impl Default for SimulationState {
     fn default() -> Self {
         Self {
             quantum_state: Default::default(),
+            cut: None,
             compact_samples: None,
             compact_amplitudes: None,
             waveform: None,
@@ -125,6 +132,13 @@ impl SimulationState {
         }
     }
 
+    pub(crate) fn retained_paired_site_bytes(&self) -> Option<usize> {
+        match self.compact_amplitudes.as_ref()? {
+            CompactAmplitudes::PairedSite(state, _) => Some(state.retained_bytes()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn retained_stabilizer(&self) -> bool {
         matches!(
             self.compact_amplitudes,
@@ -136,39 +150,66 @@ impl SimulationState {
         self.quantum_state.is_some() || self.compact_samples.is_some()
     }
 
-    pub(crate) fn from_stabilizer(state: &StabilizerState, wires: usize) -> Self {
+    pub(crate) fn from_stabilizer(state: StabilizerState, wires: usize) -> Self {
+        let view = state.into_amplitude_view();
+        let window = view.basis_slice_wide();
         Self::from_samples(
-            (0..wires).map(|wire| state.probability_one(wire)),
-            |shots, seed| state.sample(shots, seed),
-            |shots, seed| state.sample_wide(shots, seed),
+            (0..wires).map(|wire| view.probability_one(wire)),
+            |shots, seed| view.sample(shots, seed),
+            |shots, seed| view.sample_wide(shots, seed),
         )
-        .with_amplitudes(CompactAmplitudes::Stabilizer(state.amplitude_view()))
+        .with_amplitudes(CompactAmplitudes::Stabilizer(view), window)
     }
 
     pub(crate) fn from_product(state: ProductState, wires: usize) -> Self {
+        let window = state.basis_slice_wide();
         Self::from_samples(
             (0..wires).map(|wire| state.probability_one(wire)),
             |shots, seed| state.sample(shots, seed),
             |shots, seed| state.sample_wide(shots, seed),
         )
-        .with_amplitudes(CompactAmplitudes::Product(state))
+        .with_amplitudes(CompactAmplitudes::Product(state), window)
     }
 
     pub(crate) fn from_grouped(state: GroupedState, wires: usize) -> Self {
+        let window = state.basis_slice_wide();
         Self::from_samples(
             (0..wires).map(|wire| state.probability_one(wire)),
             |shots, seed| state.sample(shots, seed),
             |shots, seed| state.sample_wide(shots, seed),
         )
-        .with_amplitudes(CompactAmplitudes::Grouped(state))
+        .with_amplitudes(CompactAmplitudes::Grouped(state), window)
     }
 
-    fn with_amplitudes(mut self, amplitudes: CompactAmplitudes) -> Self {
-        self.auto_window = match &amplitudes {
-            CompactAmplitudes::Stabilizer(view) => view.basis_slice_wide(),
-            CompactAmplitudes::Product(state) => state.basis_slice_wide(),
-            CompactAmplitudes::Grouped(state) => state.basis_slice_wide(),
-        };
+    pub(crate) fn from_paired_site(
+        state: quantsim_core::core::paired_site::PairedSiteState,
+        wires: usize,
+    ) -> Self {
+        let readout = state.computational_readout();
+        debug_assert_eq!(readout.probability_one.len(), wires);
+        Self::from_samples(
+            readout.probability_one.into_iter().map(Some),
+            |shots, seed| {
+                state
+                    .sample_wide(shots, seed)
+                    .into_iter()
+                    .map(|v| u128::try_from(v).unwrap())
+                    .collect()
+            },
+            |shots, seed| state.sample_wide(shots, seed),
+        )
+        .with_amplitudes(
+            CompactAmplitudes::PairedSite(state, readout.reference_phase),
+            readout.window,
+        )
+    }
+
+    fn with_amplitudes(
+        mut self,
+        amplitudes: CompactAmplitudes,
+        window: (BasisIndex, BasisIndex),
+    ) -> Self {
+        self.auto_window = window;
         self.compact_amplitudes = Some(amplitudes);
         self.refresh_waveform();
         self
@@ -219,6 +260,7 @@ impl SimulationState {
         probabilities: &[f32],
         reset_page: bool,
     ) {
+        self.cut = None;
         self.compact_samples = None;
         self.compact_amplitudes = None;
         self.wire_one_probabilities = vec![0.0; quantum_state.num_qubits];

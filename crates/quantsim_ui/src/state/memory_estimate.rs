@@ -4,6 +4,7 @@ use super::simulation_state::{
 use super::{AppState, CircuitState};
 use nalgebra::Complex;
 use quantsim_core::circuit::Circuit;
+use quantsim_core::stabilizer::StabilizerState;
 use quantsim_core::types::{GateMatrix, Operation};
 use quantsim_core::BasisIndex;
 use std::mem::size_of;
@@ -42,8 +43,8 @@ pub(crate) fn estimated_peak_bytes(state: &AppState) -> Option<u64> {
         // after a gate edit. Use its stored factors rather than the new circuit's links.
         bytes += match readout.retained_group_amplitudes() {
             Some(amplitudes) => amplitudes as u128 * COMPLEX64 + wires as u128 * 128,
-            None if readout.retained_stabilizer() => tableau_bytes(wires, 1),
-            None => wires as u128 * 64, // One product-state amplitude pair plus metadata.
+            None if readout.retained_stabilizer() => stabilizer_readout_bytes(wires, 1),
+            None => readout.retained_paired_site_bytes().unwrap_or(0) as u128 + wires as u128 * 64,
         };
     }
     bytes += (circuit.num_qubits as u128 + readout.wire_one_probabilities.capacity() as u128)
@@ -90,7 +91,7 @@ fn digits(wires: usize) -> u128 {
     2 * wires.div_ceil(64).max(2) as u128 * 8
 }
 
-fn tableau_bytes(wires: usize, rows_per_wire: u128) -> u128 {
+fn stabilizer_readout_bytes(wires: usize, rows_per_wire: u128) -> u128 {
     let row = 2 * (size_of::<BasisIndex>() as u128 + digits(wires)) + INDEX;
     (wires as u128)
         .saturating_mul(rows_per_wire * row)
@@ -126,8 +127,10 @@ fn wide_run_bytes(circuit: &Circuit) -> u128 {
         .validate_stabilizer_prefix(circuit.steps.len())
         .is_ok()
     {
-        // Two rows per wire plus elimination/sampling scratch and the amplitude index.
-        tableau_bytes(wires, 4) + wires as u128 * (packed + INDEX)
+        // The packed tableau overlaps the amplitude index and sampling scratch.
+        StabilizerState::packed_payload_bytes(wires).min(SATURATED)
+            + stabilizer_readout_bytes(wires, 2)
+            + wires as u128 * (packed + INDEX)
     } else {
         let amplitudes = groups::amplitude_bound(circuit);
         // Merges and rank-one splits can overlap the input and output vectors.

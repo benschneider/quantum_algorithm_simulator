@@ -20,6 +20,35 @@ mod tests {
     use crate::{messages::Message, QCSimApp};
 
     #[test]
+    fn linear_mps_readout_uses_wire_marginals_and_reference_phase() {
+        use quantsim_core::types::{Gate, Operation};
+
+        let mut steps = vec![
+            vec![Operation::new(Gate::H, vec![1], vec![])],
+            vec![Operation::new(Gate::Rz, vec![1], vec![0.4])],
+        ];
+        for q in 0..21 {
+            steps.push(vec![Operation::new(Gate::CX, vec![q, q + 1], vec![])]);
+        }
+        let mut app = QCSimApp::default();
+        app.handle_message(Message::UpdateCircuitFromJson(
+            serde_json::json!({"num_qubits": 22, "steps": steps}).to_string(),
+        ));
+        app.handle_message(Message::RunSimulation);
+        let state = &app.state.simulation_state;
+        assert!(state.retained_paired_site_bytes().is_some());
+        assert!(state.wire_one_probabilities[0] < 1e-12);
+        for &p in &state.wire_one_probabilities[1..] {
+            assert!((p - 0.5).abs() < 1e-6);
+        }
+        let wave = state.waveform().unwrap();
+        assert_eq!(wave.first, BasisIndex::ZERO);
+        assert_eq!(wave.stride, 2u8.into());
+        assert_eq!(wave.phase_reference, Some(BasisIndex::ZERO));
+        assert!((wave.points[0] - std::f64::consts::FRAC_1_SQRT_2).norm() < 1e-12);
+    }
+
+    #[test]
     fn fourier_lesson_prepares_the_register_then_builds_the_wave_one_phase_bit_at_a_time() {
         let mut app = QCSimApp::default();
         app.handle_message(Message::LoadTemplate("fourier_wave_50.json".into()));
@@ -176,6 +205,7 @@ impl SimulationState {
             Some(view) => {
                 let phase = match view {
                     CompactAmplitudes::Stabilizer(_) => Complex::ONE,
+                    CompactAmplitudes::PairedSite(_, reference_phase) => reference_phase.conj(),
                     CompactAmplitudes::Product(state) => state.reference_phase().conj(),
                     CompactAmplitudes::Grouped(state) => state.reference_phase().conj(),
                 };
@@ -185,6 +215,7 @@ impl SimulationState {
                             CompactAmplitudes::Stabilizer(state) => state.amplitude_wide(&k),
                             CompactAmplitudes::Product(state) => state.amplitude_wide(&k),
                             CompactAmplitudes::Grouped(state) => state.amplitude_wide(&k),
+                            CompactAmplitudes::PairedSite(state, _) => state.amplitude_wide(&k),
                         };
                         amplitude.expect("index within register") * phase
                     })

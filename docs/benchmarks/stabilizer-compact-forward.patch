@@ -1,0 +1,153 @@
+--- a/crates/quantsim_core/src/core/stabilizer/tableau/index/rows.rs
++++ b/crates/quantsim_core/src/core/stabilizer/tableau/index/rows.rs
+@@ -179,13 +179,35 @@
+ /// Multiply by the pivot on the right in the i^p X^x Z^z convention.
+ #[inline]
+ fn multiply_row(target: &mut [u64], phase: &mut u8, pivot: &[u64], pivot_phase: u8, words: usize) {
++    multiply_row_prefix(target, phase, pivot, pivot_phase, words, words);
++}
++
++#[inline(always)]
++fn multiply_row_prefix(
++    target: &mut [u64],
++    phase: &mut u8,
++    pivot: &[u64],
++    pivot_phase: u8,
++    words: usize,
++    active_x_words: usize,
++) {
+     let (target_x, target_z) = target.split_at_mut(words);
+-    let (pivot_x, pivot_z) = pivot.split_at(words);
++    let (pivot_x, pivot_z) = pivot.split_at(active_x_words);
++    let (target_z_prefix, target_z_suffix) = target_z.split_at_mut(active_x_words);
++    let (pivot_z_prefix, pivot_z_suffix) = pivot_z.split_at(active_x_words);
+     let mut parity = 0;
+-    for (((x, z), px), pz) in target_x.iter_mut().zip(target_z).zip(pivot_x).zip(pivot_z) {
++    for (((x, z), px), pz) in target_x
++        .iter_mut()
++        .zip(target_z_prefix)
++        .zip(pivot_x)
++        .zip(pivot_z_prefix)
++    {
+         // Use the old target Z bits to account for crossing the pivot X bits.
+         parity ^= *z & px;
+         *x ^= px;
++        *z ^= pz;
++    }
++    for (z, pz) in target_z_suffix.iter_mut().zip(pivot_z_suffix) {
+         *z ^= pz;
+     }
+     *phase = (*phase + pivot_phase + 2 * (parity.count_ones() & 1) as u8) & 3;
+--- a/crates/quantsim_core/src/core/stabilizer/tableau/index/rows/panels.rs
++++ b/crates/quantsim_core/src/core/stabilizer/tableau/index/rows/panels.rs
+@@ -231,6 +231,33 @@
+                 pattern,
+                 pivot_mask,
+                 high_count,
++            );
++        } else if words > PAIRED_WORDS && word + 1 < words {
++            // Descending elimination has cleared every higher X word in these rows.
++            let pattern = |r: &[u64]| pattern(r) as u8;
++            let x_words = word + 1;
++            let stride = x_words + words;
++            // Pack only the handful of input pivots; all subset products inherit their stride.
++            let mut packed = Vec::with_capacity(panel_phases.len() * stride);
++            for row in panel_rows.chunks_exact(row_words) {
++                packed.extend_from_slice(&row[..x_words]);
++                packed.extend_from_slice(&row[words..]);
++            }
++            self.build_layout(
++                &packed,
++                panel_phases,
++                &pattern,
++                pivot_mask as u8,
++                x_words,
++                stride,
++            );
++            self.apply_products(
++                remaining,
++                phases,
++                &pattern,
++                pivot_mask as u8,
++                words,
++                word + 1,
+             );
+         } else {
+             self.apply(
+@@ -316,9 +343,9 @@
+         // At 32 packed words the fixed trip count speeds up the row product.
+         // Shorter rows benchmark better with the variable-length loop.
+         if words == 32 {
+-            self.apply_products(remaining, phases, &pattern, pivot_mask, 32);
++            self.apply_products(remaining, phases, &pattern, pivot_mask, 32, 32);
+         } else {
+-            self.apply_products(remaining, phases, &pattern, pivot_mask, words);
++            self.apply_products(remaining, phases, &pattern, pivot_mask, words, words);
+         }
+     }
+ 
+@@ -330,7 +357,25 @@
+         pivot_mask: u8,
+         words: usize,
+     ) {
+-        let row_words = 2 * words;
++        self.build_layout(
++            panel_rows,
++            panel_phases,
++            pattern,
++            pivot_mask,
++            words,
++            2 * words,
++        );
++    }
++
++    fn build_layout(
++        &mut self,
++        panel_rows: &[u64],
++        panel_phases: &[u8],
++        pattern: &impl Fn(&[u64]) -> u8,
++        pivot_mask: u8,
++        x_words: usize,
++        row_words: usize,
++    ) {
+         // Products are indexed by the pivot bits they clear. Build each
+         // subset from an earlier subset plus one pivot, preserving its phase.
+         let mut count = 1;
+@@ -346,9 +391,9 @@
+                 .chunks_exact(row_words)
+                 .enumerate()
+             {
+-                let overlap = older[words..]
++                let overlap = older[x_words..]
+                     .iter()
+-                    .zip(&pivot[..words])
++                    .zip(&pivot[..x_words])
+                     .fold(0u64, |acc, (z, x)| acc ^ (z & x));
+                 crossings |= ((overlap.count_ones() as usize) & 1) << bit;
+             }
+@@ -413,19 +458,22 @@
+         pattern: &impl Fn(&[u64]) -> u8,
+         pivot_mask: u8,
+         words: usize,
++        active_x_words: usize,
+     ) {
+         let row_words = 2 * words;
+         for (target, phase) in remaining.chunks_exact_mut(row_words).zip(phases.iter_mut()) {
+             let cleared = pattern(target) & pivot_mask;
+             if cleared != 0 {
+                 let product = self.by_pattern[usize::from(cleared)];
+-                let offset = product * row_words;
+-                multiply_row(
++                let stride = words + active_x_words;
++                let offset = product * stride;
++                super::multiply_row_prefix(
+                     target,
+                     phase,
+-                    &self.products[offset..offset + row_words],
++                    &self.products[offset..offset + stride],
+                     self.phases[product],
+                     words,
++                    active_x_words,
+                 );
+             }
+         }

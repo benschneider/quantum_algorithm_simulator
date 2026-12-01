@@ -2,7 +2,7 @@
 use super::circuit::{Circuit, ValidationError};
 use super::compact::gate_parameter;
 use super::gates::registry::GateRegistry;
-use super::types::{Gate, GateMatrix, Operation, QubitPrep};
+use super::types::{Gate, Operation, QubitPrep};
 use crate::BasisIndex;
 use num_complex::Complex64;
 use rand::{rngs::StdRng, Rng, SeedableRng};
@@ -116,17 +116,11 @@ impl Wire {
                 Gate::H | Gate::X | Gate::Y | Gate::Z | Gate::SqrtX | Gate::SqrtY | Gate::SqrtZ
             );
         // All built-in one-wire gates are unitary and are registered in big-endian form.
-        let Some(GateMatrix::BigEndian(m)) = registry.eval(&op.id, &op.params, &op.qubits) else {
-            return Err(format!("Could not evaluate single-qubit gate {}.", op.id));
-        };
-        let element = |r, c| {
-            let z: num_complex::Complex32 = m[(r, c)];
-            Complex64::new(z.re as f64, z.im as f64)
-        };
-        let next = [
-            element(0, 0) * a + element(0, 1) * b,
-            element(1, 0) * a + element(1, 1) * b,
-        ];
+        let coefficients = registry
+            .single_qubit_coefficients(op)
+            .ok_or_else(|| format!("Could not evaluate single-qubit gate {}.", op.id))?;
+        let [aa, ab, ba, bb] = coefficients.map(|z| Complex64::new(z.re as f64, z.im as f64));
+        let next = [aa * a + ab * b, ba * a + bb * b];
         let norm = (next[0].norm_sqr() + next[1].norm_sqr()).sqrt();
         if !norm.is_finite() || norm == 0.0 {
             return Err(format!("Gate {} produced an invalid amplitude.", op.id));
@@ -166,6 +160,14 @@ impl Circuit {
     /// An unrecognized or entangling operation returns its zero-based authored location.
     pub fn run_product_prefix(&self, step_count: usize) -> Result<ProductState, ValidationError> {
         self.validate_compact_input("Product-state")?;
+        self.execute_product_prefix(step_count, false)
+    }
+
+    pub(super) fn execute_product_prefix(
+        &self,
+        step_count: usize,
+        checked: bool,
+    ) -> Result<ProductState, ValidationError> {
         let mut wires = Vec::new();
         wires
             .try_reserve_exact(self.num_qubits)
@@ -187,7 +189,7 @@ impl Circuit {
             )
         }));
         let mut state = ProductState { wires };
-        self.visit_compact_operations(step_count, "Product-state", |op| {
+        self.execute_compact_operations(step_count, "Product-state", checked, |op| {
             state.apply(op, &self.registry)
         })?;
         Ok(state)
