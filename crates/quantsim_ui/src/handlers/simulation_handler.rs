@@ -77,6 +77,14 @@ fn simulate(
         readout.replace_compact_readout(compact_readout(circuit, step_count)?);
         return Ok(());
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if prefer_grouped_editor_prefix(circuit, step_count) {
+        if let Some(state) = grouped_editor_state(circuit, step_count) {
+            let probabilities = state.probabilities();
+            readout.set_readout(state, &probabilities, reset_page);
+            return Ok(());
+        }
+    }
     let result = circuit.run_prefix(step_count, &RunOptions::default());
     if let Some(error) = result.diagnostics.into_iter().next() {
         return Err(error.message);
@@ -88,6 +96,54 @@ fn simulate(
     let state = QuantumState::from_evolved_vector(circuit.num_qubits, state_vector)?;
     readout.set_readout(state, &result.final_probabilities, reset_page);
     Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn grouped_editor_state(circuit: &Circuit, step_count: usize) -> Option<QuantumState> {
+    let grouped = circuit.run_grouped_prefix(step_count).ok()?;
+    let amplitudes = (0..1usize << circuit.num_qubits)
+        .map(|index| {
+            let z = grouped.amplitude(index as u128)?;
+            Some(nalgebra::Complex::new(z.re as f32, z.im as f32))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    QuantumState::from_evolved_vector(circuit.num_qubits, amplitudes).ok()
+}
+
+// Calibrated on native 20- and 21-wire rotation/CX circuits with full editor readout.
+#[cfg(not(target_arch = "wasm32"))]
+fn prefer_grouped_editor_prefix(circuit: &Circuit, step_count: usize) -> bool {
+    use quantsim_core::types::Gate;
+    let n = circuit.num_qubits;
+    if !(20..=21).contains(&n) || circuit.initial_state.is_some() {
+        return false;
+    }
+    // One mask per wire. Merging on contact bounds the true factor size from above.
+    let mut groups: [u32; 21] = std::array::from_fn(|q| 1u32 << q);
+    let mut grouped_entries = 0u64;
+    let mut gates = 0u64;
+    for op in circuit.steps.iter().take(step_count).flatten() {
+        if op.matrix.is_some() || op.qubits.iter().any(|&q| q as usize >= n) {
+            return false;
+        }
+        let group = match (&op.id, op.qubits.as_slice()) {
+            (Gate::Rx | Gate::Ry, &[q]) if op.params.len() == 1 => groups[q as usize],
+            (Gate::CX, &[a, b]) if a != b && op.params.is_empty() => {
+                let merged = groups[a as usize] | groups[b as usize];
+                for group in &mut groups[..n] {
+                    if *group & merged != 0 {
+                        *group = merged;
+                    }
+                }
+                merged
+            }
+            _ => return false,
+        };
+        grouped_entries += 1u64 << group.count_ones();
+        gates += 1;
+    }
+    // Allow enough gates to amortize expansion into the full editor state.
+    gates >= n as u64 && grouped_entries * 16 < (gates << n)
 }
 
 fn compact_readout(circuit: &Circuit, step_count: usize) -> Result<SimulationState, String> {
@@ -121,6 +177,31 @@ mod tests {
     use crate::{app::QCSimApp, messages::Message};
     use quantsim_core::{circuit::QubitRole, core::types::Gate, BasisIndex};
     use serde_json::json;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn editor_route_depends_on_when_groups_merge() {
+        use quantsim_core::{circuit::Circuit, types::Operation};
+
+        let mut circuit = Circuit::new(20);
+        let rotations: Vec<_> = (0..20)
+            .map(|q| Operation::new(Gate::Ry, vec![q], vec![0.5]))
+            .collect();
+        circuit.steps = vec![rotations; 8];
+        for q in 1..20 {
+            circuit.steps.push(vec![Operation::new(Gate::CX, vec![0, q], vec![])]);
+        }
+        let depth = circuit.steps.len();
+        assert!(super::prefer_grouped_editor_prefix(&circuit, depth));
+        // Moving just two of the eight rotation columns after the full merge
+        // already makes the optimized dense kernel preferable.
+        circuit.steps.rotate_left(2);
+        assert!(!super::prefer_grouped_editor_prefix(&circuit, depth));
+        circuit.steps.rotate_right(2);
+        circuit.steps.push(vec![Operation::new(Gate::H, vec![0], vec![])]);
+        assert!(super::prefer_grouped_editor_prefix(&circuit, depth));
+        assert!(!super::prefer_grouped_editor_prefix(&circuit, depth + 1));
+    }
 
     #[test]
     fn automatic_paired_site_readout_tracks_bell_pairs() {

@@ -33,7 +33,6 @@ use nalgebra_sparse::CsrMatrix;
 use rayon::prelude::*;
 use smallvec::SmallVec;
 
-const MIN_SUBSPACE_PROBABILITY: f32 = 1e-12;
 const INPUT_NORM_TOLERANCE: f64 = 1e-6;
 const EVOLVED_NORM_TOLERANCE: f64 = 1e-5;
 
@@ -256,10 +255,85 @@ impl QuantumState {
             }
         }
 
+        if let &[low, high] = qubits {
+            if low < high
+                && !log::log_enabled!(log::Level::Debug)
+                && u.ncols() == 4
+                && u.row_offsets() == [0, 1, 2, 3, 4]
+                && u.values().iter().all(|&v| v == Complex::new(1.0, 0.0))
+            {
+                // Inspect the prepared matrix: an explicit override can carry any gate ID.
+                match u.col_indices() {
+                    [0, 1, 3, 2] => {
+                        self.apply_cx(low, high, true);
+                        return;
+                    }
+                    [0, 3, 2, 1] => {
+                        self.apply_cx(low, high, false);
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
         let mut subspace = GateSubspace::new(self, u, qubits);
         for other_q_state in OtherQubitStateIterator::new(n_qubits, qubits) {
             for (index, amplitude) in subspace.transform(&self.state_vector, other_q_state) {
                 self.state_vector[index] = amplitude;
+            }
+        }
+    }
+
+    fn apply_cx(&mut self, low: usize, high: usize, control_is_high: bool) {
+        let stride = 1 << low;
+        for block in self.state_vector.as_mut_slice().chunks_exact_mut(2 << high) {
+            let (lower, upper) = block.split_at_mut(1 << high);
+            for (lower, upper) in lower
+                .chunks_exact_mut(2 * stride)
+                .zip(upper.chunks_exact_mut(2 * stride))
+            {
+                let (zero, one) = lower.split_at_mut(stride);
+                let (two, three) = upper.split_at_mut(stride);
+                let (fixed, swap) = if control_is_high {
+                    (one, two)
+                } else {
+                    (two, one)
+                };
+                for entry in zero.iter_mut().chain(fixed) {
+                    *entry = Self::dense_entry(*entry);
+                }
+                for (a, b) in swap.iter_mut().zip(three) {
+                    (*a, *b) = (Self::dense_entry(*b), Self::dense_entry(*a));
+                }
+            }
+        }
+    }
+
+    // A sparse row starts at positive zero and discards a nonfinite result.
+    fn dense_entry(z: Complex<f32>) -> Complex<f32> {
+        if z.is_finite() {
+            Complex::new(0.0 + z.re, 0.0 + z.im)
+        } else {
+            Complex::default()
+        }
+    }
+
+    fn apply_full_pairs(
+        &mut self,
+        stride: usize,
+        transform: impl Fn(Complex<f32>, Complex<f32>) -> (Complex<f32>, Complex<f32>),
+    ) {
+        for block in self
+            .state_vector
+            .as_mut_slice()
+            .chunks_exact_mut(2 * stride)
+        {
+            let (low, high) = block.split_at_mut(stride);
+            for (x, y) in low.iter_mut().zip(high) {
+                let (u, v) = transform(*x, *y);
+                *x = Self::dense_entry(u);
+                *y = Self::dense_entry(v);
             }
         }
     }
@@ -269,6 +343,24 @@ impl QuantumState {
     fn apply_one_qubit_gate(&mut self, matrix: &CsrMatrix<Complex<f32>>, qubit: usize) {
         let rows = [matrix.row(0), matrix.row(1)];
         let stride = 1 << qubit;
+        // A full 2x2 CSR matrix stores both columns of each row in order.
+        // Load its coefficients once for the whole state vector.
+        if let &[a, b, c, d] = matrix.values() {
+            if [a, b, c, d].iter().all(|z| z.im == 0.0) {
+                self.apply_full_pairs(stride, |x, y| {
+                    (x * a.re + y * b.re, x * c.re + y * d.re)
+                });
+            } else if a.im == 0.0 && d.im == 0.0 && b.re == 0.0 && c.re == 0.0 {
+                self.apply_full_pairs(stride, |x, y| {
+                    let ix = Complex::new(-x.im, x.re);
+                    let iy = Complex::new(-y.im, y.re);
+                    (x * a.re + iy * b.im, ix * c.im + y * d.re)
+                });
+            } else {
+                self.apply_full_pairs(stride, |x, y| (a * x + b * y, c * x + d * y));
+            }
+            return;
+        }
         for chunk in self
             .state_vector
             .as_mut_slice()
@@ -283,7 +375,7 @@ impl QuantumState {
                         amp += coefficient * input[column];
                     }
                     // The sparse kernel drops nonfinite outputs during scattering.
-                    *target = if amp.is_finite() && amp.norm_sqr() > MIN_SUBSPACE_PROBABILITY {
+                    *target = if amp.is_finite() {
                         amp
                     } else {
                         Complex::default()
@@ -426,7 +518,7 @@ impl<'a> GateSubspace<'a> {
         }
         self.output.iter().zip(&self.offsets).enumerate().map(move |(local, (&amp, &offset))| {
             let global = base | offset;
-            if amp.is_finite() && amp.norm_sqr() > MIN_SUBSPACE_PROBABILITY {
+            if amp.is_finite() {
                 log::debug!("  Scattering j_out={local} (local |{local:b}>) to global index {global} (|{global:b}>) with amp {amp:?}");
                 (global, amp)
             } else {
@@ -545,7 +637,12 @@ mod tests {
         )
         .unwrap();
 
-        for matrix in [dense, swap] {
+        let rotation = |values| {
+            CsrMatrix::try_from_csr_data(2, 2, vec![0, 2, 4], vec![0, 1, 0, 1], values).unwrap()
+        };
+        let rx = rotation(vec![real, -imag, -imag, real]);
+        let ry = rotation(vec![real, -real, real, real]);
+        for matrix in [dense, swap, rx, ry] {
             for q in 0..input.num_qubits {
                 let mut expected = DVector::zeros(input.state_vector.len());
                 for base in (0..expected.len()).filter(|i| i & (1 << q) == 0) {
@@ -554,6 +651,47 @@ mod tests {
                 let mut actual = input.clone();
                 actual.apply_one_qubit_gate(&matrix, q);
                 assert_eq!(actual.state_vector, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn cx_permutations_and_matrix_overrides_match_sparse_rows() {
+        let mut input = QuantumState::new(5);
+        for (i, z) in input.state_vector.iter_mut().enumerate() {
+            *z = Complex::new(i as f32 / 32.0, -(i as f32) / 64.0);
+        }
+        input.state_vector[3] = Complex::new(f32::INFINITY, 1.0);
+        input.state_vector[6] = Complex::new(-0.0, f32::from_bits(1));
+        for columns in [[0, 1, 3, 2], [0, 3, 2, 1]] {
+            for coefficient in [1.0, -1.0] {
+                let mut values = vec![Complex::new(1.0, 0.0); 4];
+                values[0].re = coefficient;
+                let matrix = CsrMatrix::try_from_csr_data(
+                    4,
+                    4,
+                    vec![0, 1, 2, 3, 4],
+                    columns.to_vec(),
+                    values,
+                )
+                .unwrap();
+                for low in 0..4 {
+                    for high in low + 1..5 {
+                        let wires = [low, high];
+                        let mut reference = DVector::zeros(32);
+                        for base in OtherQubitStateIterator::new(5, &wires) {
+                            input.transform_subspace(&matrix, &wires, base, &mut reference);
+                        }
+                        let mut actual = input.clone();
+                        actual.apply_sparse_gate(&matrix, &wires, &Gate::CX);
+                        for (a, b) in actual.state_vector.iter().zip(reference.iter()) {
+                            assert_eq!(
+                                (a.re.to_bits(), a.im.to_bits()),
+                                (b.re.to_bits(), b.im.to_bits())
+                            );
+                        }
+                    }
+                }
             }
         }
     }
@@ -580,7 +718,7 @@ mod tests {
             let input = DVector::from_iterator(4, indices.map(|index| state.state_vector[index]));
             let output = &gate * input;
             for (index, &amp) in indices.iter().zip(output.iter()) {
-                if amp.norm_sqr() > MIN_SUBSPACE_PROBABILITY {
+                if amp.is_finite() {
                     expected[*index] = amp;
                 }
             }
@@ -589,6 +727,32 @@ mod tests {
         state.apply_sparse_gate(&gate, &[0, 2], &Gate::Custom);
         assert_eq!(state.state_vector, expected);
         assert_eq!(accumulated, expected.map(|amp| one + amp));
+    }
+
+    #[test]
+    fn dense_gates_preserve_small_finite_amplitudes() {
+        let mut circuit = Circuit::new(3);
+        for magnitude in [5e-7_f32, 1e-30] {
+            let tiny = Complex::new(0.0, magnitude);
+            let mut input = vec![Complex::default(); 8];
+            input[0] = Complex::new(1.0, 0.0);
+            input[1] = tiny;
+            circuit.initial_state = Some(input);
+            circuit.steps = vec![
+                vec![Operation::new(Gate::Z, vec![0], vec![])],
+                vec![Operation::new(Gate::SWAP, vec![0, 2], vec![])],
+            ];
+
+            let first = circuit.run_prefix(1, &Default::default());
+            assert!(first.diagnostics.is_empty());
+            assert_eq!(first.final_state_vector.unwrap()[1], -tiny);
+
+            let last = circuit.run(&Default::default());
+            assert!(last.diagnostics.is_empty());
+            let state = last.final_state_vector.unwrap();
+            assert_eq!(state[1], Complex::default());
+            assert_eq!(state[4], -tiny);
+        }
     }
 
     #[test]
