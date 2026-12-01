@@ -665,6 +665,14 @@ Median complete solves took 429.84 ms with full Q, 382.22 ms with retained colum
 
 All 12 optimizer iterates matched bit for bit in angle, energy and gradient. The 64-qubit final energy was −27.552076903869843. At those same angles, the maximum absolute gradient difference against parameter shift was 2.56 × 10⁻¹², and the maximum energy difference against independent term contractions was 1.07 × 10⁻¹⁴.
 
+#### Pivot search and Householder updates in the adjoint factorization (2026-12-01)
+
+At `a45d91d`, one 64-qubit factored-CZ solve used 1,116 pivoted QR factorizations on the adjoint state. One timer per factorization measured 106.75 ms across 37,448 pivot steps. Timing the three operations separately gave 45.56 ms for searching the remaining submatrix, 1.41 ms for swapping columns and recording the permutation, and 59.95 ms for the Householder column update. The search selected a different column at 31,590 steps. Construction of retained Q columns happens after this factorization.
+
+A finer measurement split the Householder work into 3.48 ms for forming the reflector axis and 56.60 ms for applying it to the trailing matrix and recording the signed diagonal. These are raw medians of 12 solves per mode, with rotated run order after warm-up. Median full solves took 381.51 ms without profiling and 384.25 ms with the finest timers. Adjacent idle timestamps summed to about 0.65 ms per measured interval across all pivot steps. All modes matched bit for bit across the 12 optimizer iterates in angle, energy and gradient. [Trial data](vqe-adjoint-pivot-profile.csv)
+
+To replay in a clean checkout of `a45d91d`, apply the profiling patch and run `cargo run --release --locked --manifest-path crates/quantsim_core/Cargo.toml --example vqe_energy_probe -- profile-pivot stages`. Use `outer` for the factorization timer or `deep` for the reflector split. [Profiling patch](vqe-adjoint-pivot-profile.patch)
+
 ### Matched VQE rerun with automatic selection (2026-11-29)
 
 Median CPU time for the complete three-layer Ising optimization on Apple M1 Max, including the requested energy and gradient.

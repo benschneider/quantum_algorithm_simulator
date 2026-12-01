@@ -1,0 +1,182 @@
+--- a/crates/quantsim_core/examples/sycamore_mps/chain.rs
++++ b/crates/quantsim_core/examples/sycamore_mps/chain.rs
+@@ -28,7 +28,52 @@
+     cut_caps: Vec<usize>,
+ }
+
++#[derive(Clone, Copy, PartialEq)]
++enum Mode {
++    Outer,
++    Stages,
++    Deep,
++}
++thread_local! {
++    static PIVOT_MODE: std::cell::Cell<Mode> = const { std::cell::Cell::new(Mode::Outer) };
++    static OBSERVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++    static PIVOT_STATS: std::cell::RefCell<[u64;8]> = const { std::cell::RefCell::new([0;8]) };
++}
+ impl ColumnMps {
++    pub fn set_pivot_mode(name: &str) {
++        PIVOT_MODE.set(match name {
++            "outer" => Mode::Outer,
++            "stages" => Mode::Stages,
++            "deep" => Mode::Deep,
++            _ => panic!("unknown mode"),
++        });
++    }
++    pub fn observe_pivots(active: bool) {
++        OBSERVE.set(active);
++    }
++    pub fn report_pivots() {
++        let stats = PIVOT_STATS.with_borrow(|s| *s);
++        let start = std::time::Instant::now();
++        let mut empty_ns = 0u64;
++        // Idle timestamp-pair control, outside the solve; scaled to the actual step count.
++        for _ in 0..stats[1] {
++            let t = std::time::Instant::now();
++            empty_ns += t.elapsed().as_nanos() as u64;
++        }
++        std::hint::black_box(start);
++        println!(
++            "pivot,{},{},{},{},{},{},{},{},{}",
++            stats[0],
++            stats[1],
++            stats[2],
++            stats[3],
++            stats[4],
++            stats[5],
++            stats[6],
++            stats[7],
++            empty_ns
++        );
++    }
+     pub fn new(columns: usize) -> Self {
+         Self::with_bond_cap(columns, usize::MAX)
+     }
+@@ -371,11 +416,72 @@
+     let mut diagonal = Vec::with_capacity(width);
+     // Match nalgebra's ColPivQR pivot rule and signed Householder convention.
+     // Its unpack() always constructs the entire thin Q.
+-    for i in 0..width {
+-        let pivot = i + packed.view_range(i.., i..).icamax_full().1;
+-        packed.swap_columns(i, pivot);
+-        perm.append_permutation(i, pivot);
+-        diagonal.push(householder::clear_column_unchecked(&mut packed, i, 0, None));
++    if OBSERVE.get() {
++        let settings = PIVOT_MODE.get();
++        let start = std::time::Instant::now();
++        let mut durations = [0u64; 4];
++        let mut swaps = 0;
++        match settings {
++            Mode::Outer => {
++                for i in 0..width {
++                    let pivot = i + packed.view_range(i.., i..).icamax_full().1;
++                    packed.swap_columns(i, pivot);
++                    perm.append_permutation(i, pivot);
++                    diagonal.push(householder::clear_column_unchecked(&mut packed, i, 0, None));
++                }
++            }
++            Mode::Stages | Mode::Deep => {
++                for i in 0..width {
++                    let start_step = std::time::Instant::now();
++                    let pivot = i + packed.view_range(i.., i..).icamax_full().1;
++                    let selected = std::time::Instant::now();
++                    packed.swap_columns(i, pivot);
++                    perm.append_permutation(i, pivot);
++                    let permuted = std::time::Instant::now();
++                    if settings == Mode::Deep {
++                        // nalgebra clear_column_unchecked with shift=0 and bilateral=None.
++                        let (mut left, mut right) = packed.columns_range_pair_mut(i, i + 1..);
++                        let mut axis = left.rows_range_mut(i..);
++                        let (norm, nonzero) = householder::reflection_axis_mut(&mut axis);
++                        let formed = std::time::Instant::now();
++                        if nonzero {
++                            let refl = Reflection::new(Unit::new_unchecked(axis), Complex64::ZERO);
++                            refl.reflect_with_sign(
++                                &mut right.rows_range_mut(i..),
++                                norm.signum().conj(),
++                            );
++                        }
++                        diagonal.push(norm);
++                        let done = std::time::Instant::now();
++                        durations[2] += formed.duration_since(permuted).as_nanos() as u64;
++                        durations[3] += done.duration_since(formed).as_nanos() as u64;
++                    } else {
++                        diagonal.push(householder::clear_column_unchecked(&mut packed, i, 0, None));
++                        durations[2] += permuted.elapsed().as_nanos() as u64;
++                    }
++                    durations[0] += selected.duration_since(start_step).as_nanos() as u64;
++                    durations[1] += permuted.duration_since(selected).as_nanos() as u64;
++                    swaps += usize::from(i != pivot);
++                }
++            }
++        }
++        let ns = start.elapsed().as_nanos() as u64;
++        PIVOT_STATS.with_borrow_mut(|s| {
++            s[0] += 1;
++            s[1] += width as u64;
++            s[2] += swaps as u64;
++            s[3] += ns;
++            for (target, dt) in s[4..].iter_mut().zip(durations) {
++                *target += dt;
++            }
++        });
++    } else {
++        for i in 0..width {
++            let pivot = i + packed.view_range(i.., i..).icamax_full().1;
++            packed.swap_columns(i, pivot);
++            perm.append_permutation(i, pivot);
++            diagonal.push(householder::clear_column_unchecked(&mut packed, i, 0, None));
++        }
+     }
+     let mut r = packed.rows(0, width).upper_triangle();
+     r.set_partial_diagonal(diagonal.iter().map(|z| Complex64::from(z.norm())));
+--- a/crates/quantsim_core/examples/vqe_energy_probe.rs
++++ b/crates/quantsim_core/examples/vqe_energy_probe.rs
+@@ -228,6 +228,7 @@
+
+ fn main() {
+     match std::env::args().nth(1).as_deref() {
++        Some("profile-pivot") => return optimize::pivot_run(),
+         Some("optimize") => return optimize::run(false),
+         Some("auto") => return optimize::run_auto(plan::Outputs::EnergyGradient),
+         Some("auto-state") => return optimize::run_auto(plan::Outputs::EnergyGradientAndState),
+--- a/crates/quantsim_core/examples/vqe_energy_probe/optimize.rs
++++ b/crates/quantsim_core/examples/vqe_energy_probe/optimize.rs
+@@ -312,3 +312,19 @@
+         assert!(optimize_auto(7, plan::Outputs::EnergyGradientAndState).is_err());
+     }
+ }
++
++pub(super) fn pivot_run() {
++    ColumnMps::set_pivot_mode(&std::env::args().nth(2).unwrap());
++    let start = Instant::now();
++    let (trace, evaluations) = optimize(64, Method::FastAdjoint);
++    println!("solve,{},{}", start.elapsed().as_nanos(), evaluations);
++    ColumnMps::report_pivots();
++    for step in trace {
++        println!(
++            "step,{:016x},{:016x},{:016x}",
++            step.theta.to_bits(),
++            step.energy.to_bits(),
++            step.gradient.to_bits()
++        );
++    }
++}
+--- a/crates/quantsim_core/examples/vqe_energy_probe/adjoint.rs
++++ b/crates/quantsim_core/examples/vqe_energy_probe/adjoint.rs
+@@ -108,11 +108,13 @@
+     let mut sum = 0.;
+     for layer in (0..LAYERS).rev() {
+         for q in (0..n - 1).rev() {
+-            for s in [&mut state, &mut dual] {
++            for (is_adjoint, s) in [(false, &mut state), (true, &mut dual)] {
+                 if q % 2 == 0 {
+                     s.apply_rung(q / 2, &cz);
+                 } else if factored_cz {
++                    ColumnMps::observe_pivots(is_adjoint);
+                     s.apply_leg_cz_left(q / 2, bit(q)).unwrap();
++                    ColumnMps::observe_pivots(false);
+                 } else {
+                     s.apply_leg(q / 2, bit(q), &cz).unwrap();
+                 }
