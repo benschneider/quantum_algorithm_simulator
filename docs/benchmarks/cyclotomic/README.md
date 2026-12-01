@@ -27,6 +27,8 @@ cargo test --offline --locked --manifest-path crates/quantsim_core/Cargo.toml --
 
 After H on every zero-initialized wire, each amplitude has the same magnitude. Walking back through the section transforms each T operand into a parity mask over the final output bits. The number of satisfied masks modulo eight selects one of eight signed complex amplitudes. The probe packs up to 64 parities per word and precomputes the contribution of each address byte. Full export reuses the high-byte contribution across neighboring addresses for a single packed word. At 21 wires and four rounds, the 44 phase terms require three 256-word lookup tables (6 KiB of table payload). The dictionary uses 8 MiB of basis labels plus its palette.
 
+Sandeep Koranne studied a related storage problem in finite-difference matrices with few distinct nonzero coefficients. His MinSpM representation uses a hash tailored to the sparsity pattern to retrieve coefficients by position. Quantsim’s phase section has full support and uses circuit-derived parities to select among eight phases. Both exploit repeated values to reduce lookup storage. [Koranne, *Sparse Matrix Representations Using Minimal Perfect Hashing*, Sparse Days 2025, slides 5–10](https://sparsedays.cerfacs.fr/wp-content/uploads/sites/72/2025/06/SKORANNE_SPARSEDAYS_2025_MINSPM.pdf#page=5)
+
 | Wires | Rounds | Index | Build µs | One lookup ns | Batch of 1,024 µs | Full export ms |
 |---:|---:|---|---:|---:|---:|---:|
 | 16 | 2 | section | 4.42 | 1.74 | 1.71 | 0.115 |
@@ -48,7 +50,7 @@ Run `python3 docs/benchmarks/cyclotomic/phase_lookup.py` from the repository roo
 
 ## Automatic editor stepping
 
-The full-state editor (through 21 wires) recognizes zero input prepared with one built-in H per wire, including preparation spread across disjoint H columns. It indexes the following whole columns of built-in quarter-turn ZPow (T) and CX gates. At a column containing H or another unsupported operation it exports the phase amplitudes and runs that entire column and the selected tail with the dense engine. Each selection examines the current authored prefix anew. Explicit matrices take their authored semantics. Wider compact readouts use their existing planner.
+The full-state editor (through 21 wires) recognizes zero input prepared with one built-in H per wire, including preparation spread across disjoint H columns. It indexes the following whole columns of T, S, Z, T† and CX gates. The original benchmark below uses T and CX. At a column containing H or another unsupported operation it exports the phase amplitudes and runs that entire column and the selected tail with the dense engine. Each selection examines the current authored prefix anew. Explicit matrices take their authored semantics. Wider compact readouts use their existing planner.
 
 | 21 wires, 4 rounds | Previous editor (ms) | Automatic phase prefix (ms) |
 |---|---:|---:|
@@ -61,3 +63,21 @@ The full-state editor (through 21 wires) recognizes zero input prepared with one
 Measured via the native editor's timestep-selection message, including prefix evolution, full amplitude export, state validation, and readout preparation. Window painting and verification dumps were outside the timer. Each build ran three trials per seed on the same 15 fixtures (16 and 21 wires). The two workers used the same harness and ran sequentially with one Rayon thread, alternating order. Every selected state's full vector was checked against Qulacs complex128 on the first trial for each build and seed, with no phase alignment. The maximum absolute error for the new path was 6.69e-11 within the phase section and 3.30e-10 after handoff. [Individual timings and errors](editor-stepping.csv)
 
 To replay the comparison, compile [the same native worker](editor_worker.rs) against the baseline and current core/UI crates in release mode. Build the release `cyclotomic_dictionary` core example for the fixture generator. From the repository root, run `python3 docs/benchmarks/cyclotomic/editor_steps.py BASELINE_WORKER CURRENT_WORKER` with NumPy and Qulacs installed.
+
+### Mixed phase gates through the H handoff
+
+The index weights each active parity by 1 for T, 2 for S, 4 for Z and −1 for T†, then takes the sum modulo eight. The editor recognizes built-in S (`SqrtZ`), Z, and `ZPow` with the exact exponents 0.25, 0.5, 1 and −0.25. A packed group containing only T gates still needs just one population count.
+
+The mixed replay cycles T, S, Z and T† through the original phase-gate positions, keeping the same shuffled wires, CX pairs, depths and seeds. Both workers use the same harness. The baseline uses the T/CX index from commit `1082f11`. Each cell is the median of nine native timestep selections across three seeds and three trials per seed.
+
+| Selection on 21 qubits, 4 rounds | Previous editor (ms) | Extended index (ms) | Speedup |
+|---|---:|---:|---:|
+| Last mixed phase column | 268.9 | 30.5 | 8.8× |
+| Last CX in the section | 289.1 | 29.3 | 9.9× |
+| Appended H | 284.0 | 25.2 | 11.3× |
+| Following CX | 284.6 | 27.7 | 10.3× |
+| Back to last CX in the section | 287.4 | 28.1 | 10.2× |
+
+Across all 15 mixed fixtures, the full vectors at the five selections agreed with Qulacs 0.6.14 complex128 to a maximum absolute error of 6.69e-11 inside the section and 3.30e-10 at the H and following CX, without global phase alignment. At the H, the speedups for 16 qubits at 2, 4 and 8 rounds were 5.2×, 7.4× and 11.9×. At 21 qubits and 2 rounds the speedup was 7.5×. To replay, add `--mixed` to the command above. The CSV retains the original checkpoint name `last-t` for the last mixed phase column. [Mixed trials and errors](editor-stepping-mixed.csv)
+
+Repeating the original T-only sweep with the same binaries gave 29.6 → 29.5 ms at the last CX and 27.3 → 29.1 ms at the H on 21 qubits and four rounds. [T-only control trials](editor-stepping-t-control.csv)

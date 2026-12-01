@@ -17,6 +17,9 @@ fn main() {
         let (gate, params) = match f[1] {
             "H" => (Gate::H, vec![]),
             "T" => (Gate::ZPow, vec![0.25]),
+            "S" => (Gate::SqrtZ, vec![]),
+            "Z" => (Gate::Z, vec![]),
+            "Tdag" => (Gate::ZPow, vec![-0.25]),
             "CX" => (Gate::CX, vec![]),
             _ => panic!(),
         };

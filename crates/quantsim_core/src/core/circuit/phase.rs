@@ -1,18 +1,46 @@
 use super::Circuit;
-use crate::core::types::{Gate, Param, QubitPrep};
+use crate::core::types::{Gate, Operation, Param, QubitPrep};
 use num_complex::Complex32;
 
 /// A uniform-magnitude phase index in final wire coordinates for full editor readout.
 pub struct PhaseIndex {
-    // In each group of at most 64 T gates, bit j is the parity controlling T_j.
-    // A byte of the address contributes a precomputed XOR to these parities.
-    groups: Vec<Vec<[u64; 256]>>,
+    groups: Vec<PhaseGroup>,
     phases: [Complex32; 8],
     dimension: usize,
 }
 
+struct PhaseGroup {
+    // Each bit is one gate's parity. Each byte of the address contributes an XOR.
+    tables: Vec<[u64; 256]>,
+    // Bit planes of the gates' exponents in units of pi/4, modulo eight.
+    weights: [u64; 3],
+}
+
+impl PhaseGroup {
+    fn exponent(&self, parities: u64) -> usize {
+        let [ones, twos, fours] = self.weights;
+        if twos | fours == 0 {
+            // Every used parity has unit weight in a T-only group.
+            return parities.count_ones() as usize;
+        }
+        ((parities & ones).count_ones()
+            + 2 * (parities & twos).count_ones()
+            + 4 * (parities & fours).count_ones()) as usize
+    }
+}
+
+fn phase_weight(op: &Operation) -> Option<u8> {
+    match (&op.id, op.qubits.as_slice(), op.params.as_slice()) {
+        (Gate::ZPow, [_], [Param::Scalar(0.25)]) => Some(1),
+        (Gate::SqrtZ, [_], []) | (Gate::ZPow, [_], [Param::Scalar(0.5)]) => Some(2),
+        (Gate::Z, [_], []) | (Gate::ZPow, [_], [Param::Scalar(1.0)]) => Some(4),
+        (Gate::ZPow, [_], [Param::Scalar(-0.25)]) => Some(7),
+        _ => None,
+    }
+}
+
 impl PhaseIndex {
-    /// Recognize a uniform H preparation and the following complete T/CX columns.
+    /// Recognize a uniform H preparation and complete columns of T, S, Z, T† and CX.
     /// Returns the exclusive end of the indexed prefix. Examines only selected steps.
     pub fn prefix(c: &Circuit, step_count: usize) -> Option<(Self, usize)> {
         let n = c.num_qubits;
@@ -52,9 +80,12 @@ impl PhaseIndex {
                 if op.matrix.is_some() {
                     return false;
                 }
-                match (&op.id, op.qubits.as_slice(), op.params.as_slice()) {
-                    (Gate::CX, [_, _], []) | (Gate::ZPow, [_], [Param::Scalar(0.25)]) => {}
-                    _ => return false,
+                if !matches!(
+                    (&op.id, op.qubits.as_slice(), op.params.as_slice()),
+                    (Gate::CX, [_, _], [])
+                ) && phase_weight(op).is_none()
+                {
+                    return false;
                 }
                 op.qubits.iter().all(|&q| {
                     if q as usize >= n || used & (1 << q) != 0 {
@@ -78,19 +109,22 @@ impl PhaseIndex {
         let mut terms = Vec::new();
         for op in steps[start..end].iter().rev().flat_map(|s| s.iter().rev()) {
             let q = op.qubits[0] as usize;
-            match op.id {
-                Gate::CX => wires[op.qubits[1] as usize] ^= wires[q],
-                Gate::ZPow => terms.push(wires[q]),
-                _ => unreachable!("validated phase operation"),
+            if op.id == Gate::CX {
+                wires[op.qubits[1] as usize] ^= wires[q];
+            } else {
+                terms.push((
+                    wires[q],
+                    phase_weight(op).expect("validated phase operation"),
+                ));
             }
         }
         let groups = terms
             .chunks(64)
             .map(|group| {
-                (0..n.div_ceil(8))
+                let tables = (0..n.div_ceil(8))
                     .map(|byte| {
                         let masks: [u64; 8] = std::array::from_fn(|b| {
-                            group.iter().enumerate().fold(0, |acc, (j, &m)| {
+                            group.iter().enumerate().fold(0, |acc, (j, &(m, _))| {
                                 acc | ((((m >> (8 * byte + b)) & 1) as u64) << j)
                             })
                         });
@@ -100,7 +134,13 @@ impl PhaseIndex {
                         }
                         table
                     })
-                    .collect()
+                    .collect();
+                let weights = std::array::from_fn(|bit| {
+                    group.iter().enumerate().fold(0, |mask, (j, &(_, weight))| {
+                        mask | (u64::from((weight >> bit) & 1) << j)
+                    })
+                });
+                PhaseGroup { tables, weights }
             })
             .collect();
         let h = std::f64::consts::FRAC_1_SQRT_2;
@@ -128,9 +168,10 @@ impl PhaseIndex {
 
     /// Export all complex amplitudes in basis order.
     pub fn materialize(&self) -> Vec<Complex32> {
-        let [tables] = self.groups.as_slice() else {
+        let [group] = self.groups.as_slice() else {
             return (0..self.dimension).map(|i| self.at(i)).collect();
         };
+        let tables = &group.tables;
         let mut values = Vec::with_capacity(self.dimension);
         for base in (0..self.dimension).step_by(256) {
             let mut high = base >> 8;
@@ -140,7 +181,7 @@ impl PhaseIndex {
                 high >>= 8;
             }
             for &low in &tables[0][..256.min(self.dimension - base)] {
-                values.push(self.phases[((fixed ^ low).count_ones() & 7) as usize]);
+                values.push(self.phases[group.exponent(fixed ^ low) & 7]);
             }
         }
         values
@@ -156,14 +197,14 @@ impl PhaseIndex {
         let exponent: usize = self
             .groups
             .iter()
-            .map(|tables| {
+            .map(|group| {
                 let mut address = index;
                 let mut parities = 0;
-                for table in tables {
+                for table in &group.tables {
                     parities ^= table[address & 255];
                     address >>= 8;
                 }
-                parities.count_ones() as usize
+                group.exponent(parities)
             })
             .sum();
         self.phases[exponent & 7]
@@ -173,7 +214,6 @@ impl PhaseIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::types::Operation;
 
     fn fixture() -> Circuit {
         let mut c = Circuit::new(3);
@@ -216,6 +256,47 @@ mod tests {
             (4, 2)
         );
         assert!(result.final_state_vector.is_none());
+    }
+
+    #[test]
+    fn weighted_phases_match_dense_across_packed_groups_and_handoff() {
+        let mut c = Circuit::new(9);
+        c.steps.push(
+            (0..9)
+                .map(|q| Operation::new(Gate::H, vec![q], vec![]))
+                .collect(),
+        );
+        for round in 0..12 {
+            c.steps.push(vec![
+                Operation::new(Gate::SqrtZ, vec![0], vec![]),
+                Operation::new(Gate::ZPow, vec![1], vec![-0.25]),
+                Operation::new(Gate::Z, vec![2], vec![]),
+                Operation::new(Gate::ZPow, vec![3], vec![0.25]),
+                Operation::new(Gate::ZPow, vec![4], vec![0.5]),
+                Operation::new(Gate::ZPow, vec![8], vec![1.0]),
+            ]);
+            c.steps
+                .push(vec![Operation::new(Gate::CX, vec![8, round % 8], vec![])]);
+        }
+        let end = c.steps.len();
+        c.steps.push(vec![Operation::new(Gate::H, vec![8], vec![])]);
+        for step in [3, end, end + 1] {
+            let (index, stop) = PhaseIndex::prefix(&c, step).unwrap();
+            assert_eq!(stop, step.min(end));
+            let dense = c
+                .run_prefix(step, &Default::default())
+                .final_state_vector
+                .unwrap();
+            let readout = c.run_readout_prefix(step).final_state_vector.unwrap();
+            for (i, (&a, b)) in readout.iter().zip(dense).enumerate() {
+                assert!((a - b).norm() < 2e-7, "step {step}, basis {i}");
+                if step == stop {
+                    assert_eq!(index.amplitude(i), Some(a));
+                }
+            }
+        }
+        c.steps[end] = vec![Operation::new(Gate::ZPow, vec![1], vec![-0.250001])];
+        assert_eq!(PhaseIndex::prefix(&c, end + 1).unwrap().1, end);
     }
 
     #[test]

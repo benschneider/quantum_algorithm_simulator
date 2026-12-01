@@ -314,7 +314,7 @@ impl Circuit {
         self.run_prefix(self.steps.len(), opts)
     }
 
-    /// Full dense editor readout, with a uniform T/CX prefix materialized once
+    /// Full dense editor readout, with a uniform phase/CX prefix materialized once
     /// before running the remaining selected columns through the dense engine.
     pub fn run_readout_prefix(&self, step_count: usize) -> RunResult {
         let opts = RunOptions::default();
