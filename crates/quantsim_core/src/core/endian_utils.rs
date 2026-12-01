@@ -32,26 +32,46 @@ pub fn to_sparse_little_endian(matrix: &DMatrix<ComplexF32>) -> Result<CsrMatrix
     if rows != cols {
         return Err("Matrix must be square".into());
     }
-    let n = rows as usize;
+    let n = rows;
     if !n.is_power_of_two() {
         return Err(format!("Matrix dimension {} must be a power of 2 for qubit systems", n).into());
     }
-    
-    // Create a new dense matrix for the little-endian layout.
-    let mut little_matrix = DMatrix::<ComplexF32>::zeros(rows, cols);
-    let bit_reverse_map = bit_reverse(n.trailing_zeros() as usize);
 
-    // Permute the big-endian matrix into the little-endian dense matrix.
-    for r in 0..rows {
-        for c in 0..cols {
-            let rev_r = bit_reverse_map[r];
-            let rev_c = bit_reverse_map[c];
-            little_matrix[(rev_r, rev_c)] = matrix[(r, c)];
+    // Count in source row coordinates, scanning nalgebra's contiguous columns.
+    let mut row_cursors = vec![0; n];
+    for column in matrix.as_slice().chunks_exact(n) {
+        for (row, &value) in column.iter().enumerate() {
+            if value != ComplexF32::default() {
+                row_cursors[row] += 1;
+            }
         }
     }
 
-    // Convert the now-correct little-endian dense matrix to a sparse format.
-    Ok(CsrMatrix::from(&little_matrix))
+    let reversed = bit_reverse(n.trailing_zeros() as usize);
+    let mut offsets = Vec::with_capacity(n + 1);
+    let mut nnz = 0;
+    for &source_row in &reversed {
+        offsets.push(nnz);
+        let count = row_cursors[source_row];
+        row_cursors[source_row] = nnz;
+        nnz += count;
+    }
+    offsets.push(nnz);
+
+    // Visiting output columns in order makes the entries of every CSR row sorted.
+    let mut indices = vec![0; nnz];
+    let mut values = vec![ComplexF32::default(); nnz];
+    for (out_col, &source_col) in reversed.iter().enumerate() {
+        for (source_row, &value) in matrix.column(source_col).iter().enumerate() {
+            if value != ComplexF32::default() {
+                let slot = &mut row_cursors[source_row];
+                indices[*slot] = out_col;
+                values[*slot] = value;
+                *slot += 1;
+            }
+        }
+    }
+    Ok(CsrMatrix::try_from_csr_data(n, n, offsets, indices, values)?)
 }
 
 /// Builds a controlled gate matrix in big-endian ordering using the given single-qubit target gate.
@@ -85,4 +105,48 @@ pub fn is_unitary(matrix: &DMatrix<Complex<f32>>) -> (bool, f32) {
     let diff = product - identity;
     let norm = diff.norm();
     (norm < 1e-6, norm)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check_against_dense_permutation(matrix: &DMatrix<ComplexF32>) {
+        let n = matrix.nrows();
+        let reversed = bit_reverse(n.trailing_zeros() as usize);
+        let little = DMatrix::from_fn(n, n, |r, c| matrix[(reversed[r], reversed[c])]);
+        let expected = CsrMatrix::from(&little);
+        let actual = to_sparse_little_endian(matrix).unwrap();
+        assert_eq!(actual.row_offsets(), expected.row_offsets());
+        assert_eq!(actual.col_indices(), expected.col_indices());
+        let bits = |v: &ComplexF32| (v.re.to_bits(), v.im.to_bits());
+        assert!(actual.values().iter().map(bits).eq(expected.values().iter().map(bits)));
+    }
+
+    #[test]
+    fn direct_rows_match_dense_permutation_including_empty_rows_and_exact_values() {
+        let mut sparse = DMatrix::zeros(8, 8);
+        sparse[(1, 6)] = ComplexF32::new(-2.0, 0.25);
+        sparse[(1, 2)] = ComplexF32::new(-0.0, f32::from_bits(1));
+        sparse[(6, 5)] = ComplexF32::new(f32::from_bits(0x7fc0_1234), -0.0);
+        sparse[(6, 2)] = ComplexF32::new(-0.0, 0.0);
+        check_against_dense_permutation(&sparse);
+        check_against_dense_permutation(&DMatrix::zeros(8, 8));
+        check_against_dense_permutation(&DMatrix::identity(1, 1));
+        check_against_dense_permutation(&DMatrix::from_fn(16, 16, |r, c| {
+            ComplexF32::new(r as f32, c as f32 - 0.5)
+        }));
+    }
+
+    #[test]
+    fn direct_rows_reject_invalid_dimensions() {
+        for (rows, cols, error) in [
+            (2, 4, "Matrix must be square"),
+            (0, 0, "Matrix dimension 0 must be a power of 2 for qubit systems"),
+            (3, 3, "Matrix dimension 3 must be a power of 2 for qubit systems"),
+        ] {
+            let matrix = DMatrix::zeros(rows, cols);
+            assert_eq!(to_sparse_little_endian(&matrix).unwrap_err().to_string(), error);
+        }
+    }
 }

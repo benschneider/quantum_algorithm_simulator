@@ -2,6 +2,8 @@
 
 [Solver selection and measured crossovers](solver-selection.md) lists the active dispatch rules, their source files, and the QDD, MPS and VQE benchmark results.
 
+[Loading sparse custom gates](sparse-custom-gates/README.md) compares direct sparse-row construction with dense matrix reordering, including JSON decode, first-run time and peak memory.
+
 [Seeded random-circuit sweep](random-wide.md) compares runtime, peak process memory, and readout accuracy from 24 to 30,000 qubits on scrambled Clifford circuits and local non-Clifford circuits. It also includes the 24-qubit Ising rerun.
 
 The paired-site Bell lookup benchmark times 4,096 public amplitude queries on the linked T-decorated Bell circuit. At 64 and 512 qubits the support check reduced uniform-random lookup batches from 3.43 and 26.15 ms to 0.047 and 0.048 ms. Fully supported batches took 4.6% and 5.1% longer. Values are medians of 12 release runs per build, alternating build order, with one warm-up batch per case and addresses prepared before timing. Seed 53 reproduced all amplitudes and ordered shots against the pre-check build at `2e1c64a`. [Raw trials](paired-site-bell-lookup.csv) · [Benchmark source](../../crates/quantsim_core/examples/paired_site_lookup.rs)
