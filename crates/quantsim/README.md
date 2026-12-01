@@ -93,9 +93,9 @@ When targeting WASM, you can also access the UI components:
 
 ```rust
 #[cfg(target_arch = "wasm32")]
-use quantsim::ui;
-
-// UI components available for custom web applications
+fn create_editor() -> quantsim::ui::QCSimApp {
+    quantsim::ui::QCSimApp::default()
+}
 ```
 
 ## Features

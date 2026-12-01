@@ -17,7 +17,7 @@
 //! This crate re-exports the main components of the quantsim ecosystem:
 //!
 //! - [`core`] - The core quantum circuit simulation library
-//! - [`ui`] - The graphical user interface crate (re-exported when built for `wasm32`)
+//! - `quantsim::ui` - The graphical user interface crate (re-exported when built for `wasm32`)
 
 /// Core quantum circuit simulation library
 pub mod core {
