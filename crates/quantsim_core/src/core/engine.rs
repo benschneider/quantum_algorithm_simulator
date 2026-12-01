@@ -260,15 +260,19 @@ impl QuantumState {
                 && !log::log_enabled!(log::Level::Debug)
                 && u.ncols() == 4
                 && u.row_offsets() == [0, 1, 2, 3, 4]
-                && u.values().iter().all(|&v| v == Complex::new(1.0, 0.0))
             {
                 // Inspect the prepared matrix: an explicit override can carry any gate ID.
+                let one = Complex::new(1.0, 0.0);
                 match u.col_indices() {
-                    [0, 1, 3, 2] => {
+                    [0, 1, 2, 3] if u.values() == [one, one, one, -one] => {
+                        self.apply_cz(low, high);
+                        return;
+                    }
+                    [0, 1, 3, 2] if u.values() == [one; 4] => {
                         self.apply_cx(low, high, true);
                         return;
                     }
-                    [0, 3, 2, 1] => {
+                    [0, 3, 2, 1] if u.values() == [one; 4] => {
                         self.apply_cx(low, high, false);
                         return;
                     }
@@ -281,6 +285,27 @@ impl QuantumState {
         for other_q_state in OtherQubitStateIterator::new(n_qubits, qubits) {
             for (index, amplitude) in subspace.transform(&self.state_vector, other_q_state) {
                 self.state_vector[index] = amplitude;
+            }
+        }
+    }
+
+    // Only |11> changes sign. The identity rows still use dense_entry so signed
+    // zeros and nonfinite inputs match the general matrix path.
+    fn apply_cz(&mut self, low: usize, high: usize) {
+        let stride = 1 << low;
+        for block in self.state_vector.as_mut_slice().chunks_exact_mut(2 << high) {
+            let (lower, upper) = block.split_at_mut(1 << high);
+            for z in lower {
+                *z = Self::dense_entry(*z);
+            }
+            for pair in upper.chunks_exact_mut(2 * stride) {
+                let (fixed, negated) = pair.split_at_mut(stride);
+                for z in fixed {
+                    *z = Self::dense_entry(*z);
+                }
+                for z in negated {
+                    *z = Self::dense_entry(-*z);
+                }
             }
         }
     }
@@ -341,7 +366,6 @@ impl QuantumState {
     /// Within each block, the amplitudes in a pair differ only in the target bit.
     /// Copy both inputs before replacing either one.
     fn apply_one_qubit_gate(&mut self, matrix: &CsrMatrix<Complex<f32>>, qubit: usize) {
-        let rows = [matrix.row(0), matrix.row(1)];
         let stride = 1 << qubit;
         // A full 2x2 CSR matrix stores both columns of each row in order.
         // Load its coefficients once for the whole state vector.
@@ -359,6 +383,12 @@ impl QuantumState {
             } else {
                 self.apply_full_pairs(stride, |x, y| (a * x + b * y, c * x + d * y));
             }
+            return;
+        }
+        let rows = [matrix.row(0), matrix.row(1)];
+        if rows[0].col_indices() == [0] && rows[1].col_indices() == [1] {
+            let (a, d) = (rows[0].values()[0], rows[1].values()[0]);
+            self.apply_full_pairs(stride, |x, y| (a * x, d * y));
             return;
         }
         for chunk in self
@@ -642,7 +672,15 @@ mod tests {
         };
         let rx = rotation(vec![real, -imag, -imag, real]);
         let ry = rotation(vec![real, -real, real, real]);
-        for matrix in [dense, swap, rx, ry] {
+        let diagonal = CsrMatrix::try_from_csr_data(
+            2,
+            2,
+            vec![0, 1, 2],
+            vec![0, 1],
+            vec![real + imag, real - imag],
+        )
+        .unwrap();
+        for matrix in [dense, swap, rx, ry, diagonal] {
             for q in 0..input.num_qubits {
                 let mut expected = DVector::zeros(input.state_vector.len());
                 for base in (0..expected.len()).filter(|i| i & (1 << q) == 0) {
@@ -656,17 +694,20 @@ mod tests {
     }
 
     #[test]
-    fn cx_permutations_and_matrix_overrides_match_sparse_rows() {
+    fn cx_cz_and_matrix_overrides_match_sparse_rows() {
         let mut input = QuantumState::new(5);
         for (i, z) in input.state_vector.iter_mut().enumerate() {
             *z = Complex::new(i as f32 / 32.0, -(i as f32) / 64.0);
         }
         input.state_vector[3] = Complex::new(f32::INFINITY, 1.0);
         input.state_vector[6] = Complex::new(-0.0, f32::from_bits(1));
-        for columns in [[0, 1, 3, 2], [0, 3, 2, 1]] {
+        for columns in [[0, 1, 3, 2], [0, 3, 2, 1], [0, 1, 2, 3]] {
             for coefficient in [1.0, -1.0] {
                 let mut values = vec![Complex::new(1.0, 0.0); 4];
                 values[0].re = coefficient;
+                if columns == [0, 1, 2, 3] {
+                    values[3].re = -1.0;
+                }
                 let matrix = CsrMatrix::try_from_csr_data(
                     4,
                     4,

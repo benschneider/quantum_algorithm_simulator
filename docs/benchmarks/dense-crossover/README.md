@@ -79,3 +79,33 @@ On the 21-qubit, eight-round workload (168 rotations and 80 CX gates), the nativ
 A separate gate-by-gate replay on seed 53 measured 1,591 ms in CX before and 169 ms after recognizing its prepared permutation matrix. Rotations went from 657 ms to 553 ms using the real or purely imaginary parts of their coefficients directly. The editor still validates and prepares the same full readout. Every before/after amplitude matched byte for byte on all three eight-round circuits, with maximum absolute error 1.96e-9 against the independent Qulacs vectors. The dense runner also reproduced all 1,024 shots per circuit in order with RNG seed 314159.
 
 The optimized dense path moved the native grouped selection cutoff to 1/16 (6.25%) of estimated dense work. Forced-route checks at two, three, four and eight rounds on the same three seeds and two widths agreed with the new selection at 23 of 24 checkpoints. At 20 qubits, seed 103 and two rounds, grouped took 110 ms and dense took 102 ms. Those crossover measurements are one run per route per checkpoint. [Crossover and full-vector accuracy](dense-kernel-crossover.csv)
+
+## Mixed rotations and controlled gates at 21 qubits
+
+Starting at the first gate in each family, replace every fourth rotation with Rz and every fourth CX with CZ. Apply each change separately and together. All variants reuse the eight-round fixtures' original wire pairs, orientations, angles and gate order. Each has 248 gates on 21 qubits. Base seeds are 53, 103 and 197. The local checkpoint is `d823ff9`.
+
+| Gate replacements | Quantsim auto (ms) | Forced dense (ms) | Qulacs (ms) |
+|---|---:|---:|---:|
+| Original control | 661 | 659 | 684 |
+| 42 rotations to Rz | 694 | 698 | 631 |
+| 20 CX to CZ | 967 | 966 | 681 |
+| Both | 1,002 | 998 | 635 |
+
+Medians cover three trials per seed. Run order rotates within each seed. Each single-threaded release run starts from zero and produces the full editor readout. Qulacs 0.6.14 includes vector export, conversion and the same Rust readout preparation. Fixture construction, painting and accuracy checks are outside the timers. Auto chose dense on all variants. A forced grouped check of the combined variant took a median 2,636 ms (one run per seed). Auto and forced dense matched byte for byte on every final vector. The largest absolute amplitude difference between auto and Qulacs was 2.16e-9 without phase alignment. [Per-trial results](mixed-gate-trials.csv)
+
+Separate gate-by-gate profiles replayed the original and combined variants once per seed. CX uses direct swaps while CZ falls through to the generic sparse matrix multiply. Replacing 20 CX with CZ alone added 306 ms to the median auto time. [Per-family profiles](mixed-gate-profile.csv)
+
+## Dense diagonal gate kernels
+
+The prepared CZ matrix now takes a direct sign-change path. A one-wire matrix with one diagonal entry per row, including Rz, multiplies each member of an amplitude pair by its own coefficient. Both paths retain the existing signed-zero and nonfinite handling.
+
+| 21 qubits, eight rounds | Checkpoint (ms) | CZ path alone (ms) | CZ and diagonal one-wire paths (ms) | Qulacs (ms) |
+|---|---:|---:|---:|---:|
+| Original Rx/Ry/CX | 658 | 661 | 659 | 690 |
+| Replace 42 rotations with Rz | 753 | 753 | 700 | 692 |
+| Replace 20 CX with CZ | 1,091 | 648 | 645 | 734 |
+| Both replacements | 1,107 | 742 | 683 | 697 |
+
+The table shows the follow-up pass (trial 3), one single-threaded editor run per seed and implementation, taking the median over seeds. It includes evolution and full readout preparation with the same timing boundaries as the preceding comparison. In the initial nine measurements per variant (trials 0–2), elapsed times varied widely, including on the original control. The median paired runtime reduction for the combined circuit was 33% in that series and 38% in the follow-up. All trials are retained. [Individual measurements](diagonal-kernel-trials.csv)
+
+Gate-by-gate replay of the combined circuit measured a median of 436 ms before and 26 ms after for its 20 CZ operations, and 195 ms before and 119 ms after for its 42 Rz operations. Whole-editor timings and gate profiles were collected separately. Every final amplitude matched the checkpoint byte for byte on all twelve distinct inputs, and the largest absolute discrepancy against Qulacs was 2.16e-9. All 1,024 ordered shots per input matched with RNG seed 314159. [Gate profiles](diagonal-kernel-profile.csv)
