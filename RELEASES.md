@@ -1,6 +1,6 @@
 # Quantum Algorithm Simulator releases
 
-## 0.4.4 (unreleased)
+## 0.4.4
 
 - Custom-gate JSON supports sparse rows alongside the editable row and saved column-major layouts. Sparse export reduced the 4,096-row benchmark circuit to 498,291 bytes and preserved all 8,192 output amplitudes. [File size, decode time and peak memory](docs/benchmarks/sparse-custom-gates/README.md#sparse-json-on-the-same-4096--4096-gate)
 - Dense one- and multi-qubit gate updates preserve small finite amplitudes through intermediate steps and final readout.
