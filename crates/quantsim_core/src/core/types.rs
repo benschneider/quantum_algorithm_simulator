@@ -5,57 +5,11 @@
 //! - quantum circuits, gates, and simulation states.
 use nalgebra::{Complex, DMatrix, OMatrix, U2, U4, U8};
 use nalgebra_sparse::csr::CsrMatrix;
-use serde::{de::Error, Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use strum::EnumIter;
 
-/// Reads both the row arrays used in circuit templates and nalgebra's saved matrix format.
-fn deserialize_complex_matrix<'de, D>(deserializer: D) -> Result<DMatrix<Complex<f32>>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Coefficient {
-        Real(f32),
-        Complex(Complex<f32>),
-    }
-
-    #[derive(Deserialize)]
-    #[serde(untagged, expecting = "matrix rows or [column-major coefficients, rows, columns]")]
-    enum MatrixData {
-        ColumnMajor(Vec<Complex<f32>>, usize, usize),
-        Rows(Vec<Vec<Coefficient>>),
-    }
-
-    match MatrixData::deserialize(deserializer)? {
-        MatrixData::ColumnMajor(values, rows, cols) => {
-            if rows.checked_mul(cols) != Some(values.len()) {
-                return Err(D::Error::custom(
-                    "matrix dimensions do not match coefficient count",
-                ));
-            }
-            Ok(DMatrix::from_vec(rows, cols, values))
-        }
-        MatrixData::Rows(rows) => {
-            let nrows = rows.len();
-            let ncols = rows.first().map_or(0, Vec::len);
-            if rows.iter().any(|row| row.len() != ncols) {
-                return Err(D::Error::custom(
-                    "all rows must have the same number of columns",
-                ));
-            }
-            if ncols == 0 {
-                return Ok(DMatrix::zeros(0, 0));
-            }
-            let values = rows.into_iter().flatten().map(|value| match value {
-                Coefficient::Real(re) => Complex::new(re, 0.0),
-                Coefficient::Complex(c) => c,
-            });
-            Ok(DMatrix::from_row_iterator(nrows, ncols, values))
-        }
-    }
-}
+mod matrix_json;
 
 /// A 2x2 complex matrix, typically used for single-qubit gates.
 pub type CMat2 = [[Complex<f32>; 2]; 2];
@@ -103,7 +57,7 @@ pub enum Param {
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub enum GateMatrix {
     /// A dense, big-endian matrix, suitable for user-facing definitions.
-    BigEndian(#[serde(deserialize_with = "deserialize_complex_matrix")] DMatrix<Complex<f32>>),
+    BigEndian(#[serde(deserialize_with = "matrix_json::deserialize")] DMatrix<Complex<f32>>),
     /// A sparse, little-endian matrix, required for the simulation engine.
     LittleEndian(CsrMatrix<Complex<f32>>),
 }

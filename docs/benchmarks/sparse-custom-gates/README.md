@@ -72,3 +72,22 @@ To replay on macOS, build the release probe at `441d9ae`, keep a copy of the bin
 ```sh
 python3 docs/benchmarks/sparse-custom-gates/profile-decoder.py /path/to/production/sparse_gate_load /path/to/profiled/sparse_gate_load gate.json
 ```
+
+### Streaming the two matrix JSON layouts
+
+The decoder appends coefficients to the buffer that backs the final matrix as it reads JSON. The saved layout supplies column-major data followed by dimensions and can use the buffer immediately. For editable rows, the decoder validates each row width and reorders the buffer in place. Square matrices use a tiled transpose. Rectangular matrices use one visited bit per coefficient for permutation cycles.
+
+| 4,096 × 4,096 gate | JSON size | Previous decode | Streaming decode | Speedup | Peak process RSS, previous → streaming |
+|---|---:|---:|---:|---:|---:|
+| Editable rows | 32.4 MiB | 585.1 ms | 236.4 ms | 2.47× | 871.9 → 164.7 MiB |
+| Saved column-major | 160.2 MiB | 2,081.3 ms | 562.4 ms | 3.70× | 2,863.7 → 292.7 MiB |
+
+Both files contain the same 12-qubit `mix4` gate and initial state. The saved layout encodes every zero as a complex pair. Each figure is a median over eight fresh native release processes per build and layout on an Apple M1 Max, with alternating order. Timing starts with the file already read into a string and includes decoding and loading the circuit. Peak RSS includes the string and the resulting 128 MiB matrix. Gate execution and writing the output were separate correctness runs.
+
+Every one of the 8,192 output complex32 amplitudes matched byte for byte across both builds and both layouts, including the archived result from the direct sparse-row benchmark. The compatibility suite covers square and rectangular matrices, empty shapes, malformed inputs, and floating-point edge cases. [Streaming decoder](../../../crates/quantsim_core/src/core/types/matrix_json.rs) · [Compatibility tests](../../../crates/quantsim_core/tests/matrix_json.rs) · [Raw timing and memory samples](streaming-trials.csv)
+
+For replay, build the updated `sparse_gate_load` example against the previous decoder at `3d0cccb` and the streaming decoder. Copy the updated example into the baseline checkout for its `resave` command. The [driver](compare-decoders.py) generates the editable fixture, writes the saved fixture with the normal circuit serializer, times both, and compares all four amplitude outputs.
+
+```sh
+python3 docs/benchmarks/sparse-custom-gates/compare-decoders.py /path/to/previous/sparse_gate_load /path/to/streaming/sparse_gate_load
+```

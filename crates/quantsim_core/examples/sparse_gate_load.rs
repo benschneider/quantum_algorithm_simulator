@@ -153,10 +153,17 @@ fn load(path: &str, output: Option<&str>) -> Result<()> {
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
+        [mode, input, output] if mode == "resave" => {
+            let circuit: CircuitData = serde_json::from_reader(std::io::BufReader::new(File::open(input)?))?;
+            let mut writer = BufWriter::new(File::create(output)?);
+            serde_json::to_writer(&mut writer, &circuit)?;
+            writer.flush()?;
+            Ok(())
+        }
         [mode, path, width, family] if mode == "generate" => Fixture::new(width, family)?.write_json(path),
         [mode, width, family, path] if mode == "convert" => Fixture::new(width, family)?.convert(path),
         [mode, path, output] if mode == "load" => load(path, Some(output)),
         [mode, path] if mode == "decode" => load(path, None),
-        _ => Err("usage: generate FILE WIDTH FAMILY | convert WIDTH FAMILY OUTPUT | load FILE OUTPUT | decode FILE".into()),
+        _ => Err("usage: generate FILE WIDTH FAMILY | resave INPUT OUTPUT | convert WIDTH FAMILY OUTPUT | load FILE OUTPUT | decode FILE".into()),
     }
 }
