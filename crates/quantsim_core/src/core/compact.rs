@@ -6,6 +6,14 @@ use super::types::{Gate, Operation, Param};
 
 use std::collections::HashSet;
 
+// Budget for concurrent Complex64 factor buffers in an automatic grouped
+// retry. Native can fit a 26-wire factor alongside its input buffers.
+const MAX_GROUPED_RETRY_ENTRIES: usize = if cfg!(target_arch = "wasm32") {
+    1 << 24 // 256 MiB
+} else {
+    1 << 27 // 2 GiB
+};
+
 pub(super) fn gate_parameter(op: &Operation, registry: &GateRegistry) -> Result<f64, String> {
     let arity = registry
         .get_meta(&op.id)
@@ -176,7 +184,7 @@ pub struct CompactPlan<'a> {
 
 enum PlannedLayout {
     Bell(PairLayout),
-    Linear,
+    Linear(linear::ExecutionBudget),
 }
 
 impl Circuit {
@@ -242,11 +250,7 @@ impl Circuit {
             paired
                 .and_then(|p| p.finish(self.num_qubits))
                 .map(PlannedLayout::Bell)
-                .or_else(|| {
-                    chain
-                        .filter(|c| c.eligible())
-                        .map(|_| PlannedLayout::Linear)
-                })
+                .or_else(|| chain.and_then(|c| c.budget()).map(PlannedLayout::Linear))
         };
         let method = if clifford {
             CompactMethod::Stabilizer
@@ -294,10 +298,15 @@ impl Circuit {
         match self.plan_compact_prefix(depth) {
             Ok(plan) => plan.execute(),
             Err(error) => {
-                // On malformed input, backends may each have stopped earlier.
-                // Retain the existing runner's furthest diagnostic. Planning
-                // by itself returns the structural error without evolving.
-                let grouped = self.run_grouped_prefix(depth).err().unwrap_or(error);
+                self.validate_compact_input("Grouped")?;
+                // An unsupported gate can precede the structural error. Locate
+                // it without materializing an exponential factor just to report it.
+                let grouped = self
+                    .visit_compact_operations(depth, "Grouped", |op| {
+                        super::grouped::grouped_gate_parameter(op, &self.registry).map(|_| ())
+                    })
+                    .err()
+                    .unwrap_or(error);
                 Err(self.compact_error(depth, None, None, grouped))
             }
         }
@@ -325,14 +334,20 @@ impl CompactPlan<'_> {
                 Err(e) => product_error = Some(e),
             }
         }
+        let mut grouped_budget = None;
         if let Some(state) = self.paired_layout.and_then(|layout| match layout {
             PlannedLayout::Bell(p) => p.execute(self.circuit, self.depth),
-            PlannedLayout::Linear => linear::execute(self.circuit, self.depth),
+            PlannedLayout::Linear(budget) => {
+                if matches!(budget, linear::ExecutionBudget::Observed { .. }) {
+                    grouped_budget = Some(MAX_GROUPED_RETRY_ENTRIES);
+                }
+                linear::execute(self.circuit, self.depth, budget)
+            }
         }) {
             return Ok(CompactState::PairedSite(state));
         }
         self.circuit
-            .execute_grouped_prefix(self.depth, true)
+            .execute_grouped_prefix(self.depth, true, grouped_budget)
             .map(CompactState::Grouped)
             .map_err(|e| {
                 self.circuit
@@ -435,6 +450,45 @@ mod tests {
                 _ => panic!("wrong backend"),
             }
         }
+    }
+
+    #[test]
+    fn crossing_bell_pairs_retry_with_small_actual_groups_when_the_mps_rank_grows() {
+        let mut circuit = Circuit::new(32);
+        // These phases are identity on |0...0>, but make the static
+        // connectivity estimate a single 32-wire factor.
+        for q in 1..32 {
+            push(&mut circuit, Gate::CRz, &[q - 1, q], &[0.125]);
+        }
+        // Separate the ends of eight independent Bell pairs by adjacent swaps.
+        // Seven crossing pairs already require a Schmidt rank of 128.
+        for q in (0..16).step_by(2) {
+            push(&mut circuit, Gate::H, &[q], &[]);
+            push(&mut circuit, Gate::CX, &[q, q + 1], &[]);
+        }
+        for pair in 1..8 {
+            for q in (pair..2 * pair).rev() {
+                push(&mut circuit, Gate::SWAP, &[q, q + 1], &[]);
+            }
+        }
+        let plan = circuit.plan_compact_prefix(circuit.steps.len()).unwrap();
+        assert!(matches!(
+            plan.paired_layout,
+            Some(PlannedLayout::Linear(
+                linear::ExecutionBudget::Observed { .. }
+            ))
+        ));
+        let CompactState::Grouped(state) = plan.execute().unwrap() else {
+            panic!("expected an exact grouped retry");
+        };
+        assert_eq!(state.largest_group_size(), 2);
+        let amp = 1.0 / 16.0;
+        for bits in [0_u32, 1, 0xab, 0xff] {
+            assert!(
+                (state.amplitude_wide(&(bits | bits << 8).into()).unwrap().re - amp).abs() < 1e-12
+            );
+        }
+        assert_eq!(state.amplitude_wide(&1u8.into()).unwrap().norm(), 0.0);
     }
 
     #[test]

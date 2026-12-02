@@ -59,7 +59,7 @@ pub enum GateMatrix {
     /// A dense, big-endian matrix, suitable for user-facing definitions.
     BigEndian(#[serde(deserialize_with = "matrix_json::deserialize")] DMatrix<Complex<f32>>),
     /// A sparse, little-endian matrix, required for the simulation engine.
-    LittleEndian(CsrMatrix<Complex<f32>>),
+    LittleEndian(#[serde(deserialize_with = "matrix_json::deserialize_sparse")] CsrMatrix<Complex<f32>>),
 }
 
 impl GateMatrix {

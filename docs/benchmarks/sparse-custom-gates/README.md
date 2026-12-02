@@ -91,3 +91,24 @@ For replay, build the updated `sparse_gate_load` example against the previous de
 ```sh
 python3 docs/benchmarks/sparse-custom-gates/compare-decoders.py /path/to/previous/sparse_gate_load /path/to/streaming/sparse_gate_load
 ```
+
+### Sparse JSON on the same 4,096 × 4,096 gate
+
+The editor can export custom gates as little-endian compressed sparse rows (CSR). The JSON contains the dimensions, row offsets, column indices and complex values. The 12-qubit `mix4` matrix has four nonzeros in each row, so the sparse file stores 16,384 coefficients for 16,777,216 possible positions. The file sizes below include the whole circuit and its initial state.
+
+| Circuit JSON layout | File size (bytes) | Decode time (ms) | Peak process RSS (MiB) |
+|---|---:|---:|---:|
+| Editable rows | 33,928,761 | 204.71 | 164.80 |
+| Saved column-major | 168,007,267 | 478.71 | 292.64 |
+| Sparse CSR | 498,291 | 1.21 | 3.31 |
+
+These are medians of 12 fresh native release processes per layout on an Apple M1 Max. Each of the six possible layout orders ran twice with the same executable. Decode timing starts after reading the uncompressed JSON file into a string and includes circuit construction. Peak RSS includes the string and decoded circuit. In separate first runs, all 8,192 complex32 amplitudes matched byte for byte across the three layouts and against the archived dense-layout result. [Raw trials](layout-trials.csv)
+
+In the JSON editor, refreshing from the circuit compacts eligible custom matrices when their CSR indices, offsets and values take less storage than the dense coefficients. This is an in-memory size estimate and serialized size varies with the values. Rust callers can request the same export with `CircuitData::compact_custom_gate_matrices()` before serialization. Imported CSR matrices stay sparse through gate preparation. Existing editable row and saved column-major JSON files continue to load.
+
+To replay, build the release `sparse_gate_load` example and pass it to the [three-layout driver](compare-layouts.py):
+
+```sh
+cargo build --offline --locked --release --manifest-path crates/quantsim_core/Cargo.toml --example sparse_gate_load
+python3 docs/benchmarks/sparse-custom-gates/compare-layouts.py crates/quantsim_core/target/release/examples/sparse_gate_load
+```

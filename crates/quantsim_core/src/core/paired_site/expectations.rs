@@ -52,6 +52,7 @@ struct Entry {
 #[derive(Debug)]
 pub struct LocalExpectationPlan {
     pub(super) layout: Vec<[usize; 2]>,
+    pub(super) num_qubits: usize,
     entries: Vec<Entry>,
     ends: Vec<usize>,
 }
@@ -61,6 +62,14 @@ impl LocalExpectationPlan {
     /// Wires must form a permutation of 0..2*sites. Two-wire terms may span
     /// one site or neighboring sites. Output order follows the input terms.
     pub fn new(layout: &[[usize; 2]], terms: &[LocalPauliTerm]) -> Result<Self, &'static str> {
+        Self::for_register(layout, layout.len() * 2, terms)
+    }
+
+    pub(super) fn for_register(
+        layout: &[[usize; 2]],
+        num_qubits: usize,
+        terms: &[LocalPauliTerm],
+    ) -> Result<Self, &'static str> {
         if layout.is_empty() {
             return Err("expected at least one MPS site");
         }
@@ -73,6 +82,8 @@ impl LocalExpectationPlan {
                 }
             }
         }
+        // Even on a padded site, terms address only the logical register.
+        positions.truncate(num_qubits);
         let mut entries = Vec::with_capacity(terms.len());
         let mut ends = Vec::with_capacity(terms.len());
         let position = |q: usize| {
@@ -130,6 +141,7 @@ impl LocalExpectationPlan {
         entries.sort_by_key(|entry| entry.site);
         Ok(Self {
             layout: layout.to_vec(),
+            num_qubits,
             entries,
             ends,
         })

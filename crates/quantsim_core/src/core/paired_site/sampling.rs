@@ -7,6 +7,7 @@ use rand::{rngs::StdRng, Rng, SeedableRng};
 pub(super) fn sample_chain(
     state: &ColumnMps,
     sites: &[[usize; 2]],
+    num_qubits: usize,
     shots: u32,
     seed: u64,
 ) -> Vec<BasisIndex> {
@@ -54,7 +55,7 @@ pub(super) fn sample_chain(
                     .unwrap_or_else(|| weights.iter().rposition(|&w| w > 0.).unwrap());
 
                 for (leg, &wire) in wires.iter().enumerate() {
-                    if digit & (1 << leg) != 0 {
+                    if wire < num_qubits && digit & (1 << leg) != 0 {
                         index.set_bit(wire as u64, true);
                     }
                 }
@@ -89,9 +90,9 @@ mod tests {
         last[(2 * 2 + 1, 0)] = Complex64::ONE;
         let state = ColumnMps::from_tensors(vec![first, last]).unwrap();
         let sites = [[3, 1], [2, 0]];
-        assert!(sample_chain(&state, &sites, 0, 53).is_empty());
-        let samples = sample_chain(&state, &sites, 4096, 53);
-        assert_eq!(sample_chain(&state, &sites, 16, 53), samples[..16]);
+        assert!(sample_chain(&state, &sites, 4, 0, 53).is_empty());
+        let samples = sample_chain(&state, &sites, 4, 4096, 53);
+        assert_eq!(sample_chain(&state, &sites, 4, 16, 53), samples[..16]);
         let both = BasisIndex::from(9u32);
         assert!(samples.iter().all(|s| s == &BasisIndex::ZERO || s == &both));
         let frequency = samples.iter().filter(|s| **s == both).count() as f64 / 4096.;

@@ -12,7 +12,7 @@ pub struct PairedSiteReadout {
 
 impl PairedSiteState {
     pub fn computational_readout(&self) -> PairedSiteReadout {
-        let n = self.sites.len() * 2;
+        let n = self.num_qubits;
         if self.bell_pair_support {
             return PairedSiteReadout {
                 probability_one: vec![0.5; n],
@@ -35,6 +35,9 @@ impl PairedSiteState {
                 std::array::from_fn(|p| tensor.rows(p * left, left).norm_squared());
             let total: f64 = mass.iter().sum();
             for (bit, wire) in wires.into_iter().enumerate() {
+                if wire >= n {
+                    continue;
+                }
                 let mask = 1 << bit;
                 let zero = mass[0] + mass[3 ^ mask];
                 let one = mass[mask] + mass[3];
@@ -58,8 +61,12 @@ impl PairedSiteState {
                 let branch = tensor.rows(digit * rows, rows) * &suffix;
                 let mass = branch.norm_squared();
                 if mass > support_floor {
-                    reference.set_bit(a as u64, digit & 1 != 0);
-                    reference.set_bit(b as u64, digit & 2 != 0);
+                    if digit & 1 != 0 && a < n {
+                        reference.set_bit(a as u64, true);
+                    }
+                    if digit & 2 != 0 && b < n {
+                        reference.set_bit(b as u64, true);
+                    }
                     suffix = branch.unscale(mass.sqrt());
                     break;
                 }
@@ -92,6 +99,7 @@ mod tests {
             &[0., 0.5_f64.sqrt(), 0.5_f64.sqrt(), 0.].map(|x| Complex64::I * x),
         );
         let state = PairedSiteState {
+            num_qubits: 4,
             state: ColumnMps::from_tensors(vec![low, high]).unwrap(),
             sites: vec![[0, 1], [3, 2]],
             bell_pair_support: false,

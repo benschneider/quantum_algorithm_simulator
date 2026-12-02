@@ -1,10 +1,21 @@
 # Quantum Algorithm Simulator releases
 
-## Unreleased
+## 0.4.4 (unreleased)
 
+- Custom-gate JSON supports sparse rows alongside the editable row and saved column-major layouts. Sparse export reduced the 4,096-row benchmark circuit to 498,291 bytes and preserved all 8,192 output amplitudes. [File size, decode time and peak memory](docs/benchmarks/sparse-custom-gates/README.md#sparse-json-on-the-same-4096--4096-gate)
+- Dense one- and multi-qubit gate updates preserve small finite amplitudes through intermediate steps and final readout.
+- Dense simulation has specialized updates for CX, CZ and diagonal rotations. The editor indexes eligible sections of T, S, Z, T† and CX gates for amplitude lookup and hands the state to dense simulation at the first H after the section.
 - Wide Clifford circuits use packed tableau evolution and amplitude lookup. The core exposes exact support and phase even when the amplitude would underflow in floating point. The editor consumes the final tableau when building its readout.
 - The editor automatically selects paired-site matrix product states for eligible chains of Bell pairs. Complete forward QFT blocks in dense simulation use an FFT when snapshots are off. Partial blocks and per-step snapshots retain gate-by-gate execution.
 - Wide stabilizer index construction uses adaptive elimination panels and skips inactive X words in the backward pass. On the 20,480-qubit scrambled circuit, compacting forward product tables made construction 12.3% slower than the production kernel in a matched native release benchmark. The web bundle includes the production kernel. [Timings and correctness checks](docs/benchmarks/README.md#compact-forward-product-tables-2026-11-28)
+
+- The compact selector analyzes the requested prefix. It can choose uncapped paired-site MPS using bond and storage estimates for local interactions. Native VQE examples reuse contraction plans and support adjoint gradients. [Selection rules](docs/benchmarks/solver-selection.md)
+- MPS amplitude lookup rejects unsupported Bell-pair addresses early and reuses contraction buffers. The VQE adjoint reuses gradient buffers, builds only the retained Q columns, and selects the next QR pivot as each reflected column is completed. [64-qubit benchmark](docs/benchmarks/README.md#selecting-the-next-pivot-during-the-householder-update-2026-12-01)
+- The core library, editor and desktop package share version 0.4.4.
+
+## 0.4.3
+
+The software citation and Bell-pair walkthrough release archived the experiment at commit `7995ab2`. The Rust packages for that snapshot were version 0.4.2. [GitHub release](https://github.com/benschneider/quantum_algorithm_simulator/releases/tag/v0.4.3) · [Archived experiment DOI](https://doi.org/10.5281/zenodo.24518850)
 
 ## 0.4.2
 

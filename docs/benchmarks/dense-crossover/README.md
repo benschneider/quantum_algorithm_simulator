@@ -108,4 +108,21 @@ The prepared CZ matrix now takes a direct sign-change path. A one-wire matrix wi
 
 The table shows the follow-up pass (trial 3), one single-threaded editor run per seed and implementation, taking the median over seeds. It includes evolution and full readout preparation with the same timing boundaries as the preceding comparison. In the initial nine measurements per variant (trials 0–2), elapsed times varied widely, including on the original control. The median paired runtime reduction for the combined circuit was 33% in that series and 38% in the follow-up. All trials are retained. [Individual measurements](diagonal-kernel-trials.csv)
 
+## Native dense thread scaling
+
+On the 21-wire, 248-gate Rx/Ry/CX fixture (base seed 53), both builds use Rayon. The per-gate build parallelizes one gate at a time. The updated build also processes consecutive low-wire rotations on each worker's block of amplitudes. The timing covers the Rust dense runner through final probabilities. Each cell gives the median of five fresh release processes on an Apple M1 Max. All 2,097,152 amplitudes matched bit for bit between versions and across thread counts. [Individual trials](native-thread-trials.csv)
+
+| Threads | Per-gate Rayon (ms) | Updated kernels (ms) |
+|---:|---:|---:|
+| 1 | 749.7 | 605.2 |
+| 2 | 367.7 | 293.0 |
+| 4 | 195.9 | 155.3 |
+| 8 | 129.2 | 102.3 |
+
+Eight-thread Aer 0.18.4 took 158.1 ms on the same fixture using single precision, fusion enabled, statevector export and probability calculation. A second 20-wire fixture (base seed 197, rotation order shuffled within each timestep) took 77.5 ms before and 64.2 ms after at eight threads. Both Rust builds produced the same full-state hash on this fixture as well.
+
+For generic two-wire sparse matrices, a target near the top of the register can leave too few contiguous blocks to occupy the worker pool. The updated kernel divides the independent amplitude quartets among workers. A separate 20-wire gate-only timing applied 32 controlled phases of 0.37 radians to the uniform state, cycling through wire pairs (0,19), (18,19), (7,18), (17,18), (12,19), (14,17), (3,19), and (16,19). Eight-thread time fell from 190.5 ms to 12.6 ms with matching full-state hashes. The one-thread medians were 239.7 ms and 239.3 ms.
+
+Run the main fixture with `python3 docs/benchmarks/dense-crossover/thread_scaling.py`. Add `--aer` in a Python environment with Qiskit Aer and NumPy, or `--baseline-worker PATH` to compare an earlier copy of the release worker.
+
 Gate-by-gate replay of the combined circuit measured a median of 436 ms before and 26 ms after for its 20 CZ operations, and 195 ms before and 119 ms after for its 42 Rz operations. Whole-editor timings and gate profiles were collected separately. Every final amplitude matched the checkpoint byte for byte on all twelve distinct inputs, and the largest absolute discrepancy against Qulacs was 2.16e-9. All 1,024 ordered shots per input matched with RNG seed 314159. [Gate profiles](diagonal-kernel-profile.csv)

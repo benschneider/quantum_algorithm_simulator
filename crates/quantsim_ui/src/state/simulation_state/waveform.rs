@@ -23,29 +23,50 @@ mod tests {
     fn linear_mps_readout_uses_wire_marginals_and_reference_phase() {
         use quantsim_core::types::{Gate, Operation};
 
-        let mut steps = vec![
-            vec![Operation::new(Gate::H, vec![1], vec![])],
-            vec![Operation::new(Gate::Rz, vec![1], vec![0.4])],
-        ];
-        for q in 0..21 {
-            steps.push(vec![Operation::new(Gate::CX, vec![q, q + 1], vec![])]);
+        for (wires, start) in [(22u32, 1u32), (23, 11), (129, 117)] {
+            let angle = 0.4_f32;
+            let mut steps = vec![
+                vec![Operation::new(Gate::H, vec![start], vec![])],
+                vec![Operation::new(Gate::Rz, vec![start], vec![angle])],
+            ];
+            for q in start..wires - 1 {
+                steps.push(vec![Operation::new(Gate::CX, vec![q, q + 1], vec![])]);
+            }
+            let mut app = QCSimApp::default();
+            app.handle_message(Message::UpdateCircuitFromJson(
+                serde_json::json!({"num_qubits": wires, "steps": steps}).to_string(),
+            ));
+            app.handle_message(Message::RunSimulation);
+            assert_eq!(app.state.ui_state.error_message, None);
+            let state = &mut app.state.simulation_state;
+            assert!(state.retained_paired_site_bytes().is_some());
+            assert_eq!(state.wire_one_probabilities.len(), wires as usize);
+            for (wire, &p) in state.wire_one_probabilities.iter().enumerate() {
+                let expected = if wire < start as usize { 0.0 } else { 0.5 };
+                assert!((p - expected).abs() < 1e-6);
+            }
+            let wave = state.waveform().unwrap();
+            assert_eq!(wave.first, BasisIndex::ZERO);
+            let first_bit = BasisIndex::from(1u8) << start;
+            let dimension = BasisIndex::from(1u8) << wires;
+            assert_eq!(wave.stride, first_bit);
+            assert_eq!(wave.last_index, &dimension - 1u8);
+            assert_eq!(wave.phase_reference, Some(BasisIndex::ZERO));
+
+            let ones = dimension - first_bit;
+            let samples = state.compact_samples.as_ref().unwrap();
+            assert_eq!(samples.distinct, 2);
+            assert!(samples
+                .rows
+                .iter()
+                .all(|(bits, _)| bits == &BasisIndex::ZERO || bits == &ones));
+            state.set_waveform_window(BasisIndex::ZERO, ones);
+            let points = &state.waveform().unwrap().points;
+            let scale = std::f64::consts::FRAC_1_SQRT_2;
+            assert_eq!(points.len(), 2);
+            assert!((points[0] - scale).norm() < 1e-12);
+            assert!((points[1] - Complex::from_polar(scale, f64::from(angle))).norm() < 1e-12);
         }
-        let mut app = QCSimApp::default();
-        app.handle_message(Message::UpdateCircuitFromJson(
-            serde_json::json!({"num_qubits": 22, "steps": steps}).to_string(),
-        ));
-        app.handle_message(Message::RunSimulation);
-        let state = &app.state.simulation_state;
-        assert!(state.retained_paired_site_bytes().is_some());
-        assert!(state.wire_one_probabilities[0] < 1e-12);
-        for &p in &state.wire_one_probabilities[1..] {
-            assert!((p - 0.5).abs() < 1e-6);
-        }
-        let wave = state.waveform().unwrap();
-        assert_eq!(wave.first, BasisIndex::ZERO);
-        assert_eq!(wave.stride, 2u8.into());
-        assert_eq!(wave.phase_reference, Some(BasisIndex::ZERO));
-        assert!((wave.points[0] - std::f64::consts::FRAC_1_SQRT_2).norm() < 1e-12);
     }
 
     #[test]

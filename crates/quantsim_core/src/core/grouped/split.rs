@@ -4,8 +4,19 @@ use smallvec::SmallVec;
 
 impl GroupedState {
     pub(super) fn split_singletons(&mut self, index: usize) -> Result<(), String> {
-        while let Some(single) = self.factors[index].split_singleton()? {
-            self.factors.push(single);
+        loop {
+            if let Some(remaining) = self.remaining_retry_entries() {
+                let factor = &self.factors[index];
+                // Splitting a factor wider than two wires needs a temporary
+                // half-size remainder. Keeping it joined is still exact.
+                if factor.wires.len() > 2 && factor.amplitudes().len() / 2 > remaining {
+                    break;
+                }
+            }
+            match self.factors[index].split_singleton()? {
+                Some(single) => self.factors.push(single),
+                None => break,
+            }
         }
         Ok(())
     }

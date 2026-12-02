@@ -11,6 +11,7 @@ use std::collections::HashMap;
 // Bound the cost of that QR separately from the retained tensor storage.
 const MAX_BOND_LOG2: u8 = 6;
 const MIN_STORAGE_ADVANTAGE: u64 = 4;
+const MAX_OBSERVED_ENTRIES: u64 = 1 << 24; // 256 MiB of retained Complex64 tensors
 
 #[derive(Default)]
 struct InteractionGroups {
@@ -66,23 +67,25 @@ pub(in crate::core) struct LinearChain<'a> {
     groups: InteractionGroups,
     // Cut i lies between sites i-1 and i. Missing cuts have rank one.
     ranks: HashMap<u32, u8>,
-    entries: u64,
+    initial_entries: u64,
+    bounded_entries: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::core) enum ExecutionBudget {
+    Static,
+    Observed { max_entries: usize },
 }
 
 impl<'a> LinearChain<'a> {
     pub(in crate::core) fn new(circuit: &'a Circuit) -> Option<Self> {
-        (circuit.num_qubits % 2 == 0
-            && circuit.initial_state.is_none()
-            && circuit
-                .initial_preps
-                .iter()
-                .flatten()
-                .all(|p| *p == QubitPrep::Zero))
-        .then(|| Self {
+        let initial_entries = circuit.num_qubits.div_ceil(2) as u64 * 4;
+        circuit.initial_state.is_none().then(|| Self {
             registry: &circuit.registry,
             groups: InteractionGroups::default(),
             ranks: HashMap::new(),
-            entries: circuit.num_qubits as u64 * 2,
+            initial_entries,
+            bounded_entries: Some(initial_entries),
         })
     }
 
@@ -111,7 +114,7 @@ impl<'a> LinearChain<'a> {
             _ => return false,
         };
         self.groups.observe(a, b, op.id == Gate::SWAP);
-        if a / 2 == b / 2 {
+        if a / 2 == b / 2 || self.bounded_entries.is_none() {
             return true;
         }
         let cut = a.max(b) / 2;
@@ -123,12 +126,13 @@ impl<'a> LinearChain<'a> {
         // rank. The same rank is bounded by either neighboring bond times four.
         let next = (old + growth).min(2 + left.min(right));
         if next > MAX_BOND_LOG2 {
-            return false;
-        }
-        if next != old {
+            // Geometry still qualifies. From here on track just connectivity;
+            // execution can measure the actual rank if a dense group is costly.
+            self.bounded_entries = None;
+        } else if next != old {
             self.ranks.insert(cut, next);
             // Only tensors immediately adjoining this cut change size.
-            self.entries +=
+            *self.bounded_entries.as_mut().unwrap() +=
                 4 * ((1_u64 << next) - (1_u64 << old)) * ((1_u64 << left) + (1_u64 << right));
         }
         true
@@ -138,11 +142,23 @@ impl<'a> LinearChain<'a> {
         self.ranks.get(&cut).copied().unwrap_or(0)
     }
 
-    pub(in crate::core) fn eligible(&self) -> bool {
+    pub(in crate::core) fn budget(&self) -> Option<ExecutionBudget> {
         let dense = 1_u64
             .checked_shl(self.groups.largest.min(64) as u32)
             .unwrap_or(u64::MAX);
-        dense >= self.entries * MIN_STORAGE_ADVANTAGE
+        let max_entries = dense / MIN_STORAGE_ADVANTAGE;
+        if self.bounded_entries.is_some_and(|n| n <= max_entries) {
+            return Some(ExecutionBudget::Static);
+        }
+        // Reserve speculative evolution for connected factors of at least
+        // 1 MiB. Include idle sites and require the same storage advantage
+        // as the static route, checked against the actual evolving tensors.
+        let max_entries = max_entries.min(MAX_OBSERVED_ENTRIES);
+        (self.groups.largest >= 16 && self.initial_entries <= max_entries).then_some(
+            ExecutionBudget::Observed {
+                max_entries: max_entries as usize,
+            },
+        )
     }
 }
 
@@ -169,14 +185,65 @@ fn gate_matrix(op: &Operation, registry: &GateRegistry) -> Option<DMatrix<Comple
     Some(&matrix * correction + matrix)
 }
 
-pub(in crate::core) fn execute(circuit: &Circuit, depth: usize) -> Option<PairedSiteState> {
-    let columns = circuit.num_qubits / 2;
+impl ExecutionBudget {
+    fn apply_leg(
+        self,
+        state: &mut ColumnMps,
+        entries: &mut usize,
+        site: usize,
+        bit: usize,
+        matrix: &DMatrix<Complex64>,
+    ) -> Option<()> {
+        let Self::Observed { max_entries } = self else {
+            return state.apply_leg(site, bit, matrix).ok();
+        };
+        let pair_entries = |s: &ColumnMps| s.tensors()[site].len() + s.tensors()[site + 1].len();
+        let before = pair_entries(state);
+        // All incoming bonds are <= 64, so this uncapped QR operates on at
+        // most a 256 x 256 matrix. Never truncate a rank to satisfy the budget.
+        state.apply_leg(site, bit, matrix).ok()?;
+        if state.tensors()[site].ncols() > 1 << MAX_BOND_LOG2 {
+            return None;
+        }
+        *entries = *entries - before + pair_entries(state);
+        if *entries > max_entries {
+            // Moving the center can also shrink bonds outside this pair.
+            // Recount before declining, without scanning the chain every gate.
+            *entries = state.state_bytes() / size_of::<Complex64>();
+        }
+        (*entries <= max_entries).then_some(())
+    }
+}
+
+pub(in crate::core) fn execute(
+    circuit: &Circuit,
+    depth: usize,
+    budget: ExecutionBudget,
+) -> Option<PairedSiteState> {
+    // For odd widths the unused leg is a |0> ancilla with label num_qubits.
+    // It is excluded from circuit operations and logical readout.
+    let columns = circuit.num_qubits.div_ceil(2);
+    let mut entries = 4 * columns;
     let sites = (0..columns)
         .map(|i| [2 * i + i % 2, 2 * i + (1 - i % 2)])
         .collect();
     let mut state = ColumnMps::new(columns);
     let h = Complex64::from(std::f64::consts::FRAC_1_SQRT_2);
     let hadamard = DMatrix::from_row_slice(2, 2, &[h, h, h, -h]);
+    let mut x = DMatrix::identity(2, 2);
+    x.swap_rows(0, 1);
+    for (wire, prep) in circuit.initial_preps.iter().enumerate() {
+        let gate = match prep {
+            None | Some(QubitPrep::Zero) => continue,
+            Some(QubitPrep::One) => &x,
+            Some(QubitPrep::Plus) => &hadamard,
+            Some(QubitPrep::Minus) => {
+                state.apply_one(wire / 2, leg(wire), &x);
+                &hadamard
+            }
+        };
+        state.apply_one(wire / 2, leg(wire), gate);
+    }
     let mut diagonal = DMatrix::identity(2, 2);
     let mut phase_11 = DMatrix::identity(4, 4);
     let mut forward = DMatrix::identity(4, 4);
@@ -249,7 +316,7 @@ pub(in crate::core) fn execute(circuit: &Circuit, depth: usize) -> Option<Paired
             if other_leg {
                 state.apply_rung(last / 2, &swap);
             }
-            state.apply_leg(first / 2, leg(first), matrix).ok()?;
+            budget.apply_leg(&mut state, &mut entries, first / 2, leg(first), matrix)?;
             if other_leg {
                 state.apply_rung(last / 2, &swap);
             }
@@ -258,6 +325,7 @@ pub(in crate::core) fn execute(circuit: &Circuit, depth: usize) -> Option<Paired
     Some(PairedSiteState {
         state,
         sites,
+        num_qubits: circuit.num_qubits,
         bell_pair_support: false,
     })
 }
@@ -277,25 +345,31 @@ mod tests {
             for q in (0..16).step_by(2) {
                 assert!(candidate.accept(&cx(q, q + 1)));
             }
-            assert!(!candidate.eligible());
+            assert!(candidate.budget().is_none());
             for q in (1..15).step_by(2) {
                 assert!(candidate.accept(&cx(q + 1, q)));
             }
             assert_eq!(candidate.groups.largest, 16);
-            assert_eq!(candidate.eligible(), expected);
+            assert_eq!(candidate.budget().is_some(), expected);
         }
     }
 
     #[test]
-    fn high_rank_and_unsupported_geometry_decline_mps() {
+    fn pessimistic_rank_bound_keeps_local_geometry_eligible() {
         let circuit = Circuit::new(32);
         let candidate = || LinearChain::new(&circuit).unwrap();
         assert!(!candidate().accept(&cx(0, 4)));
         assert!(!candidate().accept(&Operation::new(Gate::H, vec![0, 1], vec![])));
         assert!(!candidate().accept(&Operation::new(Gate::Rz, vec![0], vec![f32::NAN])));
         let mut deep = candidate();
-        let bounded = (0..10).all(|_| (0..31).all(|q| deep.accept(&cx(q, q + 1))));
-        assert!(!bounded);
+        for _ in 0..10 {
+            assert!((0..31).all(|q| deep.accept(&cx(q, q + 1))));
+        }
+        assert!(matches!(
+            deep.budget(),
+            Some(ExecutionBudget::Observed { .. })
+        ));
+        assert!(!deep.accept(&cx(0, 4)));
     }
 
     #[test]
@@ -310,6 +384,41 @@ mod tests {
         assert_eq!(candidate.groups.largest, 5);
         assert!(candidate.accept(&cx(2, 3)));
         assert_eq!(candidate.groups.largest, 6);
+    }
+
+    #[test]
+    fn odd_chain_mixed_preparations_match_all_grouped_amplitudes() {
+        use crate::core::compact::CompactState;
+        use QubitPrep::*;
+
+        // The final physical wire occupies opposite legs at these two widths.
+        for n in [9, 11] {
+            let mut circuit = Circuit::new(n);
+            let preps = [Some(Zero), Some(One), Some(Plus), Some(Minus), None];
+            for (q, prep) in circuit.initial_preps.iter_mut().enumerate() {
+                *prep = preps[q % preps.len()];
+            }
+            circuit.initial_preps[n - 1] = Some(Minus);
+            for q in 1..n as u32 {
+                circuit
+                    .steps
+                    .push(vec![Operation::new(Gate::CRz, vec![q - 1, q], vec![0.375])]);
+            }
+            // This CX spans opposite legs, temporarily swapping the last wire
+            // with its padding leg during the two-site update.
+            circuit.steps.push(vec![cx(n as u32 - 3, n as u32 - 1)]);
+            let depth = circuit.steps.len();
+            let CompactState::PairedSite(mps) = circuit.run_compact_prefix(depth).unwrap() else {
+                panic!("expected the linear MPS route at width {n}");
+            };
+            let reference = circuit.run_grouped_prefix(depth).unwrap();
+            for index in 0..1u32 << n {
+                let index = index.into();
+                let error =
+                    mps.amplitude_wide(&index).unwrap() - reference.amplitude_wide(&index).unwrap();
+                assert!(error.norm() < 1e-12, "width {n}, index {index}");
+            }
+        }
     }
 
     #[test]
@@ -359,7 +468,7 @@ mod tests {
                 .push(vec![Operation::new(gate, wires, params)]);
         }
         let depth = circuit.steps.len();
-        let mps = execute(&circuit, depth).unwrap();
+        let mps = execute(&circuit, depth, ExecutionBudget::Static).unwrap();
         let reference = circuit.run_grouped_prefix(depth).unwrap();
         for index in 0..64u32 {
             let index = index.into();

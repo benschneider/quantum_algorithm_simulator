@@ -13,6 +13,17 @@ use std::alloc::Layout;
 mod readout;
 mod split;
 
+pub(super) fn grouped_gate_parameter(
+    op: &Operation,
+    registry: &GateRegistry,
+) -> Result<f64, String> {
+    let param = gate_parameter(op, registry)?;
+    if op.id == Gate::Custom {
+        return Err("Gate Custom is unsupported by the grouped simulator.".into());
+    }
+    Ok(param)
+}
+
 /// Reserve the exponential allocation before changing the source factors.
 /// Vec requires an addressable allocation of at most isize::MAX bytes.
 fn reserve_group(width: usize) -> Result<(usize, Vec<Complex64>), String> {
@@ -115,6 +126,7 @@ impl Factor {
 pub struct GroupedState {
     num_qubits: usize,
     factors: Vec<Factor>,
+    retry_entry_limit: Option<usize>,
 }
 
 impl Circuit {
@@ -123,13 +135,14 @@ impl Circuit {
     /// Separable single wires can leave a factor after a gate.
     pub fn run_grouped_prefix(&self, step_count: usize) -> Result<GroupedState, ValidationError> {
         self.validate_compact_input("Grouped")?;
-        self.execute_grouped_prefix(step_count, false)
+        self.execute_grouped_prefix(step_count, false, None)
     }
 
     pub(super) fn execute_grouped_prefix(
         &self,
         step_count: usize,
         checked: bool,
+        retry_entry_limit: Option<usize>,
     ) -> Result<GroupedState, ValidationError> {
         let mut factors = Vec::new();
         factors
@@ -157,6 +170,7 @@ impl Circuit {
         let mut state = GroupedState {
             num_qubits: self.num_qubits,
             factors,
+            retry_entry_limit,
         };
         self.execute_compact_operations(step_count, "Grouped", checked, |op| {
             state.apply(op, &self.registry)
@@ -166,6 +180,19 @@ impl Circuit {
 }
 
 impl GroupedState {
+    fn remaining_retry_entries(&self) -> Option<usize> {
+        let limit = self.retry_entry_limit?;
+        let live = self
+            .factors
+            .iter()
+            .map(|f| match &f.state {
+                FactorState::Group(values) => values.capacity(),
+                FactorState::Single(_) => 0,
+            })
+            .sum::<usize>();
+        Some(limit.saturating_sub(live))
+    }
+
     fn factor_index(&self, wire: u32) -> usize {
         self.factors
             .iter()
@@ -189,6 +216,17 @@ impl GroupedState {
             return Ok(indices[0]);
         }
         let width: usize = indices.iter().map(|&i| self.factors[i].wires.len()).sum();
+        // An adaptive MPS can exhaust its rank budget even when the grouped
+        // state is cheap (for example, many independent crossing Bell pairs).
+        // Charge the new allocation alongside all still-live dense factors.
+        if let Some(remaining) = self.remaining_retry_entries() {
+            if width >= usize::BITS as usize || 1usize << width > remaining {
+                return Err(format!(
+                    "Joining a {width}-qubit group exceeds the remaining automatic retry budget of {} bytes for dense factors. Use run_grouped_prefix to request this allocation explicitly.",
+                    remaining * size_of::<Complex64>()
+                ));
+            }
+        }
         let (len, mut values) = reserve_group(width)
             .map_err(|reason| format!("Gate {gate} on {operands:?}: {reason}"))?;
         let mut wires = SmallVec::new();
@@ -273,11 +311,8 @@ impl GroupedState {
     }
 
     fn apply(&mut self, op: &Operation, registry: &GateRegistry) -> Result<(), String> {
-        let param = gate_parameter(op, registry)?;
+        let param = grouped_gate_parameter(op, registry)?;
         match op.id {
-            Gate::Custom => {
-                return Err("Gate Custom is unsupported by the grouped simulator.".into())
-            }
             Gate::SWAP => {
                 let (a, b) = (op.qubits[0], op.qubits[1]);
                 for wire in self.factors.iter_mut().flat_map(|factor| &mut factor.wires) {
@@ -358,6 +393,29 @@ impl GroupedState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_retry_checks_live_factor_buffers_before_joining() {
+        let mut circuit = Circuit::new(5);
+        circuit
+            .steps
+            .push(vec![Operation::new(Gate::H, vec![0], vec![])]);
+        for wire in 1..5 {
+            circuit
+                .steps
+                .push(vec![Operation::new(Gate::CX, vec![wire - 1, wire], vec![])]);
+        }
+        // The final 32-entry allocation also needs the live 16-entry input.
+        let error = circuit
+            .execute_grouped_prefix(5, false, Some(40))
+            .unwrap_err();
+        assert_eq!((error.step, error.op_index), (4, 0));
+        assert!(error.message.contains("5-qubit group"));
+        assert!(error.message.contains("remaining automatic retry budget"));
+        let explicit = circuit.run_grouped_prefix(5).unwrap();
+        let bounded = circuit.execute_grouped_prefix(5, false, Some(48)).unwrap();
+        assert_eq!(bounded.sample_wide(64, 53), explicit.sample_wide(64, 53));
+    }
 
     #[test]
     fn unaddressable_factor_allocation_reports_its_width() {

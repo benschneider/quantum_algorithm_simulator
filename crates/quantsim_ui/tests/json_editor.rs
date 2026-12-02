@@ -87,3 +87,65 @@ fn wire_annotations_survive_json_export_and_follow_wire_resizing() {
         serde_json::from_str(&app.state.ui_state.circuit_json_string).unwrap();
     assert!(cleared.get("qubit_roles").is_none());
 }
+
+#[test]
+fn sparse_custom_gate_exports_reloads_and_displays_authored_indices() {
+    let mut app = QCSimApp::default();
+    let rows: Vec<Vec<_>> = (0..8)
+        .map(|r| (0..8).map(|c| i32::from(r == (c + 1) % 8)).collect())
+        .collect();
+    let input = serde_json::json!({
+        "num_qubits": 3,
+        "steps": [[{"id":"Custom","qubits":[0,1,2],"matrix":{"BigEndian":rows}}]]
+    });
+    app.handle_message(Message::UpdateCircuitFromJson(input.to_string()));
+    app.handle_message(Message::SelectTimestep(1));
+    let expected = app
+        .state
+        .simulation_state
+        .quantum_state
+        .as_ref()
+        .unwrap()
+        .state_vector
+        .clone();
+    app.handle_message(Message::UpdateJsonFromCircuit);
+    let exported = app.state.ui_state.circuit_json_string.clone();
+    let json: serde_json::Value = serde_json::from_str(&exported).unwrap();
+    let sparse = &json["steps"][0][0]["matrix"]["LittleEndian"];
+    assert_eq!(sparse["values"].as_array().unwrap().len(), 8);
+
+    app.handle_message(Message::UpdateCircuitFromJson(exported));
+    app.handle_message(Message::SelectTimestep(1));
+    assert_eq!(
+        app.state
+            .simulation_state
+            .quantum_state
+            .as_ref()
+            .unwrap()
+            .state_vector,
+        expected
+    );
+
+    app.handle_message(Message::SelectGateForEditing(0, 0));
+    let ctx = egui::Context::default();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1000.0, 1200.0),
+        )),
+        ..Default::default()
+    };
+    let frame = ctx.run(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            quantsim_ui::components::gate_editor::gate_editor_panel(
+                &mut app.state,
+                ui,
+                &mut Vec::new(),
+            );
+        });
+    });
+    // The coefficient at authored (1, 0) is stored at (4, 0) in engine wire order.
+    assert!(frame.shapes.iter().any(|shape|
+        matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().starts_with("(1, 0)  "))
+    ));
+}

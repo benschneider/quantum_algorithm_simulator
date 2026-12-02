@@ -70,7 +70,8 @@ pub fn handle_json_editor_message(
 ) {
     match message {
         Message::UpdateJsonFromCircuit => {
-            let circuit_data: CircuitData = state.circuit_state.circuit.clone().into();
+            let mut circuit_data: CircuitData = state.circuit_state.circuit.clone().into();
+            circuit_data.compact_custom_gate_matrices();
             state.ui_state.circuit_json_string =
                 serde_json::to_string_pretty(&circuit_data).unwrap();
         }

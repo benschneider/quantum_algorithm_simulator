@@ -87,6 +87,33 @@ pub struct CircuitData {
     pub initial_state: Option<Vec<Complex<f32>>>,
 }
 
+impl CircuitData {
+    /// Store eligible custom gates in the engine's little-endian compressed sparse row layout.
+    /// Compare coefficient and index storage; JSON byte counts depend on the actual numbers.
+    pub fn compact_custom_gate_matrices(&mut self) {
+        for op in self.steps.iter_mut().flatten().filter(|op| op.id == Gate::Custom) {
+            let Some(GateMatrix::BigEndian(matrix)) = &op.matrix else { continue };
+            let n = matrix.nrows();
+            if n != matrix.ncols() || !n.is_power_of_two() || n.ilog2() as usize != op.qubits.len() {
+                continue;
+            }
+            let dense_bytes = std::mem::size_of_val(matrix.as_slice());
+            let offsets_bytes = (n + 1) * size_of::<usize>();
+            if offsets_bytes >= dense_bytes {
+                continue;
+            }
+            let entry_bytes = size_of::<usize>() + size_of::<Complex<f32>>();
+            let max_nonzeros = (dense_bytes - offsets_bytes - 1) / entry_bytes;
+            // Stop counting as soon as the sparse form would be as large as the dense form.
+            if matrix.iter().filter(|z| z.re != 0.0 || z.im != 0.0).nth(max_nonzeros).is_none() {
+                let csr = endian_utils::to_sparse_little_endian(matrix)
+                    .expect("a square power-of-two matrix produces valid sparse rows");
+                op.matrix = Some(GateMatrix::LittleEndian(csr));
+            }
+        }
+    }
+}
+
 impl From<Circuit> for CircuitData {
     fn from(circuit: Circuit) -> Self {
         Self {
@@ -481,7 +508,17 @@ impl Circuit {
                 i = block.end;
                 continue;
             }
-            for op in &run_steps[i] {
+            let mut remaining = run_steps[i].as_slice();
+            while let Some((op, rest)) = remaining.split_first() {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let count = state.apply_local_one_qubit_prefix(remaining);
+                    if count != 0 {
+                        remaining = &remaining[count..];
+                        continue;
+                    }
+                }
+                remaining = rest;
                 log::debug!("=== STEP {}: Applying {} on qubits {:?} ===", i, op.id, op.qubits);
                 log::debug!("State IN:\n{}", state.get_pretty_print_state_vector());
                 state.apply_operation(op, &self.registry);
@@ -610,10 +647,8 @@ fn prepare_operation(
         }
     }
 
-    // Now, every operation that has a matrix should be in BigEndian format.
-    // We convert it to the LittleEndian format required by the engine.
-    if let Some(GateMatrix::BigEndian(dense_matrix)) = op.matrix.take() {
-        match endian_utils::to_sparse_little_endian(&dense_matrix) {
+    if let Some(GateMatrix::BigEndian(dense_matrix)) = &op.matrix {
+        match endian_utils::to_sparse_little_endian(dense_matrix) {
             Ok(sparse_matrix) => {
                 op.matrix = Some(GateMatrix::LittleEndian(sparse_matrix));
             }
@@ -632,7 +667,17 @@ fn prepare_operation(
 
     // After the above steps, the matrix MUST be LittleEndian.
     let required_qubits = match op.matrix.as_ref() {
-        Some(GateMatrix::LittleEndian(m)) => (m.nrows() as f32).log2() as usize,
+        Some(GateMatrix::LittleEndian(m)) => {
+            if m.nrows() != m.ncols() || !m.nrows().is_power_of_two() {
+                errors.push(ValidationError {
+                    step: step_idx,
+                    op_index: op_idx,
+                    message: format!("Gate '{}' requires a square power-of-two matrix.", op.id),
+                });
+                return;
+            }
+            m.nrows().ilog2() as usize
+        }
         Some(GateMatrix::BigEndian(_)) => {
             let err = ValidationError {
                 step: step_idx,

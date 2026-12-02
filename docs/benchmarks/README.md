@@ -689,6 +689,20 @@ The selected column-at-a-time method keeps nalgebra's Householder update. It rer
 
 Across the full solve, all 59,182 pivot choices matched the baseline, including 37,448 on the adjoint state. All 12 optimizer iterates matched bit for bit in angle, gradient and energy. The final energy was −27.552076903869843. At the same 64-qubit angles, the maximum absolute gradient difference against parameter shift was 2.56 × 10⁻¹² and the maximum energy difference against independent term contractions was 1.07 × 10⁻¹⁴.
 
+#### Reflection and maximum search within the 64-qubit adjoint factorization (2026-12-01)
+
+At `1082f11`, the factored-CZ solve took 343.10 ms without timers. Timing the pivot loop once per adjoint QR gave 73.45 ms across 1,116 factorizations. There were 36,332 active reflector sweeps that selected a next pivot, covering 699,966 updated columns.
+
+| Work per solve | Time | Share of adjoint factorization | Average per updated column |
+|---|---:|---:|---:|
+| Apply reflections to trailing columns | 56.63 ms | 77.1% | 81 ns |
+| Find each column maximum and select the next pivot | 9.89 ms | 13.5% | 14 ns |
+| Remaining factorization work, by difference | 6.93 ms | 9.4% | |
+
+Timers bracketed entire reflector sweeps to avoid a clock read per column. The normal column loop took 66.56 ms. A control that applied the same reflections and replayed pivot choices captured during a warm-up solve took 56.63 ms. The 9.89 ms maximum-search estimate is the median paired difference over 15 rotated trials. As a cross-check, repeating just the maximum search in a separate pass over each updated block took 8.18 ms. The residual includes the initial pivot search, swaps, reflector setup, final pivot step, and other loop work. Adding sweep timers raised the outer factorization reading by 1.27 ms. All timed modes reproduced all 12 optimizer iterates bit for bit in angle, energy, and gradient. [Raw timings](vqe-column-maximum-profile.csv)
+
+To replay in a clean checkout of `1082f11`, apply the profiling patch and run `cargo run --release --locked --manifest-path crates/quantsim_core/Cargo.toml --example vqe_energy_probe -- profile-column combined`. The other modes are `outer`, `replay`, and `rescan`. [Profiling patch](vqe-column-maximum-profile.patch)
+
 ### Matched VQE rerun with automatic selection (2026-11-29)
 
 Median CPU time for the complete three-layer Ising optimization on Apple M1 Max, including the requested energy and gradient.

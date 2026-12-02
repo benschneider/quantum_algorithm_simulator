@@ -26,6 +26,8 @@ pub struct PairedSiteState {
     state: chain::ColumnMps,
     bell_pair_support: bool,
     sites: Vec<[usize; 2]>,
+    // An odd linear register pads its final site with a zero leg numbered num_qubits.
+    num_qubits: usize,
 }
 
 impl PairedSiteState {
@@ -34,7 +36,7 @@ impl PairedSiteState {
         &self,
         terms: &[LocalPauliTerm],
     ) -> Result<LocalExpectationPlan, &'static str> {
-        LocalExpectationPlan::new(&self.sites, terms)
+        LocalExpectationPlan::for_register(&self.sites, self.num_qubits, terms)
     }
 
     /// Evaluate a previously compiled plan on this parameter setting.
@@ -42,14 +44,14 @@ impl PairedSiteState {
         &self,
         plan: &LocalExpectationPlan,
     ) -> Result<Vec<f64>, &'static str> {
-        if plan.layout != self.sites {
+        if plan.num_qubits != self.num_qubits || plan.layout != self.sites {
             return Err("state layout differs from expectation plan");
         }
         plan.evaluate(&self.state)
     }
 
     pub fn amplitude_wide(&self, index: &BasisIndex) -> Option<Complex64> {
-        if index.bits() > (self.sites.len() * 2) as u64 {
+        if index.bits() > self.num_qubits as u64 {
             return None;
         }
         if self.bell_pair_support {
@@ -83,7 +85,7 @@ impl PairedSiteState {
     /// Seeded joint measurements in the original wire order.
     pub fn sample_wide(&self, shots: u32, seed: u64) -> Vec<BasisIndex> {
         if !self.bell_pair_support {
-            return sampling::sample_chain(&self.state, &self.sites, shots, seed);
+            return sampling::sample_chain(&self.state, &self.sites, self.num_qubits, shots, seed);
         }
         // Diagonal phases preserve the uniform distribution on equal Bell pair bits.
         let mut rng = StdRng::seed_from_u64(seed);
@@ -228,6 +230,7 @@ impl PairLayout {
         Some(PairedSiteState {
             state,
             sites,
+            num_qubits: circuit.num_qubits,
             bell_pair_support: true,
         })
     }

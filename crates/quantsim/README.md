@@ -11,7 +11,7 @@ A quantum circuit simulator ecosystem providing both a core simulation library a
 Install and run the interactive simulator:
 
 ```bash
-cargo install --version 0.4.2 --locked quantsim
+cargo install --version 0.4.4 --locked quantsim
 quantsim
 ```
 
@@ -43,7 +43,7 @@ This crate serves as the main entry point for the quantsim ecosystem, which cons
 ### As a Binary Application
 
 ```bash
-cargo install --version 0.4.2 --locked quantsim
+cargo install --version 0.4.4 --locked quantsim
 ```
 
 This installs the interactive simulator that you can run with:
@@ -58,7 +58,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-quantsim = "0.4.2"
+quantsim = "0.4.4"
 ```
 
 ## Usage
@@ -66,7 +66,7 @@ quantsim = "0.4.2"
 ### Running the Interactive Simulator
 
 ```bash
-cargo install --version 0.4.2 --locked quantsim
+cargo install --version 0.4.4 --locked quantsim
 quantsim
 ```
 

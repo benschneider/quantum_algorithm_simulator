@@ -1,10 +1,48 @@
 //! Decode row arrays and nalgebra's saved [coefficients, rows, columns] layout.
 use nalgebra::{Complex, DMatrix};
+use nalgebra_sparse::CsrMatrix;
 use serde::de::{DeserializeSeed, Error, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use std::fmt;
 
 type Value = Complex<f32>;
+
+pub(super) fn deserialize_sparse<'de, D: Deserializer<'de>>(
+    de: D,
+) -> Result<CsrMatrix<Value>, D::Error> {
+    #[derive(Deserialize)]
+    struct SparseRows {
+        nrows: usize,
+        ncols: usize,
+        row_offsets: Vec<usize>,
+        col_indices: Vec<usize>,
+        values: Vec<Value>,
+    }
+
+    let rows = SparseRows::deserialize(de)?;
+    if rows.nrows != rows.ncols || !rows.nrows.is_power_of_two() {
+        return Err(Error::custom("expected a square power-of-two gate matrix"));
+    }
+    // nalgebra-sparse 0.11 slices the index array before checking later offsets.
+    // Check every bound before handing ownership to its sorted-row validator.
+    if rows
+        .row_offsets
+        .iter()
+        .any(|&offset| offset > rows.col_indices.len())
+    {
+        return Err(Error::custom(
+            "sparse row offset exceeds the column index count",
+        ));
+    }
+    CsrMatrix::try_from_csr_data(
+        rows.nrows,
+        rows.ncols,
+        rows.row_offsets,
+        rows.col_indices,
+        rows.values,
+    )
+    .map_err(Error::custom)
+}
 
 pub(super) fn deserialize<'de, D: Deserializer<'de>>(de: D) -> Result<DMatrix<Value>, D::Error> {
     de.deserialize_seq(MatrixVisitor)

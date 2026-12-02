@@ -21,7 +21,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-quantsim_core = "0.4.2"
+quantsim_core = "0.4.4"
 ```
 
 ### Basic Example

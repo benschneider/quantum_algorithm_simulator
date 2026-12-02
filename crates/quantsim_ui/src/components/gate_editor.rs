@@ -1,7 +1,8 @@
 use crate::messages::Message;
 use crate::state::AppState;
 use egui::{DragValue, Frame, RichText, ScrollArea, Stroke};
-use nalgebra::{Complex, DMatrix, Matrix2};
+use nalgebra::{Complex, Matrix2};
+use std::borrow::Cow;
 use quantsim_core::core::formatters::format_matrix;
 use quantsim_core::core::gates::Gate;
 use quantsim_core::core::types::{GateMatrix, Operation, Param};
@@ -34,7 +35,7 @@ fn gate_semantics_text(gate: &Gate) -> &'static str {
         Gate::CYPow => "Cirq-style controlled YPow exponent gate.\n\nParameter:\n- t, an exponent, not a physical angle\n\nDefinition:\n- Controlled block is YPow(t)\n- CYPow(1) = CY\n\nConvention:\n- Any comparison to Ry-based forms may differ only by global phase.",
         Gate::CZPow => "Cirq-style controlled ZPow exponent gate.\n\nParameter:\n- t, an exponent, not a physical angle\n\nMatrix in big-endian basis:\n    diag(1, 1, 1, exp(i pi t))\n\nAction:\n- Only the |11> amplitude acquires phase exp(i pi t)\n- CZPow(1) = CZ",
         Gate::CCZPow => "Cirq-style controlled-controlled ZPow exponent gate.\n\nParameter:\n- t, an exponent, not a physical angle\n\nAction:\n- Only the |111> amplitude acquires phase exp(i pi t).",
-        Gate::Custom => "Custom user-defined gate.\n\nConvention:\n- The supplied matrix is interpreted in big-endian basis order.\n- The matrix should be unitary for physical simulation results.",
+        Gate::Custom => "Custom user-defined gate.\n\nConvention:\n- The preview shows row and column indices in big-endian basis order.\n- The matrix should be unitary for physical simulation results.",
     }
 }
 
@@ -99,8 +100,7 @@ fn render_semantics_panel(ui: &mut egui::Ui, gate: &Gate) {
         });
 }
 
-fn render_matrix_panel(ui: &mut egui::Ui, matrix: &DMatrix<nalgebra::Complex<f32>>) {
-    let formatted = format_matrix(&GateMatrix::BigEndian(matrix.clone()).to_sparse_matrix());
+fn render_matrix_panel(ui: &mut egui::Ui, matrix: &GateMatrix) {
     Frame::group(ui.style())
         .fill(ui.visuals().extreme_bg_color)
         .stroke(Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color))
@@ -109,8 +109,35 @@ fn render_matrix_panel(ui: &mut egui::Ui, matrix: &DMatrix<nalgebra::Complex<f32
             ui.label(RichText::new("Gate Matrix").strong());
             ui.small("Big-endian basis ordering");
             ui.add_space(6.0);
-            ui.monospace(formatted);
+            match matrix {
+                GateMatrix::BigEndian(_) => {
+                    ui.monospace(format_matrix(&matrix.to_sparse_matrix()));
+                }
+                GateMatrix::LittleEndian(csr) => {
+                    let n = csr.nrows();
+                    if n != csr.ncols() || !n.is_power_of_two() {
+                        ui.label("Gate dimensions must be square and a power of two.");
+                        return;
+                    }
+                    ui.small(format!("{n} × {n}, {} stored coefficients", csr.nnz()));
+                    let height = ui.text_style_height(&egui::TextStyle::Monospace);
+                    ScrollArea::vertical().id_salt("sparse_coefficients").max_height(240.0)
+                        .show_rows(ui, height, csr.nnz(), |ui, entries| {
+                            for i in entries {
+                                let row = csr.row_offsets().partition_point(|&offset| offset <= i) - 1;
+                                let r = big_endian_index(row, n);
+                                let c = big_endian_index(csr.col_indices()[i], n);
+                                ui.monospace(format!("({r}, {c})  {}", csr.values()[i]));
+                            }
+                        });
+                }
+            }
         });
+}
+
+// CSR indices use engine wire order. Express them in the authored gate basis.
+fn big_endian_index(index: usize, dimension: usize) -> usize {
+    index.reverse_bits().checked_shr(usize::BITS - dimension.ilog2()).unwrap_or(0)
 }
 
 fn ideal_zero_density() -> Matrix2<Complex<f64>> {
@@ -149,7 +176,7 @@ fn reference_preview_state(gate: &Gate) -> (&'static str, Matrix2<Complex<f64>>)
 /// * `ui` - The `egui` user interface.
 /// * `messages` - A vector of messages to be sent to the application.
 pub fn gate_editor_panel(state: &mut AppState, ui: &mut egui::Ui, messages: &mut Vec<Message>) {
-    let mut op: Option<Operation> = None;
+    let mut op = None;
 
     if let Some((row, col)) = state.ui_state.selected_gate_for_editing {
         op = state
@@ -158,7 +185,7 @@ pub fn gate_editor_panel(state: &mut AppState, ui: &mut egui::Ui, messages: &mut
             .steps
             .get(col)
             .and_then(|step| step.iter().find(|op| op.qubits.contains(&(row as u32))))
-            .cloned();
+            .map(Cow::Borrowed);
     } else if let Some(gate_id) = state.ui_state.palette_gate_for_editing.clone() {
         let gate_meta = state.circuit_state.circuit.registry.get_meta(&gate_id);
         if let Some(gate_meta) = gate_meta {
@@ -173,7 +200,7 @@ pub fn gate_editor_panel(state: &mut AppState, ui: &mut egui::Ui, messages: &mut
                     state.circuit_state.palette_custom_matrix.clone(),
                 ));
             }
-            op = Some(preview);
+            op = Some(Cow::Owned(preview));
         }
     }
 
@@ -188,9 +215,9 @@ pub fn gate_editor_panel(state: &mut AppState, ui: &mut egui::Ui, messages: &mut
             ui.heading(gate_meta.id.to_string());
             ui.label(&gate_meta.description);
             ui.separator();
-            let evaluated_matrix = op.matrix.as_ref().map(GateMatrix::to_dmatrix).or_else(|| {
+            let evaluated_matrix = op.matrix.as_ref().map(Cow::Borrowed).or_else(|| {
                 state.circuit_state.circuit.registry.eval(&op.id, &op.params, &op.qubits)
-                    .map(|matrix| matrix.to_dmatrix())
+                    .map(Cow::Owned)
             });
 
             ui.columns(2, |columns| {
@@ -226,7 +253,11 @@ pub fn gate_editor_panel(state: &mut AppState, ui: &mut egui::Ui, messages: &mut
                     }
 
                     if gate_meta.arity == quantsim_core::core::types::Arity::OneQ {
-                        if let Some(matrix_d) = evaluated_matrix.as_ref().filter(|m| m.shape() == (2, 2)) {
+                        if let Some(single_qubit) = evaluated_matrix.as_deref().filter(|m| match m {
+                            GateMatrix::BigEndian(m) => m.shape() == (2, 2),
+                            GateMatrix::LittleEndian(m) => (m.nrows(), m.ncols()) == (2, 2),
+                        }) {
+                            let matrix_d = single_qubit.to_dmatrix();
                             let matrix = nalgebra::Matrix2::new(
                                 matrix_d[(0, 0)],
                                 matrix_d[(0, 1)],
@@ -259,8 +290,8 @@ pub fn gate_editor_panel(state: &mut AppState, ui: &mut egui::Ui, messages: &mut
                         .show(ui, |ui| {
                             render_semantics_panel(ui, &gate_meta.id);
                             ui.add_space(8.0);
-                            if let Some(matrix_d) = evaluated_matrix.as_ref() {
-                                render_matrix_panel(ui, matrix_d);
+                            if let Some(matrix) = evaluated_matrix.as_deref() {
+                                render_matrix_panel(ui, matrix);
                             }
                         });
                 });
