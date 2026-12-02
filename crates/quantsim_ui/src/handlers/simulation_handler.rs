@@ -100,13 +100,25 @@ fn simulate(
 
 #[cfg(not(target_arch = "wasm32"))]
 fn grouped_editor_state(circuit: &Circuit, step_count: usize) -> Option<QuantumState> {
+    use rayon::prelude::*;
+
     let grouped = circuit.run_grouped_prefix(step_count).ok()?;
-    let amplitudes = (0..1usize << circuit.num_qubits)
-        .map(|index| {
-            let z = grouped.amplitude(index as u128)?;
-            Some(nalgebra::Complex::new(z.re as f32, z.im as f32))
-        })
-        .collect::<Option<Vec<_>>>()?;
+    let indices = 0..1usize << circuit.num_qubits;
+    let amplitude = |index: usize| {
+        let z = grouped.amplitude(index as u128)?;
+        Some(nalgebra::Complex::new(z.re as f32, z.im as f32))
+    };
+    // Each basis address has its own factor product. Indexed collection keeps
+    // basis order, and each product retains its original multiplication order.
+    let amplitudes = if rayon::current_num_threads() == 1 {
+        indices.map(amplitude).collect::<Option<Vec<_>>>()?
+    } else {
+        indices
+            .into_par_iter()
+            .with_min_len(4096)
+            .map(|index| amplitude(index).expect("basis index within register"))
+            .collect()
+    };
     QuantumState::from_evolved_vector(circuit.num_qubits, amplitudes).ok()
 }
 
@@ -177,6 +189,35 @@ mod tests {
     use crate::{app::QCSimApp, messages::Message};
     use quantsim_core::{circuit::QubitRole, core::types::Gate, BasisIndex};
     use serde_json::json;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn grouped_editor_export_preserves_amplitude_bits_across_worker_counts() {
+        use quantsim_core::{circuit::Circuit, types::Operation};
+
+        let mut circuit = Circuit::new(15);
+        circuit.steps = vec![
+            vec![Operation::new(Gate::Ry, vec![14], vec![0.7])],
+            vec![Operation::new(Gate::CX, vec![14, 1], vec![])],
+            vec![Operation::new(Gate::Rx, vec![12], vec![-0.4])],
+            vec![Operation::new(Gate::Ry, vec![1], vec![0.3])],
+        ];
+        let depth = circuit.steps.len();
+        let grouped = circuit.run_grouped_prefix(depth).unwrap();
+        for workers in [1, 4] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap();
+            let state = pool.install(|| super::grouped_editor_state(&circuit, depth).unwrap());
+            assert_eq!(state.state_vector.len(), 1 << 15);
+            for (i, actual) in state.state_vector.iter().enumerate() {
+                let expected = grouped.amplitude(i as u128).unwrap();
+                assert_eq!(actual.re.to_bits(), (expected.re as f32).to_bits());
+                assert_eq!(actual.im.to_bits(), (expected.im as f32).to_bits());
+            }
+        }
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]

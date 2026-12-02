@@ -2764,6 +2764,7 @@ dependencies = [
  "log",
  "nalgebra",
  "quantsim_core",
+ "rayon",
  "serde",
  "serde_json",
  "smallvec",

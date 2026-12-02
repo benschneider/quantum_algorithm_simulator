@@ -126,3 +126,77 @@ For generic two-wire sparse matrices, a target near the top of the register can 
 Run the main fixture with `python3 docs/benchmarks/dense-crossover/thread_scaling.py`. Add `--aer` in a Python environment with Qiskit Aer and NumPy, or `--baseline-worker PATH` to compare an earlier copy of the release worker.
 
 Gate-by-gate replay of the combined circuit measured a median of 436 ms before and 26 ms after for its 20 CZ operations, and 195 ms before and 119 ms after for its 42 Rz operations. Whole-editor timings and gate profiles were collected separately. Every final amplitude matched the checkpoint byte for byte on all twelve distinct inputs, and the largest absolute discrepancy against Qulacs was 2.16e-9. All 1,024 ordered shots per input matched with RNG seed 314159. [Gate profiles](diagonal-kernel-profile.csv)
+
+## Native grouped updates at 22 qubits
+
+The baseline is the released `v0.4.4` (`cea5012`). These December 2, 2026 measurements used an Apple M1 Max with 32 GiB, native release builds, and five fresh processes per cell. Before/after order alternated. The editor timings cover its Run action, including readout preparation, and exclude drawing and input construction. The MPS control measures automatic selection, evolution and three X expectations using the [phase-chain worker](../random-local-wide.rs). Peak RSS is the whole-process high-water mark. [Individual trials](native-grouped-trials.csv)
+
+| Circuit | Wires | Gates | Threads | Before | After | Peak RSS before / after |
+|---|---:|---:|---:|---:|---:|---:|
+| Long-range Rx/Ry/CX, eight rounds | 22 | 264 | 8 | 5,509 ms | 1,207 ms | 88.52 / 89.28 MiB |
+| Long-range Rx/Ry/CX, eight rounds | 21 | 248 | 8 | 104.57 ms | 104.03 ms | 50.92 / 50.97 MiB |
+| Fixed disjoint pairs, eight rounds | 22 | 264 | 8 | 0.349 ms | 0.369 ms | 8.19 / 8.23 MiB |
+| Local phase chain, automatic MPS | 2,048 | 6,143 | 1 | 2.613 ms | 2.556 ms | 4.31 / 4.28 MiB |
+
+The 22-wire long-range circuit uses the [seeded crossover generator](run.py) with base seed 53. The fixed-pair control uses the same rotations and replaces each CX layer with pairs `(j, j + 11)` for `j = 0..10`. Both run all 16 authored columns. The MPS control retained bond two and returned the same three expectations.
+
+For the 22-wire long-range circuit, the prior and updated grouped runners produced byte-identical real and imaginary f64 components for all 4,194,304 amplitudes. All 22 wire probabilities, wire group orderings and 3,072 ordered shots matched (1,024 each at seeds 42, 53 and 314159). Maximum absolute complex-amplitude error against Qulacs 0.6.14 was 6.52 × 10⁻¹⁰ without phase alignment. A trial handoff to single precision changed four of those shots. The retained implementation updates the existing double-precision group in place.
+
+In three separate instrumented runs of the updated core, median evolution took 1,058 ms. For factors of at least 16 wires, the ordered sum of squared magnitudes accounted for 707 ms, scaling the normalized amplitudes for 104 ms, the gate updates for 114 ms and checking for separable wires for 110 ms. The sum order is retained because it determines floating-point normalization at every gate.
+
+## Exact parallel normalization
+
+On December 2, 2026, the same native editor Run benchmark compared the preceding in-place grouped implementation with parallel normalization. Each cell is the median of five fresh release processes on the M1 Max with eight workers, alternating implementation order. All three long-range circuits have 22 wires, 264 gates and eight rounds. The seed changes both gate angles and long-range pairings. [Individual runs](grouped-normalization.csv)
+
+| Circuit | Previous | Parallel normalization | Peak RSS before / after |
+|---|---:|---:|---:|
+| Long-range, seed 53 | 1,200 ms | 722 ms | 89.27 / 89.28 MiB |
+| Long-range, seed 103 | 1,177 ms | 706 ms | 93.05 / 93.05 MiB |
+| Long-range, seed 197 | 1,338 ms | 795 ms | 89.97 / 89.98 MiB |
+| Long-range, 21 wires, seed 53 | 105.29 ms | 102.88 ms | 51.02 / 51.06 MiB |
+| Fixed pairs, 22 wires, seed 53 | 0.348 ms | 0.347 ms | 8.23 / 8.22 MiB |
+
+The running sum of squared magnitudes can only increase. Between successive powers of two, adjacent normal f64 values are equally spaced. Each 8,192-entry block computes its effect for both possible low bits of the incoming sum to preserve ties-to-even. If the actual sum falls outside the predicted exponent range or crosses its upper bound, the block is added sequentially. Zero-mass blocks contribute zero. The block method starts at 262,144 amplitudes and four native workers. In an isolated norm sweep, two workers took longer than the scalar fold on dense factors from 18 to 22 wires. With eight workers the 22-wire dense norm fell from 4.19 ms to 1.33 ms. [Implementation and rounding-boundary tests](../../../crates/quantsim_core/src/core/grouped/ordered_norm.rs)
+
+Across the three 22-wire circuits, all 12,582,912 complex amplitudes were byte-identical to the previous implementation. The 66 wire probabilities and corresponding group orderings matched, as did all 9,216 shots in order (1,024 per circuit at each of seeds 42, 53 and 314159). The maximum absolute amplitude error across all three circuits against Qulacs 0.6.14 complex128 was 6.52 × 10⁻¹⁰ without phase alignment.
+
+On seed 53, three instrumented core runs put the median time in the large-factor sum at 236 ms, down from 707 ms in the preceding profile. Median core evolution took 588 ms. Gate updates took 103 ms, dividing by the norm took 106 ms and checking for separable wires took 109 ms.
+
+## Dense and grouped with the same editor readout
+
+The 22-wire experiment timed the native editor Run action on December 2, 2026, using the same wide-editor readout for all three routes. Each route prepares all 22 marginals, 1,024 seeded shots, the frequency table and bins, the waveform, and retained amplitude lookup and factor membership. The dense experiment runs single-precision dense evolution from the start, then widens and permutes the vector into grouped readout order. Its simple planner follows CX joins in the authored prefix. Planning, conversion and readout are all timed. The experiment independently checked the predicted final wire order against the evolved grouped state for every timed 22-wire prefix.
+
+The handoff experiment runs the existing compact planner and the double-precision grouped executor. Once the **actual** factor contains all 22 wires, it can use the single-precision dense engine in that factor's wire order for the remaining gates, then widen the result for readout. The experimental guard requires at least 22 remaining gates and a 128 MiB allowance for the live factor, dense copy and prepared gates. Drawing and correctness exports are outside the timer. Medians cover five fresh native release processes per cell on the M1 Max with eight workers and rotating route order. RSS is whole-process peak memory. [All 135 timing trials](matched-editor-routes.csv)
+
+| Seed | Rounds | Gates | Grouped | Dense from start | Handoff | Peak MiB, grouped / dense / handoff |
+|---:|---:|---:|---:|---:|---:|---:|
+| 53 | 4 | 132 | 312 ms | 254 ms | 222 ms | 89 / 121 / 121 |
+| 53 | 8 | 264 | 722 ms | 329 ms | 309 ms | 89 / 121 / 121 |
+| 103 | 8 | 264 | 701 ms | 329 ms | 314 ms | 93 / 121 / 125 |
+| 197 | 2 | 66 | 185 ms | 214 ms | 185 ms | 90 / 121 / 90 |
+| 197 | 8 | 264 | 795 ms | 328 ms | 327 ms | 90 / 121 / 122 |
+
+The full factor appeared in column 6 for seeds 53 and 103 and column 4 for seed 197. At two rounds, seed 197 finished with that full factor and too few remaining gates to switch. Fixed long-range pairs retained two-wire factors. Setting every rotation to zero on the seed-53 circuit preserved the complete CX connectivity but left only singleton factors. Connectivity alone overestimates the work in that case.
+
+Across the three eight-round circuits, all routes retained the same wire order and waveform window. The handoff changed all 12,582,912 complex amplitudes at the bit level and 7 of 9,216 ordered shots. Its maximum absolute amplitude difference from grouped was 1.09 × 10⁻⁹. Dense from the start changed 4 of 9,216 shots. Both single-precision routes agreed with the Qulacs complex128 reference within 1.25 × 10⁻⁹ per amplitude on these eight-round fixtures. The top 16 displayed sample rows matched the grouped route, while some handoff histogram bins differed by one shot. The production selector keeps grouped precision for this workload. [Full-vector, readout and shot checks](matched-editor-route-checks.csv)
+
+At 21 wires both forced routes delivered the existing full dense editor readout, including expansion of grouped amplitudes to the editor's single-precision statevector. At eight rounds on seed 53, dense took 103 ms and forced grouped took 359 ms. At two rounds, forced grouped took 95 ms and dense took 46 ms. The current 21-wire estimator selects grouped for that shallow prefix. These 21-wire timings include a different readout contract from the 22-wire rows above.
+
+## Parallel grouped export in the native editor
+
+For native 20–21-wire Rx/Ry/CX prefixes, the selector can evolve small groups and then expand the final amplitudes into the full editor statevector. On the 21-wire two-round circuit this last step queries 2,097,152 basis indices. The updated export distributes those queries across the existing native worker pool. Each query multiplies factors in the same order and writes its result at the same basis index. A one-worker pool uses the sequential iterator. The eligibility checks and 1/16 grouped-to-dense cost threshold are unchanged.
+
+Medians are milliseconds for the native editor Run action, including the full readout and excluding drawing. Each cell uses five fresh M1 Max release processes with rotating route order. The previous automatic route includes the preceding grouped normalization optimization. The fixed-pair control retains the seeded rotations and uses the same disjoint CX pairs each round. [All timing and RSS trials](native-editor-grouped-export.csv)
+
+| Wires | Circuit | Rounds | Workers | Previous auto | Updated auto | Forced dense | Peak MiB, previous / updated |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 21 | Long-range, seed 53 | 2 | 8 | 83.4 | 33.2 | 46.4 | 48.8 / 48.7 |
+| 21 | Long-range, seed 103 | 2 | 8 | 85.3 | 33.5 | 44.3 | 50.6 / 50.6 |
+| 21 | Long-range, seed 197 | 2 | 8 | 92.1 | 33.0 | 45.2 | 49.7 / 49.7 |
+| 20 | Long-range, seed 53 | 2 | 8 | 39.3 | 15.7 | 22.6 | 30.9 / 30.6 |
+| 21 | Fixed pairs | 8 | 8 | 98.2 | 33.6 | 102.2 | 50.2 / 50.2 |
+| 21 | Long-range, seed 53 | 8 | 8 | 103.7 | 104.0 | 102.9 | 51.0 / 51.0 |
+| 21 | Long-range, seed 53 | 2 | 4 | 81.4 | 40.9 | 59.1 | 48.6 / 48.4 |
+| 21 | Long-range, seed 53 | 2 | 1 | 87.5 | 88.1 | 146.0 | 48.5 / 48.5 |
+
+Across nine before/after checks, all 19,922,944 complex amplitudes and the recorded editor marginals, bins, waveform and sample-table metadata were byte-identical. The 22-wire compact control also reproduced all 3,072 ordered shots across three sampling seeds. The maximum absolute complex-amplitude difference from Qulacs 0.6.14 was 5.65 × 10⁻⁹ without phase alignment. [Per-circuit checks](native-editor-grouped-export-checks.csv)

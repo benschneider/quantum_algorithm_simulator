@@ -10,8 +10,15 @@ use num_complex::Complex64;
 use smallvec::SmallVec;
 use std::alloc::Layout;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod dense;
+#[cfg(not(target_arch = "wasm32"))]
+mod ordered_norm;
 mod readout;
 mod split;
+
+#[cfg(not(target_arch = "wasm32"))]
+const DENSE_FACTOR_WIRES: usize = 16;
 
 pub(super) fn grouped_gate_parameter(
     op: &Operation,
@@ -75,6 +82,19 @@ impl Factor {
         else {
             return Err(format!("Could not evaluate built-in gate {}.", op.id));
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.wires.len() >= DENSE_FACTOR_WIRES && self.apply_dense_pairs(op, &matrix) {
+            return self.normalize_group(op);
+        }
+        self.apply_matrix_entries(op, &matrix);
+        self.normalize_group(op)
+    }
+
+    fn apply_matrix_entries(
+        &mut self,
+        op: &Operation,
+        matrix: &nalgebra::DMatrix<num_complex::Complex32>,
+    ) {
         // Registry matrices use the lowest-numbered physical operand as their
         // most significant local bit, including reversed controls and targets.
         let mut sorted = op.qubits.clone();
@@ -108,11 +128,33 @@ impl Factor {
                     .sum();
             }
         }
+    }
+
+    fn normalize_group(&mut self, op: &Operation) -> Result<(), String> {
+        let FactorState::Group(values) = &mut self.state else {
+            unreachable!("normalizing a joined factor")
+        };
         // The registry stores unitary coefficients as f32. Normalize the
         // complete factor, preserving relative amplitudes across subspaces.
+        #[cfg(not(target_arch = "wasm32"))]
+        let norm = ordered_norm::sum(values).sqrt();
+        #[cfg(target_arch = "wasm32")]
         let norm = values.iter().map(Complex64::norm_sqr).sum::<f64>().sqrt();
         if norm == 0.0 || !norm.is_finite() {
             return Err(format!("Gate {} produced invalid amplitudes.", op.id));
+        }
+        if norm == 1.0 {
+            return Ok(());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.wires.len() >= DENSE_FACTOR_WIRES {
+            use rayon::prelude::*;
+            values.par_chunks_mut(4096).for_each(|chunk| {
+                for value in chunk {
+                    *value /= norm;
+                }
+            });
+            return Ok(());
         }
         for value in values {
             *value /= norm;

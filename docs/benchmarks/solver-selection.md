@@ -6,12 +6,15 @@ A single structural scan classifies the requested prefix and estimates the stora
 
 | Solver | Editor wires | Priority | Eligible circuit or state |
 |---|---:|---|---|
+| Grouped evolution, full statevector readout | 20–21, native | Before dense | Rx/Ry/CX on a product preparation, at least as many gates as wires, estimated grouped work below 1/16 of dense work. Multiple workers can export independent basis addresses in parallel. [Editor benchmark](dense-crossover/README.md#parallel-grouped-export-in-the-native-editor) |
 | Dense statevector | ≤21 | Default | General dense evolution. [Width limit](../../crates/quantsim_ui/src/state/circuit_state.rs) |
 | Packed tableau | ≥22 | 1 | Supported Clifford gates and preparations |
 | Product | ≥22 | 2 | Wires stay separable throughout the prefix |
 | Paired-site MPS | ≥22 | 3 | Zero-input H/CX Bell pairs cover all wires. Same-leg CZPow edges form one path, one edge per neighboring pair. Local ZPow allowed. [Recognizer](../../crates/quantsim_core/src/core/paired_site.rs) |
 | Paired-site MPS, local interactions | ≥22 | 3 | Product preparations and built-in gates on one site or two adjacent sites. The planner compares estimated storage and can try MPS using measured bond dimensions. [Cost model](../../crates/quantsim_core/src/core/paired_site/linear.rs) |
 | Grouped statevectors | ≥22 | 4 | Supported gates on independent factors. A joined factor of k wires needs 2ᵏ amplitudes. [Executor](../../crates/quantsim_core/src/core/grouped.rs) |
+
+Native grouped execution uses in-place double-precision amplitude-pair updates for Rx, Ry and CX once an **actual factor** reaches 16 wires. At 18 factor wires and four or more native workers, grouped normalization uses parallel blocks that reproduce the sequential f64 sum. The separability check keeps its pivot tie rule. A 22-wire circuit that only forms two-wire factors stays on the small-factor path. [Native grouped benchmark](dense-crossover/README.md#native-grouped-updates-at-22-qubits)
 
 The planner tracks connected wire groups and a rank bound at each cut. A crossing gate can multiply that bound by its operator Schmidt rank. The storage estimate includes idle sites and the unused leg of an odd-width register. SWAP exchanges group membership. The planner selects MPS directly when the estimated maximum bond is at most 64 and its tensors need at most one quarter of the largest predicted dense factor.
 

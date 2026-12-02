@@ -374,13 +374,13 @@ impl QuantumState {
 
     // Visit matching slices from the zero and one halves of each target-bit block.
     // base is the global index of the first amplitude in the zero slice.
-    fn visit_pairs(
-        values: &mut [Complex<f32>],
+    pub(super) fn visit_pairs<T: Send>(
+        values: &mut [T],
         stride: usize,
-        visit: impl Fn(usize, &mut [Complex<f32>], &mut [Complex<f32>]) + Sync,
+        visit: impl Fn(usize, &mut [T], &mut [T]) + Sync,
     ) {
         let block_len = 2 * stride;
-        let blocks = |base, slab: &mut [Complex<f32>]| {
+        let blocks = |base, slab: &mut [T]| {
             for (i, block) in slab.chunks_exact_mut(block_len).enumerate() {
                 let (zero, one) = block.split_at_mut(stride);
                 visit(base + i * block_len, zero, one);
