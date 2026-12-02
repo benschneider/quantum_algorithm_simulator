@@ -47,3 +47,28 @@ python3 docs/benchmarks/sparse-custom-gates/run.py /path/to/baseline/sparse_gate
 ```
 
 The runner writes fixtures, comparison outputs and timings under `target/sparse-gate-load/results`. [Raw trial data, including decode-only controls](trials.csv)
+
+### Where the 4,096 × 4,096 matrix decode spends time and memory
+
+Eight alternating pairs of fresh release processes decoded the same 12-qubit `mix4` row-form fixture at `441d9ae`. Production took 598.7 ms (range 586.8–628.8 ms) with 871.8 MiB peak RSS. The earlier five-trial result for the decode portion of the first run was 509.1 ms. This rerun reproduced the memory peak. The stage-instrumented build took 597.3 ms with 871.9 MiB peak RSS. File reading and gate execution are outside both decode timers.
+
+| Stage | Median time (ms) | Live malloc after (MiB) | Resident after (MiB) |
+|---|---:|---:|---:|
+| Enter matrix decoder with JSON string in memory | — | 32.4 | 34.4 |
+| Buffer the matrix as Serde content | 223.2 | 546.5 | 550.9 |
+| Try the saved column-major layout | 0.019 | 546.5 | 551.0 |
+| Deserialize the buffered content into typed rows | 143.5 | 738.6 | 743.8 |
+| Release the Serde content | 26.9 | 224.5 | 743.8 |
+| Build the column-major matrix and release the rows | 199.7 | 160.4 | 871.8 |
+
+The JSON is 32.4 MiB on disk. Serde's untagged layout detector buffers every coefficient, including the zeros. On this build each content slot occupies 32 bytes, so 16,777,216 slots alone account for 512 MiB. The measured live allocation grew by 514.1 MiB during buffering. Typed row entries use 12 bytes each and added another 192.1 MiB while that buffer was live. The saved-layout attempt rejected the first row in about 19 microseconds.
+
+Releasing the content freed 514.1 MiB of live allocations. RSS at that boundary held at 743.8 MiB. The final step consumes rows while writing to the column-major matrix, with a 32 KiB stride between consecutive columns of one row. At the end, RSS had reached 871.8 MiB while live malloc was down to 160.4 MiB, consistent with the 32.4 MiB input and the 128 MiB complex32 matrix. The stage time includes coefficient conversion, matrix writes and row destruction. The next candidate is a streaming decoder that accepts both JSON layouts and avoids the full content buffer and typed row copy.
+
+The diagnostic patch exposes the pinned Serde 1.0.226 untagged decoder's content-buffer and variant attempts, retaining the original per-coefficient derive and matrix constructor. Each stage timer stops before sampling the macOS allocator and Mach task statistics. The outer timer also covers the rest of the circuit JSON, circuit construction, probes and trace output. Medians are computed independently. Both builds subsequently produced bit-identical output for all 8,192 amplitudes. [Stage samples](decode-stages.csv) · [Production and profiled process totals](decode-totals.csv)
+
+To replay on macOS, build the release probe at `441d9ae`, keep a copy of the binary, apply the [diagnostic patch](decoder-stages.patch) to a separate checkout of that commit and build the probe again. Generate the fixture with `sparse_gate_load generate gate.json 12 mix4` (SHA-256 `f9af87d4ee9ecd4eb054522810cc43678d35300cf8cd0cccf8a703ceb459d2af`). Run the [profile driver](profile-decoder.py) from the repository root:
+
+```sh
+python3 docs/benchmarks/sparse-custom-gates/profile-decoder.py /path/to/production/sparse_gate_load /path/to/profiled/sparse_gate_load gate.json
+```
