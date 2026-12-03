@@ -1,5 +1,12 @@
 # Quantum Algorithm Simulator releases
 
+## 0.4.5
+
+- Built-in gates use 88-byte operation slots on the tested 64-bit target, down from 160 bytes. At 6.55 million qubits this reduced authored memory from 3.653 GB to 2.105 GB. Under the same 5 GB limit, the signed branching tree completed with 17,379,999 source bits across all three masks in both wire orders. [Allocation profile, capacity sweep and matrix-heavy controls](docs/benchmarks/entropy-budget/authored-storage.md)
+- **Rust API migration.** The public `Operation.matrix` field now takes `Option<Box<GateMatrix>>`. Use `Some(Box::new(matrix))` when assigning an override and `as_deref()` when borrowing it. Existing circuit JSON loads as before. Explicit overrides require one additional allocation per matrix.
+- Eligible signed stars and branching trees split into small conditional factors for exact readout. Alternating chains can use a two-weight amplitude lookup while preserving the MPS sampler’s seeded shot sequence. [Tree readout](docs/benchmarks/entropy-budget/tree-readout.md) · [Alternating-chain results](docs/benchmarks/entropy-budget/alternating-readout.md)
+- Native grouped evolution and editor readout use the measured crossover for long-range rotation and CX circuits. [Matched dense and grouped timings](docs/benchmarks/dense-crossover/README.md)
+
 ## 0.4.4
 
 - Custom-gate JSON supports sparse rows alongside the editable row and saved column-major layouts. Sparse export reduced the 4,096-row benchmark circuit to 498,291 bytes and preserved all 8,192 output amplitudes. [File size, decode time and peak memory](docs/benchmarks/sparse-custom-gates/README.md#sparse-json-on-the-same-4096--4096-gate)

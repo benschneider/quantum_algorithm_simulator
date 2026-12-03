@@ -213,7 +213,7 @@ mod tests {
         assert!(full_register_blocks(&steps, 4).is_empty());
 
         let mut steps = forward_qft_steps(0, 4).unwrap();
-        steps[0][0].matrix = Circuit::new(4).registry.eval(&Gate::X, &[], &[3]);
+        steps[0][0].matrix = Circuit::new(4).registry.eval(&Gate::X, &[], &[3]).map(Box::new);
         assert!(full_register_blocks(&steps, 4).is_empty());
     }
 

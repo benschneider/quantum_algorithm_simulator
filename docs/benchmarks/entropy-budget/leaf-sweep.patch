@@ -1,0 +1,286 @@
+--- a/crates/quantsim_core/src/core/grouped.rs
++++ b/crates/quantsim_core/src/core/grouped.rs
+@@ -13,6 +13,7 @@
+ #[cfg(not(target_arch = "wasm32"))]
+ mod dense;
+ mod layer_cdf;
++mod leaf_product;
+ #[cfg(not(target_arch = "wasm32"))]
+ mod ordered_norm;
+ mod phase;
+--- /dev/null
++++ b/crates/quantsim_core/src/core/grouped/leaf_product.rs
+@@ -0,0 +1,141 @@
++//! Terminal H gates on star leaves. Measuring the unchanged hub fixes every
++//! leaf's input phase, giving a product state conditional on that bit.
++use crate::core::circuit::phase::{unit_phase, QuadraticPhase};
++use num_complex::Complex64;
++use rand::{rngs::StdRng, Rng};
++
++#[derive(Clone, Debug)]
++pub(super) struct Leaves {
++    hub: u32,
++    targets: Vec<u32>,
++    mixed: Vec<bool>,
++    // Target sign and controlled turn, both in quarter turns.
++    phases: Vec<(u8, u8)>,
++}
++
++impl Leaves {
++    pub(super) fn new(form: &QuadraticPhase, width: usize, targets: Vec<u32>) -> Option<Self> {
++        let &(a, b, _) = form.pairs().first()?;
++        let hub = [a, b].into_iter().find(|h| {
++            !targets.contains(h) && form.pairs().iter().all(|(q, r, _)| q == h || r == h)
++        })?;
++        let mut mixed = vec![false; width];
++        for &q in &targets {
++            mixed[q as usize] = true;
++        }
++        let mut phases = vec![(0, 0); width];
++        for &(q, w) in form.linear() {
++            phases[q as usize].0 = w / 2;
++        }
++        for &(q, r, w) in form.pairs() {
++            let leaf = if q == hub { r } else { q };
++            phases[leaf as usize].1 = w as u8;
++        }
++        Some(Self {
++            hub,
++            targets,
++            mixed,
++            phases,
++        })
++    }
++
++    fn phase(&self, q: u32, hub: bool) -> u8 {
++        let (sign, turn) = self.phases[q as usize];
++        (sign + u8::from(hub) * turn) & 3
++    }
++
++    // Each mixed leaf contributes (1 + i^p)/sqrt(2). Count powers of sqrt(2)
++    // and eighth turns so that forbidden amplitudes cancel exactly at any width.
++    pub(super) fn coefficient(
++        &self,
++        form: &QuadraticPhase,
++        bit: impl Fn(u32) -> bool,
++    ) -> Option<(usize, u8)> {
++        let hub = bit(self.hub);
++        let mut exponent = form.exponent(|q| !self.mixed[q as usize] && bit(q));
++        let mut free = self.mixed.len();
++        for &q in &self.targets {
++            match (self.phase(q, hub) + 2 * u8::from(bit(q))) & 3 {
++                0 => free -= 1,
++                1 => exponent = exponent.wrapping_add(1),
++                2 => return None,
++                _ => exponent = exponent.wrapping_sub(1),
++            }
++        }
++        Some((free, exponent & 7))
++    }
++
++    pub(super) fn amplitude(&self, form: &QuadraticPhase, bit: impl Fn(u32) -> bool) -> Complex64 {
++        let Some((free, exponent)) = self.coefficient(form, bit) else {
++            return Complex64::ZERO;
++        };
++        let unit = unit_phase(exponent);
++        // Odd eighth turns put another factor 1/sqrt(2) in each component.
++        let scale = 2f64.powf(-0.5 * (free + usize::from(exponent & 1)) as f64);
++        Complex64::new(
++            if unit.re == 0.0 {
++                0.0
++            } else {
++                scale.copysign(unit.re)
++            },
++            if unit.im == 0.0 {
++                0.0
++            } else {
++                scale.copysign(unit.im)
++            },
++        )
++    }
++
++    pub(super) fn probability_one(&self, q: usize) -> f32 {
++        if !self.mixed[q] {
++            return 0.5;
++        }
++        [false, true]
++            .into_iter()
++            .map(|hub| match self.phase(q as u32, hub) {
++                0 => 0.0,
++                2 => 1.0,
++                _ => 0.5,
++            })
++            .sum::<f32>()
++            * 0.5
++    }
++
++    pub(super) fn minimum(&self, wires: &[u32]) -> Vec<u32> {
++        [false, true]
++            .into_iter()
++            .map(|hub| {
++                let mut bits: Vec<_> = self
++                    .targets
++                    .iter()
++                    .filter(|&&q| self.phase(q, hub) == 2)
++                    .map(|&q| wires[q as usize])
++                    .collect();
++                if hub {
++                    bits.push(wires[self.hub as usize]);
++                }
++                bits.sort_unstable_by(|a, b| b.cmp(a));
++                bits
++            })
++            .min()
++            .unwrap()
++    }
++
++    pub(super) fn sample(&self, wires: &[u32], rng: &mut StdRng, mut set: impl FnMut(u32)) {
++        let mut hub = false;
++        for (q, &wire) in wires.iter().enumerate() {
++            if !self.mixed[q] && rng.gen::<bool>() {
++                set(wire);
++                if q == self.hub as usize {
++                    hub = true;
++                }
++            }
++        }
++        for &q in &self.targets {
++            let phase = self.phase(q, hub);
++            if phase == 2 || (phase & 1 == 1 && rng.gen::<bool>()) {
++                set(wires[q as usize]);
++            }
++        }
++    }
++}
+--- a/crates/quantsim_core/src/core/grouped/phase.rs
++++ b/crates/quantsim_core/src/core/grouped/phase.rs
+@@ -9,6 +9,7 @@
+ pub(super) struct FlatPhase {
+     form: QuadraticPhase,
+     terminal: Option<Box<Layer>>,
++    leaves: Option<Box<super::leaf_product::Leaves>>,
+     magnitude: f64,
+     cdf: OnceLock<Vec<CdfRun>>,
+ }
+@@ -33,14 +34,23 @@
+         };
+         Self {
+             form,
++            leaves: None,
+             terminal: terminal.map(Box::new),
+             magnitude,
+             cdf: OnceLock::new(),
+         }
+     }
+ 
++    pub(super) fn with_leaves(mut self, leaves: Option<super::leaf_product::Leaves>) -> Self {
++        self.leaves = leaves.map(Box::new);
++        self
++    }
++
+     pub(super) fn amplitude(&self, wires: &[u32], bit: impl Fn(u32) -> bool) -> Complex64 {
+         let local = |i: u32| bit(wires[i as usize]);
++        if let Some(leaves) = &self.leaves {
++            return leaves.amplitude(&self.form, local);
++        }
+         if let Some(h) = &self.terminal {
+             let base = self.form.exponent(|i| !h.contains(i) && local(i));
+             h.amplitude(wires.len(), self.magnitude, base, local)
+@@ -50,12 +60,29 @@
+     }
+ 
+     pub(super) fn probability_one(&self, local: usize) -> f32 {
++        if let Some(leaves) = &self.leaves {
++            return leaves.probability_one(local);
++        }
+         self.terminal
+             .as_ref()
+             .map_or(0.5, |h| h.probability_one(local))
+     }
+ 
+     pub(super) fn support(&self, wires: &[u32], mut set_first: impl FnMut(u32)) -> Option<u32> {
++        if let Some(leaves) = &self.leaves {
++            for q in leaves.minimum(wires) {
++                set_first(q);
++            }
++            return wires
++                .iter()
++                .enumerate()
++                .filter(|(q, _)| {
++                    let probability = leaves.probability_one(*q);
++                    probability > 0.0 && probability < 1.0
++                })
++                .map(|(_, &q)| q)
++                .min();
++        }
+         let Some(h) = &self.terminal else {
+             return wires.iter().copied().min();
+         };
+@@ -67,6 +94,13 @@
+     }
+ 
+     pub(super) fn reference_phase(&self, wires: &[u32]) -> Complex64 {
++        if let Some(leaves) = &self.leaves {
++            let first = leaves.minimum(wires);
++            let (_, exponent) = leaves
++                .coefficient(&self.form, |q| first.contains(&wires[q as usize]))
++                .unwrap();
++            return unit_phase(exponent);
++        }
+         let Some(h) = &self.terminal else {
+             return Complex64::ONE;
+         };
+@@ -77,6 +111,9 @@
+     }
+ 
+     pub(super) fn sample(&self, wires: &[u32], rng: &mut StdRng, mut set: impl FnMut(u32)) {
++        if let Some(leaves) = &self.leaves {
++            return leaves.sample(wires, rng, set);
++        }
+         if let Some(h) = &self.terminal {
+             if h.targets.len() > 1 && wires.len() <= f64::MANTISSA_DIGITS as usize {
+                 let cdf = h.ordered_cdf.get_or_init(|| LayerCdf::new(h, wires.len()));
+--- a/crates/quantsim_core/src/core/grouped/phase_prefix.rs
++++ b/crates/quantsim_core/src/core/grouped/phase_prefix.rs
+@@ -93,6 +93,7 @@
+         }
+         let mut prepared = self.execute_product_prefix(first, true).ok()?;
+         let mut final_h = Vec::new();
++        let mut targeted = vec![false; n];
+         for op in ops {
+             let &[wire] = op.qubits.as_slice() else {
+                 return None;
+@@ -107,7 +108,7 @@
+                     .apply_single(op, &self.registry, 0.0)
+                     .ok()?;
+             } else {
+-                if final_h.len() == STAR_TARGETS || final_h.contains(&wire) {
++                if std::mem::replace(&mut targeted[wire as usize], true) {
+                     return None;
+                 }
+                 final_h.push(wire);
+@@ -150,7 +151,15 @@
+             .map(|((a, b), w)| (local[a].unwrap(), local[b].unwrap(), w))
+             .collect();
+         let form = QuadraticPhase::new(linear, pairs);
++        let mut leaves = None;
+         let terminal = match h.len() {
++            k if k > STAR_TARGETS => {
++                if width <= f64::MANTISSA_DIGITS as usize {
++                    return None;
++                }
++                leaves = Some(super::leaf_product::Leaves::new(&form, width, h)?);
++                None
++            }
+             0 => None,
+             STAR_TARGETS => Some(Layer::split_star(&form, h)?),
+             _ => Some(Layer::new(&form, h)),
+@@ -181,7 +190,7 @@
+             retry_entry_limit: None,
+             phase: Some(Box::new(PhaseFactor {
+                 wires,
+-                state: FlatPhase::new(form, width, magnitude, terminal),
++                state: FlatPhase::new(form, width, magnitude, terminal).with_leaves(leaves),
+             })),
+         })
+     }

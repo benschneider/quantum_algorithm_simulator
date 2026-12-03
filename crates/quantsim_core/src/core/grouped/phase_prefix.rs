@@ -1,6 +1,9 @@
 //! Compact a connected diagonal phase section after product preparation.
+use super::independent::Independent;
+use super::leaf_product::Leaves;
+use super::phase::{FlatPhase, Terminal};
 use super::phase_layer::{Layer, STAR_TARGETS};
-use super::{phase::FlatPhase, Circuit, Factor, FactorState, Gate, GroupedState, SmallVec};
+use super::{Circuit, Factor, FactorState, Gate, GroupedState, SmallVec};
 use crate::core::circuit::phase::{controlled_quarters, QuadraticPhase};
 use std::collections::HashMap;
 
@@ -93,6 +96,7 @@ impl Circuit {
         }
         let mut prepared = self.execute_product_prefix(first, true).ok()?;
         let mut final_h = Vec::new();
+        let mut targeted = vec![false; n];
         for op in ops {
             let &[wire] = op.qubits.as_slice() else {
                 return None;
@@ -107,7 +111,7 @@ impl Circuit {
                     .apply_single(op, &self.registry, 0.0)
                     .ok()?;
             } else {
-                if final_h.len() == STAR_TARGETS || final_h.contains(&wire) {
+                if std::mem::replace(&mut targeted[wire as usize], true) {
                     return None;
                 }
                 final_h.push(wire);
@@ -151,9 +155,16 @@ impl Circuit {
             .collect();
         let form = QuadraticPhase::new(linear, pairs);
         let terminal = match h.len() {
-            0 => None,
-            STAR_TARGETS => Some(Layer::split_star(&form, h)?),
-            _ => Some(Layer::new(&form, h)),
+            0 => Terminal::None,
+            k if k >= STAR_TARGETS
+                && width > f64::MANTISSA_DIGITS as usize
+                && form.star_hub().is_none() =>
+            {
+                Terminal::Independent(Box::new(Independent::new(&form, width, h)?))
+            }
+            STAR_TARGETS => Terminal::Layer(Box::new(Layer::split_star(&form, h)?)),
+            k if k > STAR_TARGETS => Terminal::Leaves(Box::new(Leaves::new(&form, width, h)?)),
+            _ => Terminal::Layer(Box::new(Layer::new(&form, h))),
         };
         let spectator_count = n - width;
         let mut factors = Vec::with_capacity(spectator_count);
@@ -184,5 +195,32 @@ impl Circuit {
                 state: FlatPhase::new(form, width, magnitude, terminal),
             })),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::types::{Operation, QubitPrep};
+
+    #[test]
+    fn interacting_terminal_targets_decline_the_wide_phase_prefix() {
+        let mut c = Circuit::new(60);
+        c.initial_preps.fill(Some(QubitPrep::Plus));
+        let edge = |a, b| vec![Operation::new(Gate::CZPow, vec![a, b], vec![0.5])];
+        for q in 1..60 {
+            c.steps.push(edge((q - 1) / 2, q));
+        }
+        let targets = [1, 2, 7, 8, 9, 10, 11];
+        c.steps.push(
+            targets
+                .map(|q| Operation::new(Gate::H, vec![q], vec![]))
+                .to_vec(),
+        );
+        assert!(c.grouped_phase_prefix(c.steps.len(), 0).is_some());
+        c.steps.insert(c.steps.len() - 1, edge(1, 7));
+        // Check recognition directly: replaying the rejected 60-wire circuit
+        // through a dense fallback would require an exponential allocation.
+        assert!(c.grouped_phase_prefix(c.steps.len(), 0).is_none());
     }
 }

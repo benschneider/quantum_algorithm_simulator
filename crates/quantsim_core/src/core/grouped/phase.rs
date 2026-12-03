@@ -1,25 +1,30 @@
 //! Compact readout of a uniform product state with quadratic phases.
-use super::{layer_cdf::LayerCdf, phase_layer::Layer};
+use super::{
+    independent::Independent, layer_cdf::LayerCdf, leaf_product::Leaves, phase_layer::Layer,
+};
 use crate::core::circuit::phase::{unit_phase, QuadraticPhase};
 use num_complex::Complex64;
 use rand::{rngs::StdRng, Rng};
 use std::sync::OnceLock;
 
 #[derive(Clone, Debug)]
+pub(super) enum Terminal {
+    None,
+    Layer(Box<Layer>),
+    Leaves(Box<Leaves>),
+    Independent(Box<Independent>),
+}
+
+#[derive(Clone, Debug)]
 pub(super) struct FlatPhase {
     form: QuadraticPhase,
-    terminal: Option<Box<Layer>>,
+    terminal: Terminal,
     magnitude: f64,
     cdf: OnceLock<Vec<CdfRun>>,
 }
 
 impl FlatPhase {
-    pub(super) fn new(
-        form: QuadraticPhase,
-        n: usize,
-        magnitude: f64,
-        terminal: Option<Layer>,
-    ) -> Self {
+    pub(super) fn new(form: QuadraticPhase, n: usize, magnitude: f64, terminal: Terminal) -> Self {
         // Round the normalized magnitude directly at the subnormal boundary.
         let magnitude = if n >= 2044 {
             if n >= 2150 {
@@ -33,7 +38,7 @@ impl FlatPhase {
         };
         Self {
             form,
-            terminal: terminal.map(Box::new),
+            terminal,
             magnitude,
             cdf: OnceLock::new(),
         }
@@ -41,50 +46,69 @@ impl FlatPhase {
 
     pub(super) fn amplitude(&self, wires: &[u32], bit: impl Fn(u32) -> bool) -> Complex64 {
         let local = |i: u32| bit(wires[i as usize]);
-        if let Some(h) = &self.terminal {
-            let base = self.form.exponent(|i| !h.contains(i) && local(i));
-            h.amplitude(wires.len(), self.magnitude, base, local)
-        } else {
-            unit_phase(self.form.exponent(local)) * self.magnitude
+        match &self.terminal {
+            Terminal::None => unit_phase(self.form.exponent(local)) * self.magnitude,
+            Terminal::Leaves(leaves) => leaves.amplitude(&self.form, local),
+            Terminal::Independent(tree) => tree.amplitude(&self.form, local),
+            Terminal::Layer(h) => {
+                let base = self.form.exponent(|i| !h.contains(i) && local(i));
+                h.amplitude(wires.len(), self.magnitude, base, local)
+            }
         }
     }
 
     pub(super) fn probability_one(&self, local: usize) -> f32 {
-        self.terminal
-            .as_ref()
-            .map_or(0.5, |h| h.probability_one(local))
+        match &self.terminal {
+            Terminal::None => 0.5,
+            Terminal::Leaves(leaves) => leaves.probability_one(local),
+            Terminal::Independent(tree) => tree.probability_one(local),
+            Terminal::Layer(h) => h.probability_one(local),
+        }
     }
 
     pub(super) fn support(&self, wires: &[u32], mut set_first: impl FnMut(u32)) -> Option<u32> {
-        let Some(h) = &self.terminal else {
-            return wires.iter().copied().min();
-        };
-        let (first, varying) = h.support(wires);
-        for &q in first {
-            set_first(q);
+        match &self.terminal {
+            Terminal::None => wires.iter().copied().min(),
+            Terminal::Leaves(leaves) => leaves.support(wires, set_first),
+            Terminal::Independent(tree) => tree.support(wires, set_first),
+            Terminal::Layer(h) => {
+                let (first, varying) = h.support(wires);
+                for &q in first {
+                    set_first(q);
+                }
+                *varying
+            }
         }
-        *varying
     }
 
     pub(super) fn reference_phase(&self, wires: &[u32]) -> Complex64 {
-        let Some(h) = &self.terminal else {
-            return Complex64::ONE;
-        };
-        let (first, _) = h.support(wires);
-        let bit = |i: u32| first.contains(&wires[i as usize]);
-        let base = self.form.exponent(|i| !h.contains(i) && bit(i));
-        h.unit_phase(base, bit)
+        match &self.terminal {
+            Terminal::None => Complex64::ONE,
+            Terminal::Leaves(leaves) => leaves.reference_phase(&self.form, wires),
+            Terminal::Independent(tree) => tree.reference_phase(&self.form, wires),
+            Terminal::Layer(h) => {
+                let (first, _) = h.support(wires);
+                let bit = |i: u32| first.contains(&wires[i as usize]);
+                let base = self.form.exponent(|i| !h.contains(i) && bit(i));
+                h.unit_phase(base, bit)
+            }
+        }
     }
 
     pub(super) fn sample(&self, wires: &[u32], rng: &mut StdRng, mut set: impl FnMut(u32)) {
-        if let Some(h) = &self.terminal {
-            if h.targets.len() > 1 && wires.len() <= f64::MANTISSA_DIGITS as usize {
-                let cdf = h.ordered_cdf.get_or_init(|| LayerCdf::new(h, wires.len()));
-                set_local(wires, cdf.sample(rng), &mut set);
-            } else {
-                h.sample_wide(wires, rng, set);
+        match &self.terminal {
+            Terminal::Independent(tree) => return tree.sample(wires, rng, set),
+            Terminal::Leaves(leaves) => return leaves.sample(wires, rng, set),
+            Terminal::Layer(h) => {
+                if h.targets.len() > 1 && wires.len() <= f64::MANTISSA_DIGITS as usize {
+                    let cdf = h.ordered_cdf.get_or_init(|| LayerCdf::new(h, wires.len()));
+                    set_local(wires, cdf.sample(rng), &mut set);
+                } else {
+                    h.sample_wide(wires, rng, set);
+                }
+                return;
             }
-            return;
+            Terminal::None => {}
         }
         if wires.len() <= f64::MANTISSA_DIGITS as usize {
             // Grouped samples a factor by scaling one f64 draw by its
@@ -175,7 +199,7 @@ mod tests {
             QuadraticPhase::new(vec![], vec![]),
             wires.len(),
             2f64.powi(-65),
-            None,
+            Terminal::None,
         );
         let mut rng = StdRng::seed_from_u64(71);
         let mut ones = [0; 130];
@@ -192,7 +216,7 @@ mod tests {
                 QuadraticPhase::new(vec![], vec![]),
                 n,
                 f64::from_bits(1),
-                None,
+                Terminal::None,
             );
             let wires: Vec<_> = (0..n as u32).collect();
             assert_eq!(state.amplitude(&wires, |_| false).re.to_bits(), bits);

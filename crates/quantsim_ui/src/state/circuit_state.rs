@@ -89,7 +89,7 @@ impl CircuitState {
                 params,
                 qubits,
                 matrix: (gate_id == Gate::Custom)
-                    .then(|| GateMatrix::BigEndian(self.palette_custom_matrix.clone())),
+                    .then(|| Box::new(GateMatrix::BigEndian(self.palette_custom_matrix.clone()))),
             };
             self.circuit.steps[col].push(op);
             return true;

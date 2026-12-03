@@ -56,7 +56,7 @@ impl CircuitBuilder {
     ) -> &mut Self {
         let mut op = Operation::new(Gate::Custom, qubits.to_vec(), vec![]);
         op.name = Some(name.to_string());
-        op.matrix = Some(GateMatrix::BigEndian(matrix));
+        op.matrix = Some(Box::new(GateMatrix::BigEndian(matrix)));
         self.current_step_ops.push(op);
         self
     }

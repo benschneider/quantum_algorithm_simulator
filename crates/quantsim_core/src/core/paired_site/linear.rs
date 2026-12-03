@@ -326,7 +326,10 @@ pub(in crate::core) fn execute(
         state,
         sites,
         num_qubits: circuit.num_qubits,
-        bell_pair_support: false,
+        basis_readout: super::alternating::AlternatingChain::from_prefix(circuit, depth).map_or(
+            super::BasisReadout::General,
+            super::BasisReadout::Alternating,
+        ),
     })
 }
 #[cfg(test)]

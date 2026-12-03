@@ -150,7 +150,7 @@ mod tests {
 
         // Even a gate named H can carry an authored matrix for a different operation.
         let mut overridden = h;
-        overridden.matrix = circuit.registry.eval(&Gate::X, &[], &[0]);
+        overridden.matrix = circuit.registry.eval(&Gate::X, &[], &[0]).map(Box::new);
         circuit.steps[1] = vec![Operation::new(Gate::Z, vec![1], vec![]), overridden];
         let error = circuit.run_stabilizer_prefix(2).unwrap_err();
         assert_eq!((error.step, error.op_index), (1, 1));

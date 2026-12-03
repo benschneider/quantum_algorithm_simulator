@@ -151,7 +151,7 @@ fn invalid_inputs_and_overridden_gates_cannot_yield_a_product_readout() {
 
     // This operation's named SWAP is separable here. Its authored CZ matrix entangles.
     let mut overridden = Operation::new(Gate::SWAP, vec![0, 1], vec![]);
-    overridden.matrix = circuit.registry.eval(&Gate::CZ, &[], &[0, 1]);
+    overridden.matrix = circuit.registry.eval(&Gate::CZ, &[], &[0, 1]).map(Box::new);
     assert!(overridden.matrix.is_some());
     for (ops, expected_index) in [
         (vec![overridden], 0),

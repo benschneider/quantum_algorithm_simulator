@@ -118,6 +118,14 @@ impl QuadraticPhase {
         &self.linear
     }
 
+    /// Common endpoint of every nonzero quadratic term, if one exists.
+    pub(in crate::core) fn star_hub(&self) -> Option<u32> {
+        let &(a, b, _) = self.pairs.first()?;
+        [a, b]
+            .into_iter()
+            .find(|hub| self.pairs.iter().all(|(q, r, _)| q == hub || r == hub))
+    }
+
     pub(in crate::core) fn pairs(&self) -> &[(u32, u32, i8)] {
         &self.pairs
     }
@@ -465,7 +473,7 @@ mod tests {
         c.initial_preps[0] = Some(QubitPrep::One);
         assert!(PhaseIndex::prefix(&c, 5).is_none());
         c.initial_preps[0] = None;
-        c.steps[3][0].matrix = c.registry.eval(&Gate::CZ, &[], &[2, 0]);
+        c.steps[3][0].matrix = c.registry.eval(&Gate::CZ, &[], &[2, 0]).map(Box::new);
         assert_eq!(PhaseIndex::prefix(&c, 5).unwrap().1, 3);
         let a = c.run_readout_prefix(5).final_state_vector.unwrap();
         let b = c

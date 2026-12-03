@@ -196,9 +196,9 @@ pub fn gate_editor_panel(state: &mut AppState, ui: &mut egui::Ui, messages: &mut
             };
             let mut preview = Operation::new_for_editing(gate_id.clone(), params, gate_meta.arity);
             if gate_id == Gate::Custom {
-                preview.matrix = Some(GateMatrix::BigEndian(
+                preview.matrix = Some(Box::new(GateMatrix::BigEndian(
                     state.circuit_state.palette_custom_matrix.clone(),
-                ));
+                )));
             }
             op = Some(Cow::Owned(preview));
         }
@@ -215,7 +215,7 @@ pub fn gate_editor_panel(state: &mut AppState, ui: &mut egui::Ui, messages: &mut
             ui.heading(gate_meta.id.to_string());
             ui.label(&gate_meta.description);
             ui.separator();
-            let evaluated_matrix = op.matrix.as_ref().map(Cow::Borrowed).or_else(|| {
+            let evaluated_matrix = op.matrix.as_deref().map(Cow::Borrowed).or_else(|| {
                 state.circuit_state.circuit.registry.eval(&op.id, &op.params, &op.qubits)
                     .map(Cow::Owned)
             });

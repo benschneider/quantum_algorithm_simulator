@@ -195,7 +195,7 @@ impl QuantumState {
         // 1. `op.matrix` is `Some(GateMatrix::LittleEndian(_))`.
         // 2. `op.qubits` contains the correct qubits to act upon.
 
-        let matrix = op.matrix.as_ref().expect("Matrix not prepared for execution");
+        let matrix = op.matrix.as_deref().expect("Matrix not prepared for execution");
         let mut qubits_to_apply: SmallVec<[usize; 4]> =
             op.qubits.iter().map(|&q| q as usize).collect();
 
@@ -334,7 +334,7 @@ impl QuantumState {
         let mut gates = SmallVec::<[(&CsrMatrix<Complex<f32>>, usize); 16]>::new();
         for op in operations {
             let ([wire], Some(GateMatrix::LittleEndian(matrix))) =
-                (op.qubits.as_slice(), op.matrix.as_ref())
+                (op.qubits.as_slice(), op.matrix.as_deref())
             else {
                 break;
             };
@@ -758,9 +758,9 @@ mod tests {
             if large_override {
                 // Even a normal tile can now overflow in the middle of the batch.
                 let values = [f32::MAX, f32::MAX, -0.5, 0.5].map(Complex::from);
-                middle.matrix = Some(GateMatrix::BigEndian(nalgebra::DMatrix::from_row_slice(
+                middle.matrix = Some(Box::new(GateMatrix::BigEndian(nalgebra::DMatrix::from_row_slice(
                     2, 2, &values,
-                )));
+                ))));
             }
             circuit.steps.push(vec![
                 Operation::new(Gate::H, vec![0], vec![]),

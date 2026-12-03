@@ -134,6 +134,19 @@ fn five_h_on_hub_or_only_leaves_match_dense_readout() {
 }
 
 #[test]
+fn six_leaf_and_all_leaf_layers_match_dense_readout() {
+    let mut c = fixture(false, 7);
+    c.initial_preps[7] = Some(QubitPrep::Minus);
+    edge(&mut c, 14, 7, 0.5);
+    // At the 17-active-wire cutoff, exercise both partial and full terminal
+    // layers in an order different from the dense factor's bit order.
+    let leaves = [14, 3, 0, 1, 15, 17, 12, 16, 4, 2, 13, 8, 6, 5, 10, 11];
+    for k in [6, leaves.len()] {
+        check_terminal_layer(c.clone(), &leaves[..k]);
+    }
+}
+
+#[test]
 fn spectator_h_placement_preserves_the_product_factor_and_active_cutoff() {
     for (active, compact) in [
         (&[][..], true),
@@ -167,8 +180,11 @@ fn spectator_h_placement_preserves_the_product_factor_and_active_cutoff() {
 #[test]
 fn nonstar_excess_or_repeated_targets_and_later_gate_replay_grouped() {
     let five: Vec<_> = (0..5).map(h).collect();
+    let six_leaves: Vec<_> = (1..=6).map(h).collect();
     for (extra_edge, suffix) in [
         (true, vec![five.clone()]),
+        (true, vec![six_leaves.clone()]),
+        (false, vec![six_leaves, vec![h(3)]]),
         (false, vec![(0..6).map(h).collect()]),
         (false, vec![five, vec![h(3)]]),
         (false, vec![vec![h(0), h(2)], vec![h(0)]]),
@@ -193,6 +209,56 @@ fn nonstar_excess_or_repeated_targets_and_later_gate_replay_grouped() {
         for addr in [0, 1 << 9, 0x1ffff, 0x3ffff] {
             assert_eq!(a.amplitude(addr), d.amplitude(addr));
         }
+    }
+}
+
+#[test]
+fn wide_leaf_products_preserve_both_hub_branches_and_a_spectator() {
+    const N: usize = 131;
+    const SPECTATOR: u32 = 121;
+    let targets = [130, 3, 77, 63, 2, 100];
+    let mut c = Circuit::new(N);
+    c.initial_preps.fill(Some(QubitPrep::Plus));
+    for q in [0, 63, 130] {
+        c.initial_preps[q] = Some(QubitPrep::Minus);
+    }
+    c.initial_preps[SPECTATOR as usize] = Some(QubitPrep::One);
+    for q in (1..N as u32).filter(|&q| q != SPECTATOR) {
+        let turn = if q == 77 || q == 130 { -0.5 } else { 0.5 };
+        edge(&mut c, 0, q, turn);
+        if [2, 3, 63].contains(&q) {
+            edge(&mut c, q, 0, turn);
+        }
+    }
+    c.steps.push(targets.into_iter().map(h).collect());
+    let state = grouped(&c);
+    assert_eq!(state.stored_amplitudes(), 2);
+    // With hub zero, the minus on q130 forces the high bit. The first
+    // supported index instead has hub one, plus CZ targets q2 and q3 set.
+    let mut first = BasisIndex::from(13u8);
+    first.set_bit(SPECTATOR.into(), true);
+    assert_eq!(state.basis_slice_wide(), (first.clone(), 1u8.into()));
+    let amp = state.amplitude_wide(&first).unwrap();
+    assert!(amp.re < 0.0 && amp.re == amp.im);
+    assert!((state.reference_phase() - amp / amp.norm()).norm() < 1e-12);
+    assert_eq!(state.probability_one(130), Some(0.75));
+    assert_eq!(state.probability_one(100), Some(0.25));
+    let shots = state.sample_wide(257, 53);
+    assert_eq!(shots, state.sample_wide(257, 53));
+    assert!(shots.iter().any(|shot| shot.bit(0)));
+    assert!(shots.iter().any(|shot| !shot.bit(0)));
+    for shot in shots {
+        let hub = shot.bit(0);
+        assert!(shot.bit(SPECTATOR.into()));
+        assert_eq!(shot.bit(2), hub);
+        assert_eq!(shot.bit(3), hub);
+        assert_ne!(shot.bit(63), hub);
+        if !hub {
+            assert!(shot.bit(130) && !shot.bit(77) && !shot.bit(100));
+        }
+        let free = (N - 1) - if hub { 3 } else { targets.len() };
+        let magnitude = 2f64.powf(-0.5 * free as f64);
+        assert!((state.amplitude_wide(&shot).unwrap().norm() / magnitude - 1.0).abs() < 1e-12);
     }
 }
 
@@ -277,4 +343,96 @@ fn wide_layer_respects_correlations_and_minimum_with_multiple_set_bits() {
         let n = shots.iter().filter(|shot| shot.bit(q as u64)).count();
         assert!((180..332).contains(&n), "wire {q}: {n}");
     }
+}
+
+#[test]
+fn independent_tree_in_a_wide_group_matches_an_exhaustive_hadamard_sum() {
+    use num_complex::Complex64;
+    // Exterior-only edges attach the other 121 wires without changing the
+    // core's support. The active physical bits span both sides of bit 128.
+    let n = 132;
+    let wires = [11, 131, 38, 0, 58, 129, 32, 19, 2, 121, 5];
+    let targets = [1, 3, 5, 7, 9];
+    let edges = [
+        (0, 1, 1),
+        (1, 2, 3),
+        (1, 4, 2),
+        (2, 3, 1),
+        (2, 5, 3),
+        (5, 6, 1),
+        (0, 7, 2),
+        (7, 8, 1),
+        (4, 9, 3),
+        (9, 10, 1),
+    ];
+    let minus = [0, 1, 3, 7, 9];
+    let mut c = Circuit::new(n);
+    c.initial_preps.fill(Some(QubitPrep::Plus));
+    for &q in &minus {
+        c.initial_preps[wires[q] as usize] = Some(QubitPrep::Minus);
+    }
+    for (a, b, w) in edges {
+        edge(&mut c, wires[a], wires[b], if w == 3 { -0.5 } else { 0.5 });
+        if w == 2 {
+            edge(&mut c, wires[a], wires[b], 0.5);
+        }
+    }
+    for q in 0..n as u32 {
+        if !wires.contains(&q) {
+            edge(&mut c, wires[0], q, 0.5);
+        }
+    }
+    c.steps.push(targets.map(|t| h(wires[t])).to_vec());
+    let g = grouped(&c);
+    assert_eq!(g.stored_amplitudes(), 0);
+    let mut minimum: Option<(BasisIndex, Complex64)> = None;
+    let mut marginals = [0.; 11];
+    let scale = 2f64.powf(-0.5 * (n + targets.len()) as f64);
+    let mut total = 0.;
+    for x in 0..1usize << wires.len() {
+        let mut bits = BasisIndex::ZERO;
+        for (i, &q) in wires.iter().enumerate() {
+            bits.set_bit(u64::from(q), x >> i & 1 != 0);
+        }
+        let mut sum = Complex64::ZERO;
+        for input in 0..1usize << targets.len() {
+            let mut raw = x;
+            let mut turns = 0;
+            for (t, &q) in targets.iter().enumerate() {
+                let b = input >> t & 1;
+                raw = (raw & !(1 << q)) | (b << q);
+                turns += 2 * b * (x >> q & 1);
+            }
+            for q in minus {
+                turns += 2 * (raw >> q & 1);
+            }
+            for (a, b, w) in edges {
+                turns += w * (raw >> a & 1) * (raw >> b & 1);
+            }
+            sum += [Complex64::ONE, Complex64::I, -Complex64::ONE, -Complex64::I][turns % 4];
+        }
+        let expected = sum * scale;
+        let actual = g.amplitude_wide(&bits).unwrap();
+        assert!((actual - expected).norm() <= expected.norm() * 1e-15);
+        let p = sum.norm_sqr();
+        total += p;
+        for (q, m) in marginals.iter_mut().enumerate() {
+            if x >> q & 1 != 0 {
+                *m += p;
+            }
+        }
+        if p > 0. && minimum.as_ref().is_none_or(|(least, _)| bits < *least) {
+            minimum = Some((bits, sum / sum.norm()));
+        }
+    }
+    let (first, phase) = minimum.unwrap();
+    assert_eq!(g.basis_slice_wide(), (first, BasisIndex::from(1u8)));
+    assert!((g.reference_phase() - phase).norm() < 1e-15);
+    for (i, &wire) in wires.iter().enumerate() {
+        assert_eq!(
+            g.probability_one(wire as usize),
+            Some((marginals[i] / total) as f32)
+        );
+    }
+    assert_eq!(g.probability_one(72), Some(0.5));
 }

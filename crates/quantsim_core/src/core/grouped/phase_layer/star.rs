@@ -7,10 +7,7 @@ impl Layer {
         form: &QuadraticPhase,
         targets: Vec<u32>,
     ) -> Option<Self> {
-        let &(a, b, _) = form.pairs().first()?;
-        let hub = [a, b]
-            .into_iter()
-            .find(|h| form.pairs().iter().all(|(q, r, _)| q == h || r == h))?;
+        let hub = form.star_hub()?;
         let hub_bit = targets.iter().position(|&q| q == hub);
         let mut turns = [0; STAR_TARGETS];
         let mut signs = [0; STAR_TARGETS];

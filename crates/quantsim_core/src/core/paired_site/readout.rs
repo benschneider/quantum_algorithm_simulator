@@ -1,4 +1,4 @@
-use super::PairedSiteState;
+use super::{BasisReadout, PairedSiteState};
 use crate::BasisIndex;
 use nalgebra::DVector;
 use num_complex::Complex64;
@@ -13,7 +13,7 @@ pub struct PairedSiteReadout {
 impl PairedSiteState {
     pub fn computational_readout(&self) -> PairedSiteReadout {
         let n = self.num_qubits;
-        if self.bell_pair_support {
+        if matches!(self.basis_readout, BasisReadout::BellPairs) {
             return PairedSiteReadout {
                 probability_one: vec![0.5; n],
                 window: (BasisIndex::ZERO, 1u8.into()),
@@ -102,7 +102,7 @@ mod tests {
             num_qubits: 4,
             state: ColumnMps::from_tensors(vec![low, high]).unwrap(),
             sites: vec![[0, 1], [3, 2]],
-            bell_pair_support: false,
+            basis_readout: BasisReadout::General,
         };
         assert!(state.amplitude_wide(&5u8.into()).unwrap().norm() > 0.7);
         let readout = state.computational_readout();

@@ -92,12 +92,13 @@ impl CircuitData {
     /// Compare coefficient and index storage; JSON byte counts depend on the actual numbers.
     pub fn compact_custom_gate_matrices(&mut self) {
         for op in self.steps.iter_mut().flatten().filter(|op| op.id == Gate::Custom) {
-            let Some(GateMatrix::BigEndian(matrix)) = &op.matrix else { continue };
-            let n = matrix.nrows();
-            if n != matrix.ncols() || !n.is_power_of_two() || n.ilog2() as usize != op.qubits.len() {
+            let Some(matrix) = op.matrix.as_deref_mut() else { continue };
+            let GateMatrix::BigEndian(dense) = matrix else { continue };
+            let n = dense.nrows();
+            if n != dense.ncols() || !n.is_power_of_two() || n.ilog2() as usize != op.qubits.len() {
                 continue;
             }
-            let dense_bytes = std::mem::size_of_val(matrix.as_slice());
+            let dense_bytes = std::mem::size_of_val(dense.as_slice());
             let offsets_bytes = (n + 1) * size_of::<usize>();
             if offsets_bytes >= dense_bytes {
                 continue;
@@ -105,10 +106,10 @@ impl CircuitData {
             let entry_bytes = size_of::<usize>() + size_of::<Complex<f32>>();
             let max_nonzeros = (dense_bytes - offsets_bytes - 1) / entry_bytes;
             // Stop counting as soon as the sparse form would be as large as the dense form.
-            if matrix.iter().filter(|z| z.re != 0.0 || z.im != 0.0).nth(max_nonzeros).is_none() {
-                let csr = endian_utils::to_sparse_little_endian(matrix)
+            if dense.iter().filter(|z| z.re != 0.0 || z.im != 0.0).nth(max_nonzeros).is_none() {
+                let csr = endian_utils::to_sparse_little_endian(dense)
                     .expect("a square power-of-two matrix produces valid sparse rows");
-                op.matrix = Some(GateMatrix::LittleEndian(csr));
+                *matrix = GateMatrix::LittleEndian(csr);
             }
         }
     }
@@ -631,10 +632,10 @@ fn prepare_operation(
     // Ensure every operation has a matrix. If it's a standard gate without
     // one, evaluate it from the registry. This guarantees that programmatic
     // gates like CCNOT are always resolved.
-    if op.matrix.is_none() {
-        match registry.eval(&op.id, &op.params, op.qubits.as_slice()) {
-            Some(matrix) => op.matrix = Some(matrix),
-            None => {
+    let matrix = match &mut op.matrix {
+        Some(matrix) => matrix.as_mut(),
+        slot => {
+            let Some(matrix) = registry.eval(&op.id, &op.params, op.qubits.as_slice()) else {
                 let err = ValidationError {
                     step: step_idx,
                     op_index: op_idx,
@@ -642,15 +643,16 @@ fn prepare_operation(
                 };
                 log::debug!("Validation Error: {}", err.message);
                 errors.push(err);
-                return; // Can't proceed with this operation
-            }
+                return;
+            };
+            slot.insert(Box::new(matrix)).as_mut()
         }
-    }
+    };
 
-    if let Some(GateMatrix::BigEndian(dense_matrix)) = &op.matrix {
+    if let GateMatrix::BigEndian(dense_matrix) = matrix {
         match endian_utils::to_sparse_little_endian(dense_matrix) {
             Ok(sparse_matrix) => {
-                op.matrix = Some(GateMatrix::LittleEndian(sparse_matrix));
+                *matrix = GateMatrix::LittleEndian(sparse_matrix);
             }
             Err(e) => {
                 let err = ValidationError {
@@ -666,8 +668,8 @@ fn prepare_operation(
     }
 
     // After the above steps, the matrix MUST be LittleEndian.
-    let required_qubits = match op.matrix.as_ref() {
-        Some(GateMatrix::LittleEndian(m)) => {
+    let required_qubits = match matrix {
+        GateMatrix::LittleEndian(m) => {
             if m.nrows() != m.ncols() || !m.nrows().is_power_of_two() {
                 errors.push(ValidationError {
                     step: step_idx,
@@ -678,21 +680,11 @@ fn prepare_operation(
             }
             m.nrows().ilog2() as usize
         }
-        Some(GateMatrix::BigEndian(_)) => {
+        GateMatrix::BigEndian(_) => {
             let err = ValidationError {
                 step: step_idx,
                 op_index: op_idx,
                 message: "Logic error: BigEndian matrix found after conversion phase.".to_string(),
-            };
-            log::debug!("Validation Error: {}", err.message);
-            errors.push(err);
-            return;
-        }
-        None => {
-            let err = ValidationError {
-                step: step_idx,
-                op_index: op_idx,
-                message: format!("Matrix for gate '{}' could not be determined.", op.id),
             };
             log::debug!("Validation Error: {}", err.message);
             errors.push(err);

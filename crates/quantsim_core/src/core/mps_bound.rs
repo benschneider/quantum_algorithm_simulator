@@ -227,7 +227,7 @@ fn gate_pair(circuit: &Circuit, op: &Operation) -> Result<Option<([usize; 2], us
     if !(1..=2).contains(&op.qubits.len()) {
         return Err("only one- and two-wire gates are supported".into());
     }
-    if let Some(matrix) = &op.matrix {
+    if let Some(matrix) = op.matrix.as_deref() {
         let shape = match matrix {
             GateMatrix::BigEndian(m) => (m.nrows(), m.ncols()),
             GateMatrix::LittleEndian(m) => (m.nrows(), m.ncols()),
@@ -408,7 +408,7 @@ mod tests {
             BigUint::from(4u8)
         );
         circuit.steps[0].pop();
-        circuit.steps[0][0].matrix = circuit.registry.eval(&Gate::SWAP, &[], &[2, 1]);
+        circuit.steps[0][0].matrix = circuit.registry.eval(&Gate::SWAP, &[], &[2, 1]).map(Box::new);
         assert_eq!(
             circuit_bound(&circuit).unwrap().uniform_cap,
             BigUint::from(4u8)

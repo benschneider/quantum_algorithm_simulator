@@ -3,8 +3,8 @@ message: >-
   If you use this software in research, please cite the specific version used.
 type: software
 title: "Quantum Algorithm Simulator (quantsim)"
-version: "0.4.4"
-date-released: 2026-12-02
+version: "0.4.5"
+date-released: 2026-12-03
 identifiers:
   - type: doi
     value: "10.5281/zenodo.24518849"

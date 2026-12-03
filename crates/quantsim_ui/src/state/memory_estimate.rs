@@ -73,7 +73,7 @@ pub(crate) fn estimated_peak_bytes(state: &AppState) -> Option<u64> {
     }
 
     for op in circuit.steps.iter().flatten() {
-        let (rows, entries) = match &op.matrix {
+        let (rows, entries) = match op.matrix.as_deref() {
             Some(GateMatrix::BigEndian(m)) => (m.nrows(), m.data.as_vec().capacity()),
             Some(GateMatrix::LittleEndian(m)) => (m.nrows(), m.nnz()),
             None => {
@@ -112,12 +112,15 @@ fn wide_run_bytes(circuit: &Circuit) -> u128 {
             ops.capacity() as u128 * size_of::<Operation>() as u128
                 + ops
                     .iter()
-                    .filter_map(|op| op.matrix.as_ref())
-                    .map(|m| match m {
-                        GateMatrix::BigEndian(m) => m.data.as_vec().capacity() as u128 * AMPLITUDE,
-                        GateMatrix::LittleEndian(m) => {
-                            m.nnz() as u128 * (AMPLITUDE + INDEX) + (m.nrows() as u128 + 1) * INDEX
-                        }
+                    .filter_map(|op| op.matrix.as_deref())
+                    .map(|m| {
+                        let buffers = match m {
+                            GateMatrix::BigEndian(m) => m.data.as_vec().capacity() as u128 * AMPLITUDE,
+                            GateMatrix::LittleEndian(m) => {
+                                m.nnz() as u128 * (AMPLITUDE + INDEX) + (m.nrows() as u128 + 1) * INDEX
+                            }
+                        };
+                        size_of::<GateMatrix>() as u128 + buffers
                     })
                     .sum::<u128>()
         })
@@ -145,7 +148,7 @@ fn gate_bytes(rows: u128, entries: u128) -> u128 {
     // value/index buffers, and the per-row gate workspace together.
     entries * (3 * AMPLITUDE + 2 * (AMPLITUDE + INDEX))
         + (rows + 1) * (2 * AMPLITUDE + 3 * INDEX)
-        + 2 * size_of::<Operation>() as u128
+        + 2 * (size_of::<Operation>() + size_of::<GateMatrix>()) as u128
 }
 
 #[cfg(test)]
@@ -170,7 +173,7 @@ mod tests {
         assert_eq!(estimated_peak_bytes(&state), Some(small + input_bytes));
 
         let mut op = Operation::new(Gate::Custom, vec![0, 1], vec![]);
-        op.matrix = Some(GateMatrix::BigEndian(DMatrix::identity(4, 4)));
+        op.matrix = Some(Box::new(GateMatrix::BigEndian(DMatrix::identity(4, 4))));
         state.circuit_state.circuit.steps.push(vec![op]);
         assert!(estimated_peak_bytes(&state).unwrap() >= small + input_bytes + 3 * 16 * 8);
     }

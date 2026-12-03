@@ -10,6 +10,7 @@ use num_complex::Complex64;
 use rand::{rngs::StdRng, Rng, SeedableRng};
 use std::collections::HashMap;
 
+mod alternating;
 #[allow(dead_code)]
 #[path = "../../examples/sycamore_mps/chain.rs"]
 mod chain;
@@ -22,9 +23,16 @@ pub use chain::ColumnMps;
 pub use expectations::{LocalExpectationPlan, LocalPauliTerm, Pauli};
 
 #[derive(Debug)]
+enum BasisReadout {
+    General,
+    BellPairs,
+    Alternating(alternating::AlternatingChain),
+}
+
+#[derive(Debug)]
 pub struct PairedSiteState {
     state: chain::ColumnMps,
-    bell_pair_support: bool,
+    basis_readout: BasisReadout,
     sites: Vec<[usize; 2]>,
     // An odd linear register pads its final site with a zero leg numbered num_qubits.
     num_qubits: usize,
@@ -54,7 +62,10 @@ impl PairedSiteState {
         if index.bits() > self.num_qubits as u64 {
             return None;
         }
-        if self.bell_pair_support {
+        if let BasisReadout::Alternating(chain) = &self.basis_readout {
+            return chain.amplitude_wide(index);
+        }
+        if matches!(self.basis_readout, BasisReadout::BellPairs) {
             // Diagonal gates preserve the equality established by each Bell pair.
             if self
                 .sites
@@ -75,8 +86,17 @@ impl PairedSiteState {
             usize::from(index.bit(a as u64)) + 2 * usize::from(index.bit(b as u64))
         })))
     }
+    /// Whether basis amplitudes and shots use the alternating-chain two-weight readout.
+    pub fn uses_two_weight_readout(&self) -> bool {
+        matches!(self.basis_readout, BasisReadout::Alternating(_))
+    }
+
     pub fn retained_bytes(&self) -> usize {
         self.state.state_bytes()
+            + match &self.basis_readout {
+                BasisReadout::Alternating(chain) => chain.retained_bytes(),
+                _ => 0,
+            }
     }
     pub fn max_bond(&self) -> usize {
         self.state.bonds().into_iter().max().unwrap_or(1)
@@ -84,8 +104,18 @@ impl PairedSiteState {
 
     /// Seeded joint measurements in the original wire order.
     pub fn sample_wide(&self, shots: u32, seed: u64) -> Vec<BasisIndex> {
-        if !self.bell_pair_support {
-            return sampling::sample_chain(&self.state, &self.sites, self.num_qubits, shots, seed);
+        match &self.basis_readout {
+            BasisReadout::Alternating(chain) => return chain.sample_wide(shots, seed),
+            BasisReadout::General => {
+                return sampling::sample_chain(
+                    &self.state,
+                    &self.sites,
+                    self.num_qubits,
+                    shots,
+                    seed,
+                )
+            }
+            BasisReadout::BellPairs => {}
         }
         // Diagonal phases preserve the uniform distribution on equal Bell pair bits.
         let mut rng = StdRng::seed_from_u64(seed);
@@ -231,7 +261,7 @@ impl PairLayout {
             state,
             sites,
             num_qubits: circuit.num_qubits,
-            bell_pair_support: true,
+            basis_readout: BasisReadout::BellPairs,
         })
     }
 }

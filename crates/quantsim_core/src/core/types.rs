@@ -158,9 +158,11 @@ pub struct Operation {
     pub params: SmallVec<[Param; 1]>,
     /// The qubits the gate acts on.
     pub qubits: SmallVec<[u32; 2]>,
-    /// The matrix representation of the gate, if applicable.
+    /// Optional explicit matrix. Built-in operations usually use the registry.
+    /// Store an override with `op.matrix = Some(Box::new(matrix))` and borrow
+    /// its value with `op.matrix.as_deref()`. JSON uses the ordinary gate matrix layout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub matrix: Option<GateMatrix>,
+    pub matrix: Option<Box<GateMatrix>>,
 }
 
 impl Operation {

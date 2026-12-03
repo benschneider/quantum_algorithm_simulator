@@ -1,5 +1,9 @@
 # 100-qubit entropy sweep at 5 GB
 
+The [500-qubit branching-tree sweep](tree-readout.md) compares natural and shuffled wire orders. Its [source-entropy check](tree-entropy.md) measures retained memory and readout time for 0, 500 and 999 random input bits. The [original capacity sweep](tree-capacity.md) and [compact authored circuit sweep](authored-storage.md) follow the same family to the 5 GB boundary.
+
+The [measured 5 GB capacity](phase-capacity.md) extends the four-phase graph in width and checks a fixed 100-qubit star through its first refused allocation.
+
 The [grouped wire lookup comparison](grouped-lookup.md) covers local gates, stars, chains and disjoint pairs from 20 to 20,000 wires.
 
 The [terminal Hadamard layer replay](terminal-layer.md) measures signed stars with two final H gates at every size from 1 to 99 edges. The [matched crossover benchmark](transition-performance.md) compares both representations around the switch. The [previous 5 GB sweep](phase-entropy-boundary.md) records the dense fallback and the 10,000-generator-bit phase graphs.

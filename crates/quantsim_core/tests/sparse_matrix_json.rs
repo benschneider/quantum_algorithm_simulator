@@ -124,3 +124,27 @@ fn sparse_gate_dimensions_must_match_target_arity_before_execution() {
         }
     }
 }
+
+#[test]
+fn named_gate_matrix_overrides_round_trip_in_both_layouts() {
+    let dense = json!({"BigEndian": [[[0, 0], [1, 0], [1, 0], [0, 0]], 2, 2]});
+    let sparse = json!({"LittleEndian": {
+        "nrows": 2, "ncols": 2, "row_offsets": [0, 1, 2],
+        "col_indices": [1, 0], "values": [[1, 0], [1, 0]]
+    }});
+    for matrix in [dense, sparse] {
+        let mut circuit = data(matrix.clone(), &[1]);
+        // The label is Z, but the saved matrix applies X to wire 1.
+        let gate = &mut circuit.steps[0][0];
+        gate.id = quantsim_core::types::Gate::Z;
+        let json = serde_json::to_value(&circuit).unwrap();
+        let expected: GateMatrix = serde_json::from_value(matrix).unwrap();
+        assert_eq!(json["steps"][0][0]["matrix"], serde_json::to_value(expected).unwrap());
+        let restored: CircuitData = serde_json::from_value(json).unwrap();
+        assert_eq!(restored.steps, circuit.steps);
+        let actual = amplitudes(&load(restored));
+        for (i, value) in actual.into_iter().enumerate() {
+            assert_eq!(value, (f32::from(i == 2).to_bits(), 0));
+        }
+    }
+}

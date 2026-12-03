@@ -122,7 +122,7 @@ fn circuit(gate: Gate, mode: &str, n: usize, block: usize, seed: u64, expanded: 
                 };
                 let mut op = Operation::new(gate.clone(), q.to_vec(), params);
                 if gate == Gate::Custom {
-                    op.matrix = c.registry.eval(&Gate::H, &[], q);
+                    op.matrix = c.registry.eval(&Gate::H, &[], q).map(Box::new);
                     op.name = Some("Custom H".into());
                 }
                 c.steps.push(vec![op]);

@@ -12,7 +12,9 @@ use std::alloc::Layout;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod dense;
+mod independent;
 mod layer_cdf;
+mod leaf_product;
 #[cfg(not(target_arch = "wasm32"))]
 mod ordered_norm;
 mod phase;

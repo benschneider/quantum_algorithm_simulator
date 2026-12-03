@@ -28,11 +28,11 @@ fn fixture(width: usize, seed: u64) -> Circuit {
     let mut rotation =
         |gate, wire| Operation::new(gate, vec![wire], vec![rng.gen_range(-2.0..2.0)]);
     let mut overridden = Operation::new(Gate::H, vec![3], vec![]);
-    overridden.matrix = Some(GateMatrix::BigEndian(DMatrix::from_row_slice(
+    overridden.matrix = Some(Box::new(GateMatrix::BigEndian(DMatrix::from_row_slice(
         2,
         2,
         &[Complex::ZERO, Complex::I, -Complex::ONE, Complex::ZERO],
-    )));
+    ))));
     // Each high-wire or two-wire gate interrupts otherwise slab-local runs.
     circuit.steps.push(vec![
         rotation(Gate::Rx, 0),

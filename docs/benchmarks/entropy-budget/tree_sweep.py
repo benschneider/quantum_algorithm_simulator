@@ -1,0 +1,99 @@
+"""Measure matched tree readout under the entropy suite's decimal 5 GB limit (macOS)."""
+import argparse
+import csv
+import ctypes
+import hashlib
+import os
+from pathlib import Path
+import signal
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[2]
+CAP = 5_000_000_000
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--before", type=Path)
+parser.add_argument("--after", type=Path)
+parser.add_argument("--width", type=int, default=500)
+parser.add_argument("--masks", type=int, nargs="+", default=[0, 1, 2])
+parser.add_argument("--repeats", type=int, default=3)
+parser.add_argument("--results", type=Path, default=HERE / "tree_trials.csv")
+parser.add_argument("--evidence", type=Path, default=ROOT / "target/tree-evidence")
+parser.add_argument("--family", nargs="+", choices=["tree", "star", "chain"], default=["tree", "star", "chain"])
+args = parser.parse_args()
+assert args.before or args.after
+assert 2 <= args.width <= 500 and args.repeats > 0
+args.evidence.mkdir(parents=True, exist_ok=True)
+proc = ctypes.CDLL("/usr/lib/libproc.dylib")
+info = (ctypes.c_uint64 * 12)()
+masks = {int(r["graph"]): r["mask_hex_lsb_first"] for r in csv.DictReader((HERE.parent / "cz-tableau-graphs.csv").open())}
+fields = "build width family order generator_bits mask repeat shots shot_seed status route peak_rss_bytes gates circuit_heap_bytes state_heap_bytes peak_workload_heap_bytes author_ns evolve_ns lookup_ns sample_ns total_ns evidence_sha256".split()
+identity = fields[:8]
+def key(d):
+    return tuple(str(d[f]) for f in identity)
+
+def run(binary, params):
+    with tempfile.TemporaryFile(mode="w+") as log:
+        pid = os.posix_spawn(str(binary), [str(binary), *map(str,params)], dict(os.environ,RAYON_NUM_THREADS="1"),
+                             file_actions=[(os.POSIX_SPAWN_DUP2,log.fileno(),1)])
+        stopped = False
+        while True:
+            done, status, usage = os.wait4(pid, os.WNOHANG)
+            if done:
+                break
+            if (not stopped and proc.proc_pidinfo(pid,4,0,info,ctypes.sizeof(info)) == ctypes.sizeof(info) and info[1] > CAP):
+                os.kill(pid,signal.SIGKILL)
+                stopped = True
+            time.sleep(.005)
+        log.seek(0)
+        lines = [line.strip().split(",") for line in log]
+    code = os.waitstatus_to_exitcode(status)
+    status = "rss_watchdog" if stopped else {0:"fits",86:"heap_guard",87:"rss_guard"}.get(code)
+    assert status, (params,code,usage.ru_maxrss,lines)
+    if status == "fits" and usage.ru_maxrss > CAP:
+        raise RuntimeError(f"successful worker exceeded cap: {usage.ru_maxrss}")
+    stages = {line[0]:line[1:] for line in lines}
+    gates,input_heap = stages["prepared"]
+    result = dict(status=status, peak_rss_bytes=usage.ru_maxrss,gates=gates,circuit_heap_bytes=input_heap)
+    if status == "fits":
+        result.update(zip("route state_heap_bytes peak_workload_heap_bytes author_ns evolve_ns lookup_ns sample_ns total_ns".split(),stages["done"],strict=True))
+    else:
+        assert "done" not in stages
+        if "TREE_TRACE_STAGES" in os.environ:
+            assert "evolved" not in stages, (params, stages)
+    return result
+
+existing = list(csv.DictReader(args.results.open())) if args.results.exists() else []
+completed = {key(row) for row in existing}
+# An allocator rejection in evolution precedes both queries and shot count.
+# Record the measured failure once per circuit; never impute trial times.
+failed = {key(row)[:6] for row in existing if row["status"] != "fits"}
+envs = [(name,p.resolve()) for name,p in [("before",args.before),("after",args.after)] if p]
+with args.results.open("a",buffering=1) as f:
+    w=csv.DictWriter(f,fieldnames=fields,lineterminator="\n")
+    if f.tell()==0:
+        w.writeheader()
+    for family in args.family:
+        for order in (["natural","shuffled"] if family=="tree" else ["natural"]):
+            for k in ([0,args.width,2*args.width-1] if family=="tree" else [2*args.width-1]):
+                for mask in (args.masks[:1] if k==0 else args.masks):
+                    seed = 42 + mask
+                    for rep in range(args.repeats):
+                        for count in [1,16,256]:
+                            for build,binary in (envs if rep%2==0 else envs[::-1]):
+                                row=dict(build=build,width=args.width,family=family,order=order,generator_bits=k,mask=mask,repeat=rep+1,shots=count,shot_seed=seed)
+                                trial=key(row)
+                                if trial in completed or trial[:6] in failed:
+                                    continue
+                                evidence=args.evidence/f"{build}-{args.width}-{family}-{order}-{k}-{mask}-{count}.txt"
+                                old_hash=hashlib.sha256(evidence.read_bytes()).hexdigest() if evidence.exists() else None
+                                result=run(binary,[args.width,family,order,k,masks[mask][:2*((2*args.width+6)//8)],count,seed,evidence])
+                                if result["status"]=="fits":
+                                    digest=hashlib.sha256(evidence.read_bytes()).hexdigest()
+                                    assert not old_hash or digest==old_hash
+                                    result["evidence_sha256"]=digest
+                                else:
+                                    failed.add(trial[:6])
+                                    print("guard:",trial,result["status"],result["peak_rss_bytes"],flush=True)
+                                w.writerow(dict(row,**result))

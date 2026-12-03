@@ -246,7 +246,7 @@ fn test_grover_oracle() {
         name: Some("ORACLE".to_string()),
         params: vec![].into(),
         qubits: vec![0, 1, 2].into(),
-        matrix: Some(GateMatrix::BigEndian(oracle_matrix.clone())),
+        matrix: Some(Box::new(GateMatrix::BigEndian(oracle_matrix.clone()))),
     }]);
 
     let mut sim = simulation::Simulation::new();
