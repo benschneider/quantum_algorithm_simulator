@@ -436,3 +436,6 @@ fn independent_tree_in_a_wide_group_matches_an_exhaustive_hadamard_sum() {
     }
     assert_eq!(g.probability_one(72), Some(0.5));
 }
+
+#[path = "compact_phase_layer/single_cycle_readout.rs"]
+mod single_cycle_readout;

@@ -46,7 +46,7 @@ impl Fixture {
             let parent = match family {
                 "tree" => (i - 1) / 2,
                 "star" => 0,
-                "chain" => i - 1,
+                "chain" | "ring" | "shared" | "disjoint" => i - 1,
                 _ => panic!("unknown graph"),
             };
             depth[i] = depth[parent] + 1;
@@ -54,6 +54,21 @@ impl Fixture {
             if depth[i] % 2 == 1 {
                 targets.push(wires[i]);
             }
+        }
+        if family == "ring" {
+            assert!(n >= 4 && n.is_multiple_of(2));
+            edges.push((wires[n - 1], wires[0], 1));
+        } else if matches!(family, "shared" | "disjoint") {
+            assert!(n >= 12 && n.is_multiple_of(2));
+            let span = 2 * (n / 6) + 1;
+            let control = span + 1;
+            let (a, b) = if family == "shared" {
+                (1, control)
+            } else {
+                (0, control - 1)
+            };
+            edges.push((wires[a], wires[b], 1));
+            edges.push((wires[control], wires[control + span], 1));
         }
         Self {
             wires,
@@ -156,6 +171,18 @@ fn main() {
     if env::var_os("TREE_TRACE_STAGES").is_some() {
         println!("evolved");
     }
+    let measure_support = args.get(9).is_some_and(|arg| arg == "measure-support");
+    let support = if measure_support {
+        if let CompactState::Grouped(s) = &state {
+            let start = Instant::now();
+            let (first, stride) = s.basis_slice_wide();
+            Some((first, stride, start.elapsed()))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let lookup = Instant::now();
     let amplitudes: Vec<_> = queries
         .iter()
@@ -176,7 +203,8 @@ fn main() {
         _ => unreachable!(),
     };
     let sampled = sample.elapsed();
-    let elapsed = authored + evolved + looked + sampled;
+    let elapsed =
+        authored + evolved + looked + sampled + support.as_ref().map(|s| s.2).unwrap_or_default();
     let peak = heap::peak().max(peak_build) - base;
     let (route, wires) = match &state {
         CompactState::PairedSite(s) => (
@@ -212,6 +240,9 @@ fn main() {
         writeln!(evidence, "shot {x:x}").unwrap();
     }
     fs::write(&args[8], evidence).unwrap();
+    if let Some((first, stride, duration)) = support {
+        println!("support,{first:x},{stride:x},{}", duration.as_nanos());
+    }
     println!(
         "done,{route},{},{},{},{},{},{},{}",
         after_state - input,

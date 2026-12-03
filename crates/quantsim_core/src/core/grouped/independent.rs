@@ -1,17 +1,24 @@
 //! Terminal Hadamards on an independent set of a phase graph. Conditioning on
-//! the exterior bits leaves a product of single-wire transforms. An acyclic
-//! incidence graph also permits exact support queries in any physical order.
+//! the exterior bits leaves a product of single-wire transforms. Forest
+//! messages answer support queries, conditioning on one exterior bit when needed.
 use super::leaf_product::normalized_coefficient;
 use crate::core::circuit::phase::{unit_phase, QuadraticPhase};
 use num_complex::Complex64;
 use rand::{rngs::StdRng, Rng};
 use smallvec::{smallvec, SmallVec};
-use std::sync::OnceLock;
+use std::{ops::Range, sync::OnceLock};
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Edge {
     wire: u32,
     turn: u8,
+}
+
+#[derive(Clone, Debug)]
+struct Cut {
+    control: u32,
+    // Control-to-target edges omitted from the forest, indexed in neighbors.
+    edges: Range<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -23,6 +30,7 @@ pub(super) struct Independent {
     neighbors: Vec<Edge>,
     // Each child follows its parent. A root points to itself with zero turn.
     traversal: Vec<(u32, Edge)>,
+    cut: Option<Cut>,
     minimum: OnceLock<Vec<bool>>,
 }
 
@@ -63,31 +71,69 @@ impl Independent {
                 }
             }
         }
+        let mut readout = Self {
+            targets,
+            target,
+            signs,
+            offsets,
+            neighbors,
+            traversal: Vec::with_capacity(width),
+            cut: None,
+            minimum: OnceLock::new(),
+        };
+        let chords = readout.spanning_forest(None)?;
+        readout.cut = match chords.as_slice() {
+            [] => None,
+            [chord] => Some(chord.clone()),
+            _ => Some(readout.two_cycle_cut()?),
+        };
+        Some(readout)
+    }
+
+    // Count independent cycles using the edges omitted by breadth-first
+    // traversal. Only the control end records an omitted edge. A pre-marked
+    // control is never visited, so all its incident edges are excluded.
+    fn spanning_forest(&mut self, skip: Option<u32>) -> Option<SmallVec<[Cut; 2]>> {
+        let width = self.target.len();
         let mut seen = vec![false; width];
-        let mut traversal = Vec::with_capacity(width);
+        if let Some(q) = skip {
+            seen[q as usize] = true;
+        }
+        let mut chords = SmallVec::new();
+        self.traversal.clear();
         for root in 0..width as u32 {
             if std::mem::replace(&mut seen[root as usize], true) {
                 continue;
             }
-            let mut next = traversal.len();
-            traversal.push((
+            let mut next = self.traversal.len();
+            self.traversal.push((
                 root,
                 Edge {
                     wire: root,
                     turn: 0,
                 },
             ));
-            while next < traversal.len() {
-                let (q, parent) = traversal[next];
+            while next < self.traversal.len() {
+                let (q, parent) = self.traversal[next];
                 next += 1;
-                for &edge in &neighbors[offsets[q as usize]..offsets[q as usize + 1]] {
+                for i in self.offsets[q as usize]..self.offsets[q as usize + 1] {
+                    let edge = self.neighbors[i];
                     if edge.wire == parent.wire {
                         continue;
                     }
                     if std::mem::replace(&mut seen[edge.wire as usize], true) {
-                        return None;
+                        if !self.target[q as usize] {
+                            if chords.len() == 2 {
+                                return None;
+                            }
+                            chords.push(Cut {
+                                control: q,
+                                edges: i..i + 1,
+                            });
+                        }
+                        continue;
                     }
-                    traversal.push((
+                    self.traversal.push((
                         edge.wire,
                         Edge {
                             wire: q,
@@ -97,15 +143,36 @@ impl Independent {
                 }
             }
         }
-        Some(Self {
-            targets,
-            target,
-            signs,
-            offsets,
-            neighbors,
-            traversal,
-            minimum: OnceLock::new(),
-        })
+        Some(chords)
+    }
+
+    fn two_cycle_cut(&mut self) -> Option<Cut> {
+        // Strip trees to expose the cyclic core. A vertex that destroys two
+        // independent cycles must have at least three remaining neighbors.
+        // At rank two at most two vertices qualify. Test each by deletion.
+        let mut degree: Vec<_> = self.offsets.windows(2).map(|w| w[1] - w[0]).collect();
+        let mut leaves: Vec<_> = (0..degree.len()).filter(|&q| degree[q] == 1).collect();
+        while let Some(q) = leaves.pop() {
+            degree[q] = 0;
+            for edge in self.edges(q) {
+                let d = &mut degree[edge.wire as usize];
+                if *d != 0 {
+                    *d -= 1;
+                    if *d == 1 {
+                        leaves.push(edge.wire as usize);
+                    }
+                }
+            }
+        }
+        for (q, d) in degree.into_iter().enumerate() {
+            if d >= 3 && !self.target[q] && self.spanning_forest(Some(q as u32))?.is_empty() {
+                return Some(Cut {
+                    control: q as u32,
+                    edges: self.offsets[q]..self.offsets[q + 1],
+                });
+            }
+        }
+        None
     }
 
     fn edges(&self, q: usize) -> &[Edge] {
@@ -173,12 +240,31 @@ impl Independent {
     // mask of its feasible bits; a target accumulates the mask of its feasible
     // phase residues. The only forbidden residue for target y is 2 - 2y.
     fn feasible(&self, allowed: &[u8], messages: &mut [u8]) -> bool {
+        self.forest_feasible(allowed, messages, 0)
+            || (self.cut.is_some() && self.forest_feasible(allowed, messages, 1))
+    }
+
+    fn forest_feasible(&self, allowed: &[u8], messages: &mut [u8], control_bit: u8) -> bool {
         for (q, msg) in messages.iter_mut().enumerate() {
             *msg = if self.target[q] {
                 1 << self.signs[q]
             } else {
                 allowed[q]
             };
+        }
+        if let Some(cut) = &self.cut {
+            // Given this bit, each omitted edge adds a known target phase.
+            let control = cut.control as usize;
+            messages[control] &= 1 << control_bit;
+            if messages[control] == 0 {
+                return false;
+            }
+            if control_bit == 1 {
+                for edge in &self.neighbors[cut.edges.clone()] {
+                    let q = edge.wire as usize;
+                    messages[q] = 1 << ((self.signs[q] + edge.turn) & 3);
+                }
+            }
         }
         for &(q, parent) in self.traversal.iter().rev() {
             let q = q as usize;
@@ -273,8 +359,184 @@ mod tests {
         };
         // An exterior-only edge adds a circuit cycle but does not couple
         // the two conditional outputs once their controls are fixed.
-        assert!(Independent::new(&form((1, 3, 1)), 4, targets.clone()).is_some());
-        assert!(Independent::new(&form((0, 3, 1)), 4, targets.clone()).is_none());
+        assert!(Independent::new(&form((1, 3, 1)), 4, targets.clone())
+            .unwrap()
+            .cut
+            .is_none());
+        assert!(Independent::new(&form((0, 3, 1)), 4, targets.clone())
+            .unwrap()
+            .cut
+            .is_some());
         assert!(Independent::new(&form((0, 2, 1)), 4, targets).is_none());
+        let two_cycles = QuadraticPhase::new(
+            vec![0; 5],
+            vec![
+                (0, 1, 1),
+                (0, 3, 1),
+                (0, 4, 1),
+                (2, 1, 1),
+                (2, 3, 1),
+                (2, 4, 1),
+            ],
+        );
+        assert!(Independent::new(&two_cycles, 5, vec![0, 2]).is_none());
+
+        let mut disjoint = vec![
+            (0, 1, 1),
+            (1, 2, 1),
+            (2, 3, 1),
+            (3, 0, 1),
+            (4, 5, 1),
+            (5, 6, 1),
+            (6, 7, 1),
+            (7, 4, 1),
+        ];
+        for connected in [false, true] {
+            if connected {
+                disjoint.push((3, 4, 1));
+            }
+            let form = QuadraticPhase::new(vec![0; 8], disjoint.clone());
+            assert!(Independent::new(&form, 8, vec![0, 2, 4, 6]).is_none());
+        }
+    }
+
+    #[test]
+    fn admission_matches_exhaustive_cycle_space() {
+        // An even-degree edge subset is in the binary cycle space. Enumerate
+        // all its elements independently of the production spanning forest.
+        let cycle_space_size = |edges: u16| {
+            let mut subset = edges;
+            let mut count = 1; // The empty subset.
+            while subset != 0 {
+                let mut parity = 0u8;
+                for i in 0..9 {
+                    if subset >> i & 1 != 0 {
+                        parity ^= (1 << (i / 3)) | (1 << (3 + i % 3));
+                    }
+                }
+                count += usize::from(parity == 0);
+                subset = (subset - 1) & edges;
+            }
+            count
+        };
+        for edges in 0u16..512 {
+            // The control for edge i is 3 + i % 3, so deleting it clears
+            // that bit from all three rows of the adjacency matrix.
+            let expected = cycle_space_size(edges) <= 4
+                && (0..3).any(|control| cycle_space_size(edges & !(0b001_001_001 << control)) == 1);
+            for order in [[0, 1, 2, 3, 4, 5], [5, 4, 3, 2, 1, 0], [2, 5, 0, 1, 4, 3]] {
+                let pairs = (0..9)
+                    .filter(|i| edges >> i & 1 != 0)
+                    .map(|i| (order[i / 3], order[3 + i % 3], 1))
+                    .collect();
+                let form = QuadraticPhase::new(vec![0; 6], pairs);
+                let readout = Independent::new(&form, 6, order[..3].to_vec());
+                assert_eq!(readout.is_some(), expected, "{edges:09b} in {order:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn one_and_two_cycles_match_explicit_hadamard_sum() {
+        // Four-cycle with a pendant control, an exterior phase, and an
+        // isolated target. Linking that target to controls 1 and 3 creates
+        // a theta graph. Both circuits have a nonzero first address.
+        let wires = [2, 4, 0, 1, 3, 5];
+        let targets = vec![5, 2, 0];
+        let mut pairs = vec![
+            (0, 1, 1),
+            (2, 1, 2),
+            (2, 3, -1),
+            (0, 3, 1),
+            (2, 4, -1),
+            (3, 4, 1),
+        ];
+        for _ in 0..2 {
+            let form = QuadraticPhase::new(vec![4, 0, 4, 4, 0, 4], pairs.clone());
+            check_hadamard_sum(&form, &wires, &targets);
+            pairs.extend([(5, 1, 2), (5, 3, -1)]);
+        }
+    }
+
+    fn check_hadamard_sum(form: &QuadraticPhase, wires: &[u32], targets: &[u32]) {
+        use rand::SeedableRng;
+        let readout = Independent::new(form, wires.len(), targets.to_vec()).unwrap();
+        let target_mask = targets.iter().fold(0usize, |mask, &q| mask | (1 << q));
+        let len = 1 << wires.len();
+        let physical = |x: usize| {
+            wires
+                .iter()
+                .enumerate()
+                .fold(0usize, |value, (q, &wire)| value | (((x >> q) & 1) << wire))
+        };
+        let mut occupied = Vec::new();
+        for y in 0..len {
+            let mut sum = Complex64::ZERO;
+            for x in 0..len {
+                if (x ^ y) & !target_mask == 0 {
+                    let sign = if (x & y & target_mask).count_ones() % 2 == 0 {
+                        1.0
+                    } else {
+                        -1.0
+                    };
+                    sum += unit_phase(form.exponent(|q| x >> q & 1 != 0)) * sign;
+                }
+            }
+            let amplitude = sum / ((len << targets.len()) as f64).sqrt();
+            assert!((amplitude - readout.amplitude(form, |q| y >> q & 1 != 0)).norm() < 1e-14);
+            if sum != Complex64::ZERO {
+                occupied.push(y);
+            }
+        }
+        let mut messages = vec![0; wires.len()];
+        for mut code in 0..3usize.pow(wires.len() as u32) {
+            let allowed: Vec<_> = (0..wires.len())
+                .map(|_| {
+                    let mask = 1 + (code % 3) as u8;
+                    code /= 3;
+                    mask
+                })
+                .collect();
+            let expected = occupied.iter().any(|x| {
+                allowed
+                    .iter()
+                    .enumerate()
+                    .all(|(q, mask)| mask & (1 << (x >> q & 1)) != 0)
+            });
+            assert_eq!(
+                readout.feasible(&allowed, &mut messages),
+                expected,
+                "{allowed:?}"
+            );
+        }
+        let mut first = 0;
+        readout.support(wires, |wire| first |= 1 << wire);
+        assert_eq!(Some(first), occupied.iter().copied().map(physical).min());
+
+        let mut actual_rng = StdRng::seed_from_u64(71);
+        let mut expected_rng = actual_rng.clone();
+        for _ in 0..128 {
+            let mut expected = 0;
+            for q in 0..wires.len() {
+                if target_mask >> q & 1 == 0 && expected_rng.gen::<bool>() {
+                    expected |= 1 << q;
+                }
+            }
+            let mut possibilities: Vec<_> = occupied
+                .iter()
+                .copied()
+                .filter(|x| x & !target_mask == expected)
+                .collect();
+            for &q in targets {
+                let zero = possibilities.iter().any(|x| x >> q & 1 == 0);
+                let one = possibilities.iter().any(|x| x >> q & 1 != 0);
+                let bit = !zero || (one && expected_rng.gen::<bool>());
+                expected |= usize::from(bit) << q;
+                possibilities.retain(|x| (x >> q & 1 != 0) == bit);
+            }
+            let mut shot = 0;
+            readout.sample(wires, &mut actual_rng, |wire| shot |= 1 << wire);
+            assert_eq!(shot, physical(expected));
+        }
     }
 }
