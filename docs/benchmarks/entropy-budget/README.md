@@ -4,6 +4,32 @@ The [grouped wire lookup comparison](grouped-lookup.md) covers local gates, star
 
 The [terminal Hadamard layer replay](terminal-layer.md) measures signed stars with two final H gates at every size from 1 to 99 edges. The [matched crossover benchmark](transition-performance.md) compares both representations around the switch. The [previous 5 GB sweep](phase-entropy-boundary.md) records the dense fallback and the 10,000-generator-bit phase graphs.
 
+## Wire-index replay at 5 GB
+
+On December 2, 2026, commit `4c78da1` completed all **2,229** cases on the same 100-qubit circuits and saved sign masks as the terminal-layer sweep. The largest individual peak rose from 4.70 to **4.80 MB**, on the 15-edge star with two final Hadamards, just before the 16-edge switch. All families reached their generator endpoints. The bit counts describe independently chosen circuit inputs and gate parameters.
+
+| Circuit at endpoint | Generator bits | Evolution before / after, µs | Peak RSS before / after, MB |
+|---|---:|---:|---:|
+| Signed chain, 99 edges | 199 | 102.33 / 101.25 | 2.49 / 2.61 |
+| Signed star, 99 edges | 199 | 43.79 / 42.02 | 2.44 / 2.51 |
+| Signed star, 99 edges, two final H gates | 199 | 48.81 / 47.77 | 2.46 / 2.50 |
+| CZ graph | 5,050 | 85.42 / 84.50 | 2.90 / 2.97 |
+| Equivalent H–CX–H graph | 5,050 | 199.92 / 196.81 | 3.87 / 3.92 |
+| Four-phase graph | 10,000 | 590.06 / 572.96 | 3.95 / 3.98 |
+| Four-phase graph, final H | 10,000 | 592.38 / 596.33 | 3.96 / 3.98 |
+
+Endpoint values are medians over 12 masks, one fresh process per circuit, using native release on an Apple M1 Max with one Rayon worker. Timings include automatic selection and evolution. Peak RSS includes amplitude readout. The two sweeps were run separately. For the two-H star at 15 edges, median evolution moved from 1.240 to 1.209 ms. At 16 edges, compact execution took 0.034 ms.
+
+Every case reproduced its gate count, solver, and previous maximum probe error. Across 17,832 analytic amplitude comparisons, the largest deviation was 5.01 × 10⁻¹³ in units of the input amplitude. A separate ordered-shot check against the exact sampler passed all 4,608 draws at 22, 24, and 26 star edges. [Indexed replay trials](indexed-5gb-trials.csv) · [Previous matched trials](terminal-layer-trials.csv)
+
+To reproduce, build the entropy worker using the command in the [terminal-layer report](terminal-layer.md#replay), then run from the repository root:
+
+```sh
+python3 docs/benchmarks/entropy-budget/run.py --budget 5000000000 --two-h-replay --output docs/benchmarks/entropy-budget/indexed-5gb-trials.csv
+```
+
+## Earlier sweeps
+
 The signed-star factor completed all 774 cases in the [5 GB replay](production-star-optimized.md). It has since been generalized to connected phase graphs. The measurements below record the earlier dense-group baseline. [Comparison with the general phase factor](../qdd-order/phase-graph.md)
 
 Measured December 2, 2026 on an Apple M1 Max in native release mode at simulator commit `f4c209f`. Both budgets used the same executable, one Rayon worker, twelve [saved masks](../cz-tableau-graphs.csv), and fresh sequential processes. MB and GB are decimal. The 5 GB replay completed all 640 original trials. A matched 250 MB replay completed 614 and guarded 26. All 614 shared completions selected the same solver, retained the same state bytes, and returned the same maximum error across eight phase-sensitive amplitude probes.
