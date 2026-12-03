@@ -1,0 +1,4 @@
+seed,amplitudes,different_amplitudes_bytes,readouts_identical,ordered_shots,max_abs_error_vs_qulacs
+53,4194304,0,True,3072,6.516601135678004e-10
+103,4194304,0,True,3072,5.305579805227722e-10
+197,4194304,0,True,3072,5.484996799961601e-10

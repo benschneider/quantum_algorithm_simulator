@@ -4,6 +4,8 @@
 
 A single structural scan classifies the requested prefix and estimates the storage of competing compact representations. A `ProductOrGrouped` plan tests state-dependent separability during execution and can retry with grouped statevectors. Widths below apply to the editor. [Dispatcher](../../crates/quantsim_ui/src/handlers/simulation_handler.rs) · [Compact solver order](../../crates/quantsim_core/src/core/compact.rs)
 
+The [gate-dominant sweep](gate-dominance/README.md) compares direct and equivalent gate encodings on connected and partitioned 100-wire circuits.
+
 | Solver | Editor wires | Priority | Eligible circuit or state |
 |---|---:|---|---|
 | Grouped evolution, full statevector readout | 20–21, native | Before dense | Rx/Ry/CX on a product preparation, at least as many gates as wires, estimated grouped work below 1/16 of dense work. Multiple workers can export independent basis addresses in parallel. [Editor benchmark](dense-crossover/README.md#parallel-grouped-export-in-the-native-editor) |

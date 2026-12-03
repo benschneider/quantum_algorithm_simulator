@@ -77,7 +77,11 @@ impl Factor {
             .expect("factor contains operand")
     }
 
-    fn apply_matrix(&mut self, op: &Operation, registry: &GateRegistry) -> Result<(), String> {
+    fn apply_matrix(
+        &mut self,
+        op: &Operation,
+        registry: &GateRegistry,
+    ) -> Result<Option<usize>, String> {
         let Some(GateMatrix::BigEndian(matrix)) = registry.eval(&op.id, &op.params, &op.qubits)
         else {
             return Err(format!("Could not evaluate built-in gate {}.", op.id));
@@ -130,7 +134,7 @@ impl Factor {
         }
     }
 
-    fn normalize_group(&mut self, op: &Operation) -> Result<(), String> {
+    fn normalize_group(&mut self, op: &Operation) -> Result<Option<usize>, String> {
         let FactorState::Group(values) = &mut self.state else {
             unreachable!("normalizing a joined factor")
         };
@@ -144,22 +148,25 @@ impl Factor {
             return Err(format!("Gate {} produced invalid amplitudes.", op.id));
         }
         if norm == 1.0 {
-            return Ok(());
+            return Ok(None);
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.wires.len() >= DENSE_FACTOR_WIRES {
             use rayon::prelude::*;
+            if op.qubits.len() > 1 {
+                return Ok(Some(split::divide_and_find_pivot(values, norm)));
+            }
             values.par_chunks_mut(4096).for_each(|chunk| {
                 for value in chunk {
                     *value /= norm;
                 }
             });
-            return Ok(());
+            return Ok(None);
         }
         for value in values {
             *value /= norm;
         }
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -345,7 +352,7 @@ impl GroupedState {
                     }
                 }
                 if active.len() > 1 {
-                    self.split_singletons(index)?;
+                    self.split_singletons(index, None)?;
                 }
             }
         }
@@ -422,9 +429,9 @@ impl GroupedState {
         match &mut factor.state {
             FactorState::Single(wire) => wire.apply_single(op, registry, param),
             FactorState::Group(_) => {
-                factor.apply_matrix(op, registry)?;
+                let pivot = factor.apply_matrix(op, registry)?;
                 if op.qubits.len() > 1 {
-                    self.split_singletons(index)?;
+                    self.split_singletons(index, pivot)?;
                 }
                 Ok(())
             }

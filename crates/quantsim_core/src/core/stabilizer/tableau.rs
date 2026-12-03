@@ -162,6 +162,24 @@ impl StabilizerState {
         }
     }
 
+    pub(super) fn cz(&mut self, a: usize, b: usize) {
+        let a = self.column(a);
+        let b = self.column(b);
+        let xa = &self.x[a.clone()];
+        let xb = &self.x[b.clone()];
+        let [za, zb] = self
+            .z
+            .get_disjoint_mut([a, b])
+            .expect("validated distinct CZ wires");
+        // Each X adds Z on the opposite wire. Moving that Z past the
+        // other X contributes a minus sign in our X-before-Z ordering.
+        for i in 0..xa.len() {
+            self.phase_high[i] ^= xa[i] & xb[i];
+            za[i] ^= xb[i];
+            zb[i] ^= xa[i];
+        }
+    }
+
     fn stabilizer_phase(&self, row: usize) -> u8 {
         let word = self.words_per_half + row / 64;
         let bit = 1 << (row % 64);
@@ -238,4 +256,35 @@ fn set_bits(words: &[u64]) -> impl Iterator<Item = usize> + '_ {
             Some(index)
         })
     })
+}
+
+#[cfg(test)]
+mod cz_tests {
+    use super::*;
+
+    #[test]
+    fn packed_cz_matches_h_cx_h_on_every_local_pauli() {
+        for (a, b) in [(0, 64), (64, 0)] {
+            let mut direct = StabilizerState::zero(65).unwrap();
+            for i in direct.column(a) {
+                direct.x[i] = 0xaaaa_aaaa_aaaa_aaaa;
+                direct.z[i] = 0xcccc_cccc_cccc_cccc;
+            }
+            for i in direct.column(b) {
+                direct.x[i] = 0xf0f0_f0f0_f0f0_f0f0;
+                direct.z[i] = 0xff00_ff00_ff00_ff00;
+            }
+            direct.phase_low.fill(0xffff_0000_ffff_0000);
+            direct.phase_high.fill(0xffff_ffff_0000_0000);
+            let mut reference = direct.clone();
+            reference.h(b);
+            reference.cx(a, b);
+            reference.h(b);
+            direct.cz(a, b);
+            assert_eq!(direct.x, reference.x);
+            assert_eq!(direct.z, reference.z);
+            assert_eq!(direct.phase_low, reference.phase_low);
+            assert_eq!(direct.phase_high, reference.phase_high);
+        }
+    }
 }

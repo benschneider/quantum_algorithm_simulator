@@ -3,7 +3,11 @@ use num_complex::Complex64;
 use smallvec::SmallVec;
 
 impl GroupedState {
-    pub(super) fn split_singletons(&mut self, index: usize) -> Result<(), String> {
+    pub(super) fn split_singletons(
+        &mut self,
+        index: usize,
+        mut pivot: Option<usize>,
+    ) -> Result<(), String> {
         loop {
             if let Some(remaining) = self.remaining_retry_entries() {
                 let factor = &self.factors[index];
@@ -13,7 +17,8 @@ impl GroupedState {
                     break;
                 }
             }
-            match self.factors[index].split_singleton()? {
+            // A successful split changes the remaining factor's indices and amplitudes.
+            match self.factors[index].split_singleton(pivot.take())? {
                 Some(single) => self.factors.push(single),
                 None => break,
             }
@@ -23,14 +28,14 @@ impl GroupedState {
 }
 
 impl Factor {
-    fn split_singleton(&mut self) -> Result<Option<Factor>, String> {
+    fn split_singleton(&mut self, pivot: Option<usize>) -> Result<Option<Factor>, String> {
         let FactorState::Group(values) = &self.state else {
             return Ok(None);
         };
         // Each wire defines a 2 x N matrix, with one row for each bit value.
         // A largest-amplitude pivot lies in a nonzero row and bounds the
         // magnitude of the other row's candidate multiplier by one.
-        let pivot = largest_amplitude(values);
+        let pivot = pivot.unwrap_or_else(|| largest_amplitude(values));
         for bit in 0..self.wires.len() {
             let mask = 1 << bit;
             let pivot_bit = pivot & mask;
@@ -70,38 +75,76 @@ impl Factor {
 
 // Norms are finite after a successful update. On ties the last index wins,
 // matching Iterator::max_by and keeping the same decomposition and sample order.
-fn largest_amplitude(values: &[Complex64]) -> usize {
-    fn maximum(chunk: &[Complex64]) -> (usize, f64) {
-        let mut best = (0, -1.0);
-        for (index, value) in chunk.iter().enumerate() {
-            let score = value.norm_sqr();
-            if score >= best.1 {
-                best = (index, score);
-            }
+fn maximum(values: impl Iterator<Item = Complex64>) -> (usize, f64) {
+    let mut best = (0, -1.0);
+    for (index, value) in values.enumerate() {
+        let score = value.norm_sqr();
+        if score >= best.1 {
+            best = (index, score);
         }
-        best
     }
+    best
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const TILE: usize = 4096;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn tile_pivot(tiles: impl rayon::iter::IndexedParallelIterator<Item = (usize, f64)>) -> usize {
+    use rayon::prelude::*;
+    tiles
+        .enumerate()
+        .map(|(i, (offset, score))| (i * TILE + offset, score))
+        .max_by(|(i, a), (j, b)| a.total_cmp(b).then(i.cmp(j)))
+        .unwrap()
+        .0
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn divide_and_find_pivot(values: &mut [Complex64], norm: f64) -> usize {
+    use rayon::prelude::*;
+    tile_pivot(values.par_chunks_mut(TILE).map(|chunk| {
+        maximum(chunk.iter_mut().map(|value| {
+            *value /= norm;
+            *value
+        }))
+    }))
+}
+
+fn largest_amplitude(values: &[Complex64]) -> usize {
     #[cfg(not(target_arch = "wasm32"))]
     if values.len() >= 1 << super::DENSE_FACTOR_WIRES {
         use rayon::prelude::*;
-        const TILE: usize = 4096;
-        return values
-            .par_chunks(TILE)
-            .enumerate()
-            .map(|(i, chunk)| {
-                let (offset, score) = maximum(chunk);
-                (i * TILE + offset, score)
-            })
-            .max_by(|(i, a), (j, b)| a.total_cmp(b).then(i.cmp(j)))
-            .unwrap()
-            .0;
+        return tile_pivot(
+            values
+                .par_chunks(TILE)
+                .map(|chunk| maximum(chunk.iter().copied())),
+        );
     }
-    maximum(values).0
+    maximum(values.iter().copied()).0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn fused_pivot_uses_the_rounded_quotients() {
+        let mut values = vec![Complex64::ZERO; 1 << 16];
+        values[TILE - 1] = Complex64::new(0.25, 0.7);
+        values[TILE] = Complex64::new(f64::from_bits(0.25_f64.to_bits() - 1), 0.7);
+        assert_eq!(largest_amplitude(&values), TILE - 1);
+
+        let norm = f64::from_bits(1.0_f64.to_bits() - 1);
+        let mut expected = values.clone();
+        for value in &mut expected {
+            *value /= norm;
+        }
+        assert_eq!(largest_amplitude(&expected), TILE);
+        assert_eq!(divide_and_find_pivot(&mut values, norm), TILE);
+        assert_eq!(values, expected);
+    }
 
     #[test]
     fn largest_amplitude_keeps_last_tie_across_tiles() {

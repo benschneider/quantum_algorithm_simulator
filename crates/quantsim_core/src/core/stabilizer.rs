@@ -22,7 +22,7 @@ impl Circuit {
     /// in a packed tableau. A count past the last column runs the whole circuit.
     ///
     /// Supports the four per-wire preparations and the built-in H, SqrtZ (S),
-    /// CX, X, Y and Z gates. An explicit initial vector or gate matrix requires
+    /// CX, CZ, X, Y and Z gates. An explicit initial vector or gate matrix requires
     /// a different simulator. Only operations in the requested prefix are checked.
     /// Operation diagnostics use zero-based authored column and operation indices.
     ///
@@ -83,13 +83,18 @@ impl Circuit {
 pub(super) enum CliffordOperation {
     Single(fn(&mut StabilizerState, usize), usize),
     Cx(usize, usize),
+    Cz(usize, usize),
 }
 
 impl CliffordOperation {
     #[inline]
     pub(super) fn decode(op: &Operation) -> Result<Self, &'static str> {
-        if op.id == Gate::CX {
+        if matches!(op.id, Gate::CX | Gate::CZ) {
+            if op.id == Gate::CZ && !op.params.is_empty() {
+                return Err("requires an unparameterized CZ.");
+            }
             return match op.qubits.as_slice() {
+                &[a, b] if op.id == Gate::CZ => Ok(Self::Cz(a as usize, b as usize)),
                 &[control, target] => Ok(Self::Cx(control as usize, target as usize)),
                 _ => Err("requires two qubits (control, target)."),
             };
@@ -112,6 +117,7 @@ impl CliffordOperation {
         match self {
             Self::Single(apply, wire) => apply(state, wire),
             Self::Cx(control, target) => state.cx(control, target),
+            Self::Cz(a, b) => state.cz(a, b),
         }
     }
 }
@@ -174,6 +180,13 @@ mod tests {
             (vec![gate(Gate::X, vec![2])], 0, "out of bounds"),
             (vec![gate(Gate::H, vec![])], 0, "one qubit"),
             (vec![gate(Gate::CX, vec![0])], 0, "two qubits"),
+            (vec![gate(Gate::CZ, vec![1])], 0, "two qubits"),
+            (vec![gate(Gate::CZ, vec![1, 1])], 0, "more than once"),
+            (
+                vec![Operation::new(Gate::CZ, vec![0, 1], vec![f32::NAN])],
+                0,
+                "unparameterized",
+            ),
             (vec![gate(Gate::CX, vec![0, 0])], 0, "more than once"),
             (
                 vec![gate(Gate::X, vec![1]), gate(Gate::CX, vec![0, 1])],

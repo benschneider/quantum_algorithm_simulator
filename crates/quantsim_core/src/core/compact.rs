@@ -221,7 +221,7 @@ impl Circuit {
                 clifford = CliffordOperation::decode(op).is_ok();
             }
             if clifford {
-                conditional |= op.id == Gate::CX;
+                conditional |= matches!(op.id, Gate::CX | Gate::CZ);
             } else if product_possible {
                 match (&op.id, op.qubits.as_slice()) {
                     (Gate::Custom, _) => product_possible = false,
@@ -396,6 +396,22 @@ mod tests {
             circuit.plan_compact_prefix(18).unwrap().method(),
             CompactMethod::PairedSite
         );
+    }
+
+    #[test]
+    fn cz_selects_tableau_until_a_non_clifford_gate() {
+        let mut circuit = Circuit::new(100);
+        push(&mut circuit, Gate::H, &[0], &[]);
+        push(&mut circuit, Gate::H, &[99], &[]);
+        push(&mut circuit, Gate::CZ, &[99, 0], &[]);
+        assert!(matches!(
+            circuit.run_compact_prefix(3).unwrap(),
+            CompactState::Stabilizer(_)
+        ));
+        push(&mut circuit, Gate::Rz, &[0], &[0.3]);
+        let plan = circuit.plan_compact_prefix(4).unwrap();
+        assert_eq!(plan.method(), CompactMethod::ProductOrGrouped);
+        assert!(matches!(plan.execute().unwrap(), CompactState::Grouped(_)));
     }
 
     #[test]

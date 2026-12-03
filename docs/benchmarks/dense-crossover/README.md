@@ -200,3 +200,19 @@ Medians are milliseconds for the native editor Run action, including the full re
 | 21 | Long-range, seed 53 | 2 | 1 | 87.5 | 88.1 | 146.0 | 48.5 / 48.5 |
 
 Across nine before/after checks, all 19,922,944 complex amplitudes and the recorded editor marginals, bins, waveform and sample-table metadata were byte-identical. The 22-wire compact control also reproduced all 3,072 ordered shots across three sampling seeds. The maximum absolute complex-amplitude difference from Qulacs 0.6.14 was 5.65 × 10⁻⁹ without phase alignment. [Per-circuit checks](native-editor-grouped-export-checks.csv)
+
+## Fusing normalization and split-pivot selection
+
+On December 2, 2026, the native editor ran the same 22-wire, eight-round Rx/Ry/CX circuits with eight workers on the M1 Max. The baseline was `b6b9b22`. A separate instrumented run counted pivot scans on factors of at least 65,536 amplitudes and recorded whether the preceding gate actually divided those entries by the norm. The native grouped path now scores the rounded entries as it divides them. The last index wins an exact tie. A successful split invalidates the pivot for the remainder.
+
+| Circuit | Eligible / large scans | Share of scanned entries eligible | Editor ms, baseline → fused | Reduction | Peak RSS MiB, baseline → fused |
+|---|---:|---:|---:|---:|---:|
+| Long-range, 22 wires, seed 53 | 55 / 64 | 85.8% | 729.2 → 698.7 | 4.2% | 89.35 → 89.38 |
+| Long-range, 22 wires, seed 103 | 51 / 66 | 75.4% | 701.8 → 679.8 | 3.1% | 93.11 → 93.15 |
+| Long-range, 22 wires, seed 197 | 63 / 70 | 89.7% | 791.9 → 764.0 | 3.5% | 90.09 → 90.11 |
+| Long-range, 21 wires, seed 53 (dense control) | — | — | 104.4 → 103.8 | — | 51.03 → 51.06 |
+| Fixed pairs, 22 wires, seed 53 (small-factor control) | — | — | 0.348 → 0.344 | — | 8.24 → 8.17 |
+
+Times and whole-process peak RSS are medians of eight fresh release processes per build and circuit. Build order alternated each trial. Timing covers the editor Run action including readout, and excludes circuit construction and drawing. Across the three long-range 22-wire circuits the fused build finished sooner in all 24 pairs. [Individual timing and RSS trials](grouped-pivot-trials.csv) · [Scan and entry counts](grouped-pivot-overlap.csv)
+
+All 12,582,912 complex amplitudes matched the baseline byte for byte. Wire marginals and group orderings matched for all 66 wires, as did all 9,216 shots in order (1,024 per circuit at each of seeds 42, 53 and 314159). The largest absolute amplitude error against the independent Qulacs complex128 statevectors was 6.52 × 10⁻¹⁰, without phase alignment. [Per-circuit checks](grouped-pivot-checks.csv)
