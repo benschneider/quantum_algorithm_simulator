@@ -155,7 +155,7 @@ impl Layer {
         weights
     }
 
-    fn coefficient(&self, base: u8, bit: impl Fn(u32) -> bool) -> Complex64 {
+    pub(super) fn coefficient(&self, base: u8, bit: impl Fn(u32) -> bool) -> Complex64 {
         let mut signature = 0;
         for &(wire, delta) in &self.exterior {
             if bit(wire) {

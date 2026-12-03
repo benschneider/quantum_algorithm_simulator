@@ -46,7 +46,11 @@ impl Leaves {
 
     // Each mixed leaf contributes (1 + i^p)/sqrt(2). Count powers of sqrt(2)
     // and eighth turns so that forbidden amplitudes cancel exactly at any width.
-    fn coefficient(&self, form: &QuadraticPhase, bit: impl Fn(u32) -> bool) -> Option<(usize, u8)> {
+    pub(super) fn coefficient(
+        &self,
+        form: &QuadraticPhase,
+        bit: impl Fn(u32) -> bool,
+    ) -> Option<(usize, u8)> {
         let hub = bit(self.hub);
         let mut exponent = form.exponent(|q| !self.mixed[q as usize] && bit(q));
         let mut free = self.mixed.len();

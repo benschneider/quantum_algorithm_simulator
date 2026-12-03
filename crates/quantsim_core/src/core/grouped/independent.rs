@@ -179,13 +179,21 @@ impl Independent {
         &self.neighbors[self.offsets[q]..self.offsets[q + 1]]
     }
 
+    pub(super) fn targets(&self) -> &[u32] {
+        &self.targets
+    }
+
     fn phase(&self, q: usize, bit: &impl Fn(u32) -> bool) -> u8 {
         self.edges(q).iter().fold(self.signs[q], |p, edge| {
             p.wrapping_add(u8::from(bit(edge.wire)) * edge.turn)
         }) & 3
     }
 
-    fn coefficient(&self, form: &QuadraticPhase, bit: impl Fn(u32) -> bool) -> Option<(usize, u8)> {
+    pub(super) fn coefficient(
+        &self,
+        form: &QuadraticPhase,
+        bit: impl Fn(u32) -> bool,
+    ) -> Option<(usize, u8)> {
         let mut exponent = form.exponent(|q| !self.target[q as usize] && bit(q));
         let mut free = self.target.len();
         for &q in &self.targets {
@@ -204,6 +212,31 @@ impl Independent {
             .map_or(Complex64::ZERO, |(free, exp)| {
                 normalized_coefficient(free, exp)
             })
+    }
+
+    pub(super) fn grouped_amplitude(
+        &self,
+        form: &QuadraticPhase,
+        bit: impl Fn(u32) -> bool,
+        component: f64,
+    ) -> Complex64 {
+        let Some((free, exponent)) = self.coefficient(form, bit) else {
+            return Complex64::ZERO;
+        };
+        // A forced target doubles a component. Each pair of quarter-turn
+        // branches also doubles it, leaving either one or two nonzero components.
+        let forced = self.target.len() - free;
+        let shift = (self.targets.len() + forced) / 2;
+        let value = component * (1u64 << shift) as f64;
+        let phase = unit_phase(exponent);
+        let signed = |axis: f64| {
+            if axis == 0.0 {
+                0.0
+            } else {
+                value.copysign(axis)
+            }
+        };
+        Complex64::new(signed(phase.re), signed(phase.im))
     }
 
     pub(super) fn probability_one(&self, q: usize) -> f32 {

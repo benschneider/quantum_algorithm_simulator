@@ -1,5 +1,5 @@
 use super::{Factor, FactorState, GroupedState};
-use crate::BasisIndex;
+use crate::{BasisIndex, ScaledAmplitude};
 use num_complex::Complex64;
 use rand::{rngs::StdRng, Rng, SeedableRng};
 
@@ -218,25 +218,47 @@ impl GroupedState {
         Some(self.amplitude_from_bits(|q| q < u128::BITS && index & (1u128 << q) != 0))
     }
 
-    /// Computational-basis amplitude at an arbitrary-width index.
+    /// Computational-basis amplitude at an arbitrary-width index. For tiny joint
+    /// amplitudes, [`Self::scaled_amplitude_wide`] retains the binary exponent.
     pub fn amplitude_wide(&self, index: &BasisIndex) -> Option<Complex64> {
         (index.bits() <= self.num_qubits as u64)
             .then(|| self.amplitude_from_bits(|q| index.bit(u64::from(q))))
     }
 
+    /// Basis amplitude with the binary exponent retained across all group factors.
+    /// Returns `None` outside the register and [`ScaledAmplitude::ZERO`] for an
+    /// unoccupied address. Compact phase factors compute their exponent before
+    /// conversion to binary64.
+    pub fn scaled_amplitude_wide(&self, index: &BasisIndex) -> Option<ScaledAmplitude> {
+        if index.bits() > self.num_qubits as u64 {
+            return None;
+        }
+        let bit = |q: u32| index.bit(u64::from(q));
+        let mut product = ScaledAmplitude::product_of(self.factor_amplitudes_at(&bit));
+        if product != ScaledAmplitude::ZERO {
+            if let Some(factor) = &self.phase {
+                product = product.times(factor.state.scaled_amplitude(&factor.wires, bit));
+            }
+        }
+        Some(product)
+    }
+
+    fn factor_amplitudes_at<'a>(
+        &'a self,
+        bit: &'a impl Fn(u32) -> bool,
+    ) -> impl Iterator<Item = Complex64> + 'a {
+        self.factors.iter().map(|factor| {
+            let index = factor
+                .wires
+                .iter()
+                .enumerate()
+                .fold(0usize, |local, (i, &q)| local | (usize::from(bit(q)) << i));
+            factor.amplitudes()[index]
+        })
+    }
+
     fn amplitude_from_bits(&self, bit: impl Fn(u32) -> bool) -> Complex64 {
-        let singles_or_groups: Complex64 = self
-            .factors
-            .iter()
-            .map(|factor| {
-                let index = factor
-                    .wires
-                    .iter()
-                    .enumerate()
-                    .fold(0usize, |local, (i, &q)| local | (usize::from(bit(q)) << i));
-                factor.amplitudes()[index]
-            })
-            .product();
+        let singles_or_groups: Complex64 = self.factor_amplitudes_at(&bit).product();
         match &self.phase {
             Some(phase_factor) => {
                 singles_or_groups * phase_factor.state.amplitude(&phase_factor.wires, bit)

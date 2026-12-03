@@ -170,6 +170,7 @@ use mps_ladder::{mps::ColumnMps, workloads};
 // Re-export the core modules for easier access.
 /// Re-export of the `CircuitBuilder` for easy access.
 pub use crate::core::builder::CircuitBuilder;
+pub use crate::core::scaled_amplitude::ScaledAmplitude;
 /// Arbitrary-width computational-basis index or joint outcome, with q0 at bit zero.
 pub use num_bigint::BigUint as BasisIndex;
 /// Re-export of the `circuit` module.

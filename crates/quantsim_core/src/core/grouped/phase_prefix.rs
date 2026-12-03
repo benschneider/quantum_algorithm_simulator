@@ -1,5 +1,6 @@
 //! Compact a connected diagonal phase section after product preparation.
 use super::independent::Independent;
+use super::independent_cdf::IndependentCdf;
 use super::leaf_product::Leaves;
 use super::phase::{FlatPhase, Terminal};
 use super::phase_layer::{Layer, STAR_TARGETS};
@@ -13,10 +14,11 @@ pub(super) struct PhaseFactor {
     pub(super) state: FlatPhase,
 }
 
-// A 17-wire dense factor occupies 2 MiB. For one terminal H, retain dense seeded
-// sampling through 27 wires, the largest group in the previous 5 GB sweep.
+// A 17-wire dense factor occupies 2 MiB.
 const MIN_WIRES: usize = 17;
-const MIN_H_WIRES: usize = 28;
+// Largest active factor completed by the legacy grouped 5 GB benchmark.
+// Preserve its component rounding there, and its one-H sampling route.
+pub(super) const DENSE_COMPAT_MAX_WIRES: usize = 27;
 
 fn root(parent: &mut [usize], mut i: usize) -> usize {
     while i != parent[i] {
@@ -117,7 +119,7 @@ impl Circuit {
                 final_h.push(wire);
             }
         }
-        if final_h.len() == 1 && width < MIN_H_WIRES {
+        if final_h.len() == 1 && width <= DENSE_COMPAT_MAX_WIRES {
             return None;
         }
         let mut magnitudes: Vec<_> = prepared.wires.iter().map(|w| w.amplitudes[0].re).collect();
@@ -156,11 +158,19 @@ impl Circuit {
         let form = QuadraticPhase::new(linear, pairs);
         let terminal = match h.len() {
             0 => Terminal::None,
-            k if k >= STAR_TARGETS
-                && width > f64::MANTISSA_DIGITS as usize
-                && form.star_hub().is_none() =>
-            {
-                Terminal::Independent(Box::new(Independent::new(&form, width, h)?))
+            k if k >= STAR_TARGETS && form.star_hub().is_none() => {
+                let tree = Independent::new(&form, width, h)?;
+                let ordered = if width <= f64::MANTISSA_DIGITS as usize {
+                    Some(Box::new(IndependentCdf::new(
+                        &form,
+                        width,
+                        tree.targets(),
+                        magnitude,
+                    )?))
+                } else {
+                    None
+                };
+                Terminal::Independent(Box::new(tree), ordered)
             }
             STAR_TARGETS => Terminal::Layer(Box::new(Layer::split_star(&form, h)?)),
             k if k > STAR_TARGETS => Terminal::Leaves(Box::new(Leaves::new(&form, width, h)?)),

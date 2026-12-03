@@ -1,8 +1,10 @@
 //! Compact readout of a uniform product state with quadratic phases.
 use super::{
-    independent::Independent, layer_cdf::LayerCdf, leaf_product::Leaves, phase_layer::Layer,
+    independent::Independent, independent_cdf::IndependentCdf, layer_cdf::LayerCdf,
+    leaf_product::Leaves, phase_layer::Layer, phase_prefix::DENSE_COMPAT_MAX_WIRES,
 };
 use crate::core::circuit::phase::{unit_phase, QuadraticPhase};
+use crate::ScaledAmplitude;
 use num_complex::Complex64;
 use rand::{rngs::StdRng, Rng};
 use std::sync::OnceLock;
@@ -12,7 +14,7 @@ pub(super) enum Terminal {
     None,
     Layer(Box<Layer>),
     Leaves(Box<Leaves>),
-    Independent(Box<Independent>),
+    Independent(Box<Independent>, Option<Box<IndependentCdf>>),
 }
 
 #[derive(Clone, Debug)]
@@ -49,7 +51,12 @@ impl FlatPhase {
         match &self.terminal {
             Terminal::None => unit_phase(self.form.exponent(local)) * self.magnitude,
             Terminal::Leaves(leaves) => leaves.amplitude(&self.form, local),
-            Terminal::Independent(tree) => tree.amplitude(&self.form, local),
+            // The rounded sampling total drifts with the number of addresses.
+            // Reuse its amplitude scale only for the legacy dense-size factors.
+            Terminal::Independent(tree, Some(ordered)) if wires.len() <= DENSE_COMPAT_MAX_WIRES => {
+                tree.grouped_amplitude(&self.form, local, ordered.final_component())
+            }
+            Terminal::Independent(tree, _) => tree.amplitude(&self.form, local),
             Terminal::Layer(h) => {
                 let base = self.form.exponent(|i| !h.contains(i) && local(i));
                 h.amplitude(wires.len(), self.magnitude, base, local)
@@ -57,11 +64,57 @@ impl FlatPhase {
         }
     }
 
+    pub(super) fn scaled_amplitude(
+        &self,
+        wires: &[u32],
+        bit: impl Fn(u32) -> bool,
+    ) -> ScaledAmplitude {
+        let width = wires.len();
+        let local = |i: u32| bit(wires[i as usize]);
+        let coefficient = match &self.terminal {
+            Terminal::None if width < 2044 => {
+                let joined = ScaledAmplitude::from_complex(self.magnitude.into());
+                let phase = unit_phase(self.form.exponent(local));
+                return ScaledAmplitude::from_complex(phase * joined.mantissa().re)
+                    .shifted(joined.exponent2());
+            }
+            Terminal::None => Some((width, self.form.exponent(local))),
+            Terminal::Leaves(leaves) => leaves.coefficient(&self.form, local),
+            Terminal::Independent(tree, Some(ordered)) if width <= DENSE_COMPAT_MAX_WIRES => {
+                return ScaledAmplitude::from_complex(tree.grouped_amplitude(
+                    &self.form,
+                    local,
+                    ordered.final_component(),
+                ));
+            }
+            Terminal::Independent(tree, _) => tree.coefficient(&self.form, local),
+            Terminal::Layer(h) => {
+                let base = self.form.exponent(|i| !h.contains(i) && local(i));
+                if width < 2044 {
+                    // Keep the joined input's actual floating-point magnitude
+                    // and apply the small H transform at a normal scale.
+                    let joined = ScaledAmplitude::from_complex(self.magnitude.into());
+                    let value = h.amplitude(width, joined.mantissa().re, base, local);
+                    return ScaledAmplitude::from_complex(value).shifted(joined.exponent2());
+                }
+                let halves = width + h.targets.len() + usize::from(base & 1);
+                return ScaledAmplitude::from_half_power(h.coefficient(base, local), halves);
+            }
+        };
+        coefficient.map_or(ScaledAmplitude::ZERO, |(free, turn)| {
+            // Use a Gaussian-integer numerator, including for diagonal phases.
+            // Combining the two half-powers first avoids rounding sqrt(1/2) twice.
+            let phase = unit_phase(turn);
+            let numerator = Complex64::new(phase.re.round(), phase.im.round());
+            ScaledAmplitude::from_half_power(numerator, free + usize::from(turn & 1))
+        })
+    }
+
     pub(super) fn probability_one(&self, local: usize) -> f32 {
         match &self.terminal {
             Terminal::None => 0.5,
             Terminal::Leaves(leaves) => leaves.probability_one(local),
-            Terminal::Independent(tree) => tree.probability_one(local),
+            Terminal::Independent(tree, _) => tree.probability_one(local),
             Terminal::Layer(h) => h.probability_one(local),
         }
     }
@@ -70,7 +123,7 @@ impl FlatPhase {
         match &self.terminal {
             Terminal::None => wires.iter().copied().min(),
             Terminal::Leaves(leaves) => leaves.support(wires, set_first),
-            Terminal::Independent(tree) => tree.support(wires, set_first),
+            Terminal::Independent(tree, _) => tree.support(wires, set_first),
             Terminal::Layer(h) => {
                 let (first, varying) = h.support(wires);
                 for &q in first {
@@ -85,7 +138,7 @@ impl FlatPhase {
         match &self.terminal {
             Terminal::None => Complex64::ONE,
             Terminal::Leaves(leaves) => leaves.reference_phase(&self.form, wires),
-            Terminal::Independent(tree) => tree.reference_phase(&self.form, wires),
+            Terminal::Independent(tree, _) => tree.reference_phase(&self.form, wires),
             Terminal::Layer(h) => {
                 let (first, _) = h.support(wires);
                 let bit = |i: u32| first.contains(&wires[i as usize]);
@@ -97,7 +150,11 @@ impl FlatPhase {
 
     pub(super) fn sample(&self, wires: &[u32], rng: &mut StdRng, mut set: impl FnMut(u32)) {
         match &self.terminal {
-            Terminal::Independent(tree) => return tree.sample(wires, rng, set),
+            Terminal::Independent(_, Some(ordered)) => {
+                set_local(wires, ordered.sample(rng), &mut set);
+                return;
+            }
+            Terminal::Independent(tree, None) => return tree.sample(wires, rng, set),
             Terminal::Leaves(leaves) => return leaves.sample(wires, rng, set),
             Terminal::Layer(h) => {
                 if h.targets.len() > 1 && wires.len() <= f64::MANTISSA_DIGITS as usize {
@@ -221,6 +278,98 @@ mod tests {
             let wires: Vec<_> = (0..n as u32).collect();
             assert_eq!(state.amplitude(&wires, |_| false).re.to_bits(), bits);
         }
+    }
+
+    #[test]
+    fn scaled_flat_phase_combines_two_odd_half_powers() {
+        let width = 4097;
+        let wires: Vec<_> = (0..width as u32).collect();
+        let state = FlatPhase::new(
+            QuadraticPhase::new(vec![7], vec![]),
+            width,
+            0.0,
+            Terminal::None,
+        );
+        let actual = state.scaled_amplitude(&wires, |q| q == 0);
+        assert_eq!(actual.mantissa(), Complex64::new(1.0, -1.0));
+        assert_eq!(actual.exponent2(), -2049);
+    }
+
+    #[test]
+    fn scaled_independent_targets_keep_quarter_phases_and_forbidden_outputs() {
+        let width = 4096;
+        let wires: Vec<_> = (0..width as u32).collect();
+        let form = QuadraticPhase::new(vec![], vec![(0, 1, 1), (1, 2, 1)]);
+        let tree = Independent::new(&form, width, vec![0, 2]).unwrap();
+        let state = FlatPhase::new(
+            form,
+            width,
+            0.0,
+            Terminal::Independent(Box::new(tree), None),
+        );
+        assert_eq!(
+            state.scaled_amplitude(&wires, |q| q == 0),
+            ScaledAmplitude::ZERO
+        );
+        let supported = state.scaled_amplitude(&wires, |q| q == 1);
+        assert_eq!(supported.mantissa(), Complex64::I);
+        assert_eq!(supported.exponent2(), -2048);
+    }
+
+    #[test]
+    fn scaled_layer_keeps_the_signed_numerator_and_exact_cancellation() {
+        let n = 4097;
+        let wires: Vec<_> = (0..n as u32).collect();
+        let form = QuadraticPhase::new(vec![0, 0, 1], vec![(0, 1, 1)]);
+        let layer = Layer::new(&form, vec![0]);
+        let state = FlatPhase::new(form, n, 0.0, Terminal::Layer(Box::new(layer)));
+        // With the control and eighth-turn wire set, H transforms 1+i or
+        // 1-i; the extra eighth turn puts the result on an axis.
+        for (target, axis) in [(false, Complex64::I), (true, Complex64::ONE)] {
+            let actual = state.scaled_amplitude(&wires, |q| q == 1 || q == 2 || q == 0 && target);
+            assert_eq!(actual, ScaledAmplitude::from_half_power(axis, n));
+        }
+        assert_eq!(
+            state.scaled_amplitude(&wires, |q| q == 0),
+            ScaledAmplitude::ZERO
+        );
+    }
+
+    #[test]
+    fn scaled_layer_keeps_join_rounding_at_the_normal_boundary() {
+        let n = 2043;
+        let wires: Vec<_> = (0..n as u32).collect();
+        let form = QuadraticPhase::new(vec![], (0..4).map(|q| (q, 4, 1)).collect());
+        let layer = Layer::new(&form, vec![0, 1, 2, 3]);
+        let magnitude = f64::from_bits(2f64.powf(-0.5 * n as f64).to_bits() + 5);
+        let state = FlatPhase::new(form, n, magnitude, Terminal::Layer(Box::new(layer)));
+        // The four-H numerator is (1+i)^4 = -4. Dividing the initial
+        // magnitude by four first would already lose precision.
+        assert_eq!(
+            state.scaled_amplitude(&wires, |q| q == 4),
+            ScaledAmplitude::from_complex(Complex64::new(-magnitude, 0.0)),
+        );
+    }
+
+    #[test]
+    fn scaled_star_leaves_distinguish_forbidden_and_underflowed_outcomes() {
+        let n = 4096;
+        let wires: Vec<_> = (0..n as u32).collect();
+        let form = QuadraticPhase::new(vec![], (1..7).map(|q| (0, q, 1)).collect());
+        let leaves = Leaves::new(&form, n, (1..7).collect()).unwrap();
+        let state = FlatPhase::new(form, n, 0.0, Terminal::Leaves(Box::new(leaves)));
+        assert_eq!(
+            state.scaled_amplitude(&wires, |_| false),
+            ScaledAmplitude::from_half_power(Complex64::ONE, n - 6)
+        );
+        assert_eq!(
+            state.scaled_amplitude(&wires, |q| q == 1),
+            ScaledAmplitude::ZERO
+        );
+        assert_eq!(
+            state.scaled_amplitude(&wires, |q| q == 0),
+            ScaledAmplitude::from_half_power(-Complex64::I, n)
+        );
     }
 
     #[test]

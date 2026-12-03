@@ -35,8 +35,36 @@ fn dense_core(minus: usize, edges: &[(usize, usize, usize)], targets: &[usize]) 
     vector
 }
 
-fn verify(order: [usize; CORE], chords: &[(usize, usize)]) {
-    let mut circuit = Circuit::new(WIDTH);
+// Sum a periodic dense probability vector in address order. Within a single
+// binary exponent, translating by an even number of ULPs preserves every
+// addition's rounding. Two whole periods give an even advance after at most
+// one transient period; omit the repeated scans while this exponent holds.
+fn sum_periods(weights: &[f64], mut periods: u64) -> f64 {
+    let mut sum = 0.0f64;
+    while periods != 0 {
+        let start = sum.to_bits();
+        let stride = periods.min(2);
+        for _ in 0..stride {
+            sum = weights.iter().fold(sum, |s, &w| s + w);
+        }
+        periods -= stride;
+        let end = sum.to_bits();
+        if end == start {
+            break;
+        }
+        let step = end - start;
+        if start >> 52 == end >> 52 && step % 2 == 0 {
+            let ceiling = (((end >> 52) + 1) << 52) - 1;
+            let skip = (periods / stride).min((ceiling - end) / step);
+            sum = f64::from_bits(end + skip * step);
+            periods -= skip * stride;
+        }
+    }
+    sum
+}
+
+fn verify(width: usize, order: [usize; CORE], chords: &[(usize, usize)]) {
+    let mut circuit = Circuit::new(width);
     circuit.initial_preps.fill(Some(QubitPrep::Plus));
     let mut minus = 0;
     for q in [order[1], order[4], order[7]] {
@@ -60,10 +88,10 @@ fn verify(order: [usize; CORE], chords: &[(usize, usize)]) {
         edge(&mut circuit, order[a] as u32, order[b] as u32, 0.5);
     }
 
-    // Exterior-only edges bring the connected factor above 53 wires. For fixed
-    // exterior bits they change only the phase of each dense core amplitude.
+    // For fixed exterior bits these edges change only the phase of each
+    // dense core amplitude.
     let hub = order[0];
-    for q in CORE..WIDTH {
+    for q in CORE..width {
         edge(&mut circuit, hub as u32, q as u32, 0.5);
     }
     let targets = [7, 3, 11, 1, 9, 5].map(|i| order[i]);
@@ -77,26 +105,88 @@ fn verify(order: [usize; CORE], chords: &[(usize, usize)]) {
         "expected conditional phase readout"
     );
     let dense = dense_core(minus, &edges, &targets);
-    let scale = 2.0_f64.powi(-((WIDTH + targets.len()) as i32 / 2));
+    let exact_scale = 2.0_f64.powf(-0.5 * (width + targets.len()) as f64);
     let first = dense.iter().position(|&a| a != Complex64::ZERO).unwrap();
     assert_ne!(first, 0, "fixture must exercise minimum-support search");
     assert_eq!(state.basis_slice(), (first as u128, 1));
     assert!((state.reference_phase() - dense[first] / dense[first].norm()).norm() < 1e-15);
-
+    // Successive joins append a wire. The first join puts the higher of the
+    // original singleton wires first, which fixes the dense factor address order.
+    let mut grouped_order: Vec<_> = order.into_iter().chain(CORE..width).collect();
+    grouped_order[..2].sort_unstable_by(|a, b| b.cmp(a));
+    let basis: Vec<usize> = (0..1usize << CORE)
+        .map(|local| {
+            grouped_order[..CORE]
+                .iter()
+                .enumerate()
+                .fold(0, |bits, (i, &q)| bits | ((local >> i & 1) << q))
+        })
+        .collect();
+    let periods = 1u64 << (width - CORE);
+    let dense_scale = (width <= f64::MANTISSA_DIGITS as usize).then(|| {
+        // Replay the authored H gates and their dense normalizations. Every
+        // exterior block repeats the same 4096 masses up to quarter turns.
+        let mut scalar = (0..width).fold(1.0, |s, _| s * std::f64::consts::FRAC_1_SQRT_2);
+        for k in 1..=targets.len() {
+            scalar *= f64::from(std::f32::consts::FRAC_1_SQRT_2);
+            let core = dense_core(minus, &edges, &targets[..k]);
+            let weights: Vec<_> = basis
+                .iter()
+                .map(|&q| (core[q] * scalar).norm_sqr())
+                .collect();
+            scalar /= sum_periods(&weights, periods).sqrt();
+        }
+        scalar
+    });
+    let amplitude_scale = if width <= 27 {
+        dense_scale.unwrap()
+    } else {
+        exact_scale
+    };
     // Check a complete slice of the wide state for each possible extra phase.
     for count in 0..4 {
         let high = ((1usize << count) - 1) << CORE;
         for (low, &z) in dense.iter().enumerate() {
-            let expected = z * UNITS[count * (low >> hub & 1)] * scale;
+            let expected = z * UNITS[count * (low >> hub & 1)] * amplitude_scale;
             let got = state.amplitude((low | high) as u128).unwrap();
             assert_eq!(got, expected, "address {}", low | high);
+            let scaled = state
+                .scaled_amplitude_wide(&((low | high) as u64).into())
+                .unwrap();
+            assert_eq!(
+                scaled.to_complex64(),
+                expected,
+                "scaled address {}",
+                low | high
+            );
         }
     }
 
-    // Successive edges append one wire to the factor. The first join places
-    // the higher of the original singleton wires first.
-    let mut grouped_order: Vec<_> = order.into_iter().chain(CORE..WIDTH).collect();
-    grouped_order[..2].sort_unstable_by(|a, b| b.cmp(a));
+    if let Some(scalar) = dense_scale {
+        let weights: Vec<_> = basis
+            .iter()
+            .map(|&q| (dense[q] * scalar).norm_sqr())
+            .collect();
+        let total = sum_periods(&weights, periods);
+        for seed in [53, 2026] {
+            let mut rng = StdRng::seed_from_u64(seed);
+            for shot in state.sample(16, seed) {
+                let draw = rng.gen::<f64>() * total;
+                let address = shot as u64;
+                let low = basis
+                    .iter()
+                    .position(|&physical| physical as u64 == address % basis.len() as u64)
+                    .unwrap();
+                let block_start = sum_periods(&weights, address >> CORE);
+                let before = weights[..low].iter().fold(block_start, |sum, &w| sum + w);
+                assert!(
+                    before <= draw && draw < before + weights[low],
+                    "address {address}"
+                );
+            }
+        }
+        return;
+    }
     let target_mask = targets.iter().fold(0usize, |mask, &q| mask | 1 << q);
     let outputs: Vec<_> = (0..1 << CORE).filter(|x| x & !target_mask == 0).collect();
     for seed in [53, 2026] {
@@ -142,8 +232,8 @@ const ORDERS: [[usize; CORE]; 2] = [
 #[test]
 fn open_and_closed_incidence_chains_match_dense_readout_in_both_orders() {
     for order in ORDERS {
-        verify(order, &[]);
-        verify(order, &[(11, 0)]);
+        verify(WIDTH, order, &[]);
+        verify(WIDTH, order, &[(11, 0)]);
     }
 }
 
@@ -151,8 +241,17 @@ fn open_and_closed_incidence_chains_match_dense_readout_in_both_orders() {
 fn shared_control_cycles_match_dense_readout_in_both_orders() {
     for order in ORDERS {
         // Both cycles meet at control 6.
-        verify(order, &[(1, 6), (6, 11)]);
+        verify(WIDTH, order, &[(1, 6), (6, 11)]);
         // Three distinct paths connect control 0 and target 5.
-        verify(order, &[(11, 0), (0, 5)]);
+        verify(WIDTH, order, &[(11, 0), (0, 5)]);
+    }
+}
+
+#[test]
+fn narrow_shared_control_cycles_match_factor_order_quantiles() {
+    for order in ORDERS {
+        for width in [27, 28, 32, 48, 52, 53] {
+            verify(width, order, &[(1, 6), (6, 11)]);
+        }
     }
 }

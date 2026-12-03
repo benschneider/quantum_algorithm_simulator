@@ -120,6 +120,22 @@ fn reference_phase_survives_joint_amplitude_underflow() {
     assert_eq!(state.amplitude(first), Some(Complex64::ZERO));
     let expected = Complex64::from_polar(1.0, std::f64::consts::FRAC_PI_4);
     assert!((state.reference_phase() - expected).norm() < 1e-7);
+
+    let grouped = circuit.run_grouped_prefix(circuit.steps.len()).unwrap();
+    let address = first.into();
+    let scaled = state.scaled_amplitude_wide(&address).unwrap();
+    let magnitude = scaled.mantissa().norm();
+    assert!((scaled.mantissa() / magnitude - expected).norm() < 1e-7);
+    // Each of the first 63 wires contributes the small Ry branch.
+    let angle = f64::from(1e-7f32) * 0.5;
+    assert!((scaled.log2_probability() - 126.0 * angle.sin().log2()).abs() < 1e-4);
+    assert_eq!(scaled.to_complex64(), Complex64::ZERO);
+    assert_eq!(grouped.scaled_amplitude_wide(&address), Some(scaled));
+    for query in [0u128, 1u128 << 64] {
+        let expected = (query == 0).then_some(quantsim_core::ScaledAmplitude::ZERO);
+        assert_eq!(state.scaled_amplitude_wide(&query.into()), expected);
+        assert_eq!(grouped.scaled_amplitude_wide(&query.into()), expected);
+    }
 }
 
 #[test]

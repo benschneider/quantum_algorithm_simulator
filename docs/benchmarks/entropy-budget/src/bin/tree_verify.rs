@@ -26,6 +26,91 @@ struct Fixture {
 }
 
 impl Fixture {
+    // Independent rank oracle for the alternating shared-control fixture. Each
+    // exterior choice and each unconstrained terminal has two unit-mass
+    // outcomes. Once the shared control is fixed, sum over neighboring exterior
+    // pairs along the path to get the exact mass of any partially fixed address.
+    fn shared_cdf_shots(&self, order: &[usize], count: usize, rng: &mut StdRng) -> Vec<BasisIndex> {
+        let n = self.signs.len();
+        assert!(n <= 53 && n % 2 == 0 && self.edges.len() == n + 1);
+        let path: Vec<_> = std::iter::once(self.edges[0].0)
+            .chain(self.edges[..n - 1].iter().map(|edge| edge.1))
+            .collect();
+        assert!(self.edges[..n - 1]
+            .iter()
+            .enumerate()
+            .all(|(i, edge)| edge.0 == path[i]));
+        assert!(self
+            .targets
+            .iter()
+            .copied()
+            .eq(path.iter().skip(1).step_by(2).copied()));
+        let (first, shared, a) = self.edges[n - 1];
+        let (other, last, b) = self.edges[n];
+        assert_eq!(shared, other);
+        assert!(
+            self.targets.contains(&first)
+                && self.targets.contains(&last)
+                && !self.targets.contains(&shared)
+        );
+        let mass = |fixed: u64, word: u64| {
+            let allows = |wire: usize, bit: usize| {
+                (fixed >> wire) & 1 == 0 || (word >> wire) & 1 == bit as u64
+            };
+            let mut total = 0u64;
+            for pin in 0..=1 {
+                let exterior = |q, bit| allows(q, bit) && (q != shared || bit == pin);
+                let mut carry = [
+                    u64::from(exterior(path[0], 0)),
+                    u64::from(exterior(path[0], 1)),
+                ];
+                for i in (1..n).step_by(2) {
+                    let t = path[i];
+                    let bias = 2 * self.signs[t] as usize
+                        + pin * (a * usize::from(t == first) + b * usize::from(t == last));
+                    let mut next = [0; 2];
+                    for (r, next_mass) in next.iter_mut().enumerate() {
+                        if (i + 1 == n && r == 1) || (i + 1 < n && !exterior(path[i + 1], r)) {
+                            continue;
+                        }
+                        for (l, &previous) in carry.iter().enumerate() {
+                            let right_turn = if i + 1 < n { self.edges[i].2 } else { 0 };
+                            let phase = (bias + l * self.edges[i - 1].2 + r * right_turn) % 4;
+                            let weight = if (fixed >> t) & 1 == 0 {
+                                2
+                            } else if phase % 2 == 1 {
+                                1
+                            } else {
+                                2 * u64::from(allows(t, phase / 2))
+                            };
+                            *next_mass += previous * weight;
+                        }
+                    }
+                    carry = next;
+                }
+                total += carry.iter().sum::<u64>();
+            }
+            total
+        };
+        let total = 1u64 << n;
+        assert_eq!(mass(0, 0), total);
+        (0..count)
+            .map(|_| {
+                let mut rank = (rng.gen::<f64>() * total as f64) as u64;
+                let (mut fixed, mut word) = (0, 0);
+                for &wire in order.iter().rev() {
+                    fixed |= 1 << wire;
+                    let zeros = mass(fixed, word);
+                    if rank >= zeros {
+                        rank -= zeros;
+                        word |= 1 << wire;
+                    }
+                }
+                BasisIndex::from(word)
+            })
+            .collect()
+    }
+
     fn target_mask(&self) -> Vec<bool> {
         let mut mask = vec![false; self.signs.len()];
         for &q in &self.targets {
@@ -222,7 +307,10 @@ impl Fixture {
                 })
                 .collect();
         }
-        assert!(self.signs.len() > 53 && self.independent() && self.targets.len() > 5);
+        if self.signs.len() <= 53 {
+            return self.shared_cdf_shots(&order, count, &mut rng);
+        }
+        assert!(self.independent() && self.targets.len() > 5);
         let mask = self.target_mask();
         (0..count)
             .map(|_| {
@@ -356,6 +444,9 @@ fn main() {
         assert_eq!(graph.grouped_order(), wires);
     }
     let dense = (n <= 16).then(|| graph.dense());
+    let mode = std::env::args().nth(2);
+    let compare_cdf = mode.as_deref() == Some("--compare-shared-cdf");
+    let mut amplitude_scale = None;
     let mut max_relative = 0.0f64;
     let mut zeros = 0;
     let mut exact = 0;
@@ -388,26 +479,50 @@ fn main() {
             assert!(got.norm() <= max, "spurious amplitude {addr:x}: {got}");
         } else {
             let error = ((*got - expected) / expected.norm()).norm();
+            // The grouped dense route normalizes using a rounded sum in basis
+            // order. Diagnose that common scale independently of phases, exact
+            // support, and relative magnitudes. Keep the raw error below.
+            let scaled = if compare_cdf {
+                let scale = *amplitude_scale.get_or_insert_with(|| got.norm() / expected.norm());
+                assert!(scale.is_finite() && scale > 0.0);
+                expected * scale
+            } else {
+                expected
+            };
             assert!(
-                error < 1e-10,
+                ((*got - scaled) / scaled.norm()).norm() < 1e-10,
                 "amplitude mismatch {addr:x}: got {got} expected {expected}"
             );
             max_relative = max_relative.max(error);
         }
     }
-    if std::env::args().nth(2).as_deref() == Some("--check-marginals") {
+    if mode.as_deref() == Some("--check-marginals") {
         marginal_count = graph.check_grouped_marginals();
     }
     assert_eq!(shots.len(), count);
+    let mut reference_matches = 0;
     if count > 0 {
         let expected = match route {
             "grouped" => graph.grouped_shots(count, seed),
             "mps" | "mps-two-weight" => graph.paired_shots(count, seed),
             _ => panic!("unsupported shot protocol {route}"),
         };
-        assert_eq!(shots, expected, "shot sequence mismatch");
+        reference_matches = shots.iter().zip(&expected).filter(|(a, b)| a == b).count();
+        if mode.as_deref() == Some("--compare-shared-cdf") {
+            // The historical floating sum can intentionally differ from the
+            // ideal integer rank. Every measured shot must remain on support.
+            assert!(route == "grouped" && graph.independent());
+            assert!(shots
+                .iter()
+                .all(|s| s.bits() <= n as u64 && graph.amplitude(s) != Complex64::ZERO));
+            if n > 53 {
+                assert_eq!(shots, expected, "wide conditional shot sequence mismatch");
+            }
+        } else {
+            assert_eq!(shots, expected, "shot sequence mismatch");
+        }
     }
-    println!("amps={} exact={} zeros={} max_relative={max_relative:e} ordered_shots={count} marginals={}",probes.len(),exact,zeros,marginal_count);
+    println!("amps={} exact={} zeros={} max_relative={max_relative:e} amplitude_scale={:e} ordered_shots={count} reference_matches={reference_matches} marginals={}",probes.len(),exact,zeros,amplitude_scale.unwrap_or(1.0),marginal_count);
 }
 
 #[cfg(test)]

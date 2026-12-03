@@ -55,7 +55,90 @@ struct Fixture {
     mask: Vec<u8>,
 }
 
+// A nonzero result has squared magnitude 2^-free and phase angle * pi/4.
+struct Expected {
+    free: usize,
+    angle: u8,
+}
+
+impl Expected {
+    fn axes(&self) -> Complex64 {
+        let (re, im) = [
+            (1., 0.),
+            (1., 1.),
+            (0., 1.),
+            (-1., 1.),
+            (-1., 0.),
+            (-1., -1.),
+            (0., -1.),
+            (1., -1.),
+        ][self.angle as usize];
+        Complex64::new(re, im)
+    }
+
+    fn component_halves(&self) -> usize {
+        self.free + usize::from(self.angle & 1)
+    }
+
+    fn complex(&self) -> Complex64 {
+        self.axes() * 2f64.powf(-0.5 * self.component_halves() as f64)
+    }
+
+    fn check_scaled(&self, actual: quantsim_core::ScaledAmplitude) {
+        let halves = self.component_halves();
+        let scale = if halves % 2 == 0 {
+            1.0
+        } else {
+            std::f64::consts::SQRT_2
+        };
+        let expected = self.axes() * scale;
+        assert_eq!(actual.exponent2(), -(halves.div_ceil(2) as i64));
+        assert!((actual.mantissa() - expected).norm() <= 2.0 * f64::EPSILON);
+        assert_eq!(actual.log2_probability(), -(self.free as f64));
+    }
+}
+
 impl Fixture {
+    // Share the archived mask, physical permutation and probe stream with external engines.
+    fn write_fixture(&self, path: &str) -> io::Result<()> {
+        let mut file = BufWriter::new(File::create(path)?);
+        writeln!(file, "fixture {} shared 256 42", self.n)?;
+        for q in 0..self.n {
+            writeln!(file, "sign {} {}", self.wire(q), self.bit(q))?;
+        }
+        for q in 1..self.n {
+            writeln!(
+                file,
+                "edge {} {} {}",
+                self.wire(self.family.parent(q)),
+                self.wire(q),
+                self.turn(q)
+            )?;
+        }
+        let Family::Shared { control, end } = self.family else {
+            unreachable!("external comparison uses shared cycles")
+        };
+        writeln!(file, "edge {} {} 1", self.wire(1), self.wire(control))?;
+        writeln!(file, "edge {} {} 1", self.wire(control), self.wire(end))?;
+        for q in (1..self.n).filter(|&q| self.family.target(q)) {
+            writeln!(file, "target {}", self.wire(q))?;
+        }
+        let mut rng = StdRng::seed_from_u64(1841);
+        for i in 0..64 {
+            let x = self.probe(&mut rng, i % 2 == 0);
+            let expected = self.expected(&x);
+            let z = expected.as_ref().map_or(Complex64::ZERO, Expected::complex);
+            writeln!(
+                file,
+                "amp {x:x} {:.17e} {:.17e} {}",
+                z.re,
+                z.im,
+                u8::from(expected.is_some())
+            )?;
+        }
+        file.flush()
+    }
+
     fn wire(&self, q: usize) -> u32 {
         self.permutation.as_ref().map_or(q as u32, |p| p[q])
     }
@@ -147,7 +230,7 @@ impl Fixture {
 
     // For a fixed exterior every target contributes 0, sqrt(2) or a unit
     // eighth turn. Check representability separately from exact support.
-    fn expected(&self, x: &BasisIndex) -> Option<Complex64> {
+    fn expected(&self, x: &BasisIndex) -> Option<Expected> {
         let mut free = self.n;
         let mut angle = 0i64;
         for q in 0..self.n {
@@ -163,18 +246,10 @@ impl Fixture {
                 angle += i64::from(4 * bit * self.bit(q));
             }
         }
-        let (re, im) = [
-            (1., 0.),
-            (1., 1.),
-            (0., 1.),
-            (-1., 1.),
-            (-1., 0.),
-            (-1., -1.),
-            (0., -1.),
-            (1., -1.),
-        ][angle.rem_euclid(8) as usize];
-        let scale = 2f64.powf(-0.5 * (free + (angle & 1) as usize) as f64);
-        Some(Complex64::new(re * scale, im * scale))
+        Some(Expected {
+            free,
+            angle: angle.rem_euclid(8) as u8,
+        })
     }
 }
 
@@ -257,7 +332,7 @@ fn profile_storage(c: &Circuit, authored_bytes: usize, gates: usize) {
 fn main() {
     let args: Vec<_> = env::args().collect();
     let n: usize = args[1].parse().unwrap();
-    assert!((54..=u32::MAX as usize).contains(&n));
+    assert!((12..=u32::MAX as usize).contains(&n));
     stage("fixture");
     let mut mask = vec![0; (2 * n - 1).div_ceil(8)];
     File::open(&args[3]).unwrap().read_exact(&mut mask).unwrap();
@@ -272,10 +347,14 @@ fn main() {
     };
     let mut family = Family::Tree;
     let mut profile = false;
+    let mut check_scaled = false;
+    let mut export = None;
     let mut options = args[4..].iter();
     while let Some(arg) = options.next() {
         match arg.as_str() {
             "profile-storage" => profile = true,
+            "--check-scaled" => check_scaled = true,
+            "--write-fixture" => export = Some(options.next().expect("fixture path")),
             "--family" => match options.next().map(String::as_str) {
                 Some("tree") => family = Family::Tree,
                 Some("shared") => {
@@ -298,6 +377,12 @@ fn main() {
         permutation,
         mask,
     };
+    if let Some(path) = export {
+        assert!(matches!(family, Family::Shared { .. }));
+        fixture.write_fixture(path).unwrap();
+        return;
+    }
+    assert!(n >= 54);
     stage("author");
     let start_heap = heap::start();
     let start = Instant::now();
@@ -330,6 +415,8 @@ fn main() {
     stage("lookup");
     let mut rng = StdRng::seed_from_u64(1841);
     let mut elapsed = Duration::ZERO;
+    let mut scaled_elapsed = Duration::ZERO;
+    let (mut min_free, mut max_free) = (usize::MAX, 0);
     let (mut occupied, mut underflow, mut forbidden) = (0, 0, 0);
     for i in 0..64 {
         let x = fixture.probe(&mut rng, i % 2 == 0);
@@ -340,8 +427,26 @@ fn main() {
             f.write_all(&amp.re.to_le_bytes()).unwrap();
             f.write_all(&amp.im.to_le_bytes()).unwrap();
         }
-        match fixture.expected(&x) {
-            Some(value) => {
+        let expected = fixture.expected(&x);
+        if check_scaled {
+            let start = Instant::now();
+            let actual = g.scaled_amplitude_wide(&x).unwrap();
+            scaled_elapsed += start.elapsed();
+            match &expected {
+                Some(e) => {
+                    e.check_scaled(actual);
+                    min_free = min_free.min(e.free);
+                    max_free = max_free.max(e.free);
+                }
+                None => {
+                    assert_eq!(actual.mantissa(), Complex64::ZERO);
+                    assert_eq!(actual.log2_probability(), f64::NEG_INFINITY);
+                }
+            }
+        }
+        match expected {
+            Some(e) => {
+                let value = e.complex();
                 assert_eq!(amp, value);
                 if value == Complex64::ZERO {
                     underflow += 1;
@@ -360,6 +465,13 @@ fn main() {
         "looked,{},{occupied},{underflow},{forbidden}",
         elapsed.as_nanos()
     );
+    if check_scaled {
+        println!(
+            "scaled,{},{},{forbidden},{min_free},{max_free}",
+            scaled_elapsed.as_nanos(),
+            occupied + underflow
+        );
+    }
     stage("sample");
     let start = Instant::now();
     let shots = g.sample_wide(256, 42);

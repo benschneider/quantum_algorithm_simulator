@@ -27,6 +27,7 @@ pub(crate) mod mps_bound;
 pub mod grouped;
 /// Product-state simulation of separable circuit prefixes.
 pub mod product_state;
+pub(crate) mod scaled_amplitude;
 /// Schmidt rank and entanglement entropy of a small dense pure state.
 pub mod schmidt;
 /// Packed stabilizer simulation of Clifford circuit prefixes.

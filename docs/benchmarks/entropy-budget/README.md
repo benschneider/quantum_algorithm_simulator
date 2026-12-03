@@ -4,6 +4,8 @@ The [500-qubit branching-tree sweep](tree-readout.md) compares natural and shuff
 
 The [shared-control cycle sweep](shared-cycle-capacity.md) measures how many signed inputs and edge phases fit when two cycles share an exterior wire. It uses the same 5 GB budget, amplitude queries and shot count as the tree sweep.
 
+The [external-engine comparison](cycle-engine-comparison.md) replays the shared-control circuits on Quantsim, Qiskit Aer MPS, MQT DDSIM and Qulacs in both wire orders. The [narrow readout follow-up](narrow-cycle-readout.md) measures the change at 12–56 wires and checks historical seeded outcomes. The [four-engine rematch](cycle-engine-rematch.md) checks scaled amplitudes independently against Aer and measures the narrow rounding error across three input masks.
+
 The [measured 5 GB capacity](phase-capacity.md) extends the four-phase graph in width and checks a fixed 100-qubit star through its first refused allocation.
 
 The [grouped wire lookup comparison](grouped-lookup.md) covers local gates, stars, chains and disjoint pairs from 20 to 20,000 wires.

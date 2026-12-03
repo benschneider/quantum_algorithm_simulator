@@ -3,7 +3,7 @@ use super::circuit::{Circuit, ValidationError};
 use super::compact::gate_parameter;
 use super::gates::registry::GateRegistry;
 use super::types::{Gate, Operation, QubitPrep};
-use crate::BasisIndex;
+use crate::{BasisIndex, ScaledAmplitude};
 use num_complex::Complex64;
 use rand::{rngs::StdRng, Rng, SeedableRng};
 
@@ -259,10 +259,21 @@ impl ProductState {
         Some(self.amplitude_from_bits(|q| q < u128::BITS as usize && index & (1u128 << q) != 0))
     }
 
-    /// Computational-basis amplitude at an arbitrary-width index.
+    /// Computational-basis amplitude at an arbitrary-width index. For tiny joint
+    /// amplitudes, [`Self::scaled_amplitude_wide`] retains the binary exponent.
     pub fn amplitude_wide(&self, index: &BasisIndex) -> Option<Complex64> {
         (index.bits() <= self.wires.len() as u64)
             .then(|| self.amplitude_from_bits(|q| index.bit(q as u64)))
+    }
+
+    /// Computational-basis amplitude with the binary exponent retained across
+    /// all wire factors. Returns `None` for an out-of-register address.
+    pub fn scaled_amplitude_wide(&self, index: &BasisIndex) -> Option<ScaledAmplitude> {
+        (index.bits() <= self.wires.len() as u64).then(|| {
+            ScaledAmplitude::product_of(self.wires.iter().enumerate().map(|(q, wire)| {
+                wire.amplitudes[usize::from(index.bit(q as u64))]
+            }))
+        })
     }
 
     fn amplitude_from_bits(&self, bit: impl Fn(usize) -> bool) -> Complex64 {

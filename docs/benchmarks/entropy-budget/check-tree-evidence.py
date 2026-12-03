@@ -3,6 +3,7 @@ import argparse
 import csv
 import hashlib
 import subprocess
+import sys
 from pathlib import Path
 
 def minimum_cycle_address(data):
@@ -77,7 +78,14 @@ parser.add_argument("--checker", type=Path, default=HERE.parents[2] / "target/re
 parser.add_argument("--output", type=Path, required=True)
 parser.add_argument("--check-cycle-minima", action="store_true",
                     help="also check measured grouped minima on the alternating cycle fixtures")
+parser.add_argument("--compare-shared-cdf", action="store_true",
+                    help="compare old/new ordered shots, reporting drift from ideal integer CDF ranks")
+parser.add_argument("--normalized-from", type=int, metavar="WIDTH",
+                    help="with --compare-shared-cdf, require corrected amplitudes to agree with "
+                         "the analytic reference within two binary64 epsilons from WIDTH")
 args = parser.parse_args()
+if args.normalized_from is not None and not args.compare_shared_cdf:
+    parser.error("--normalized-from requires --compare-shared-cdf")
 verified = {}
 for trial_path in args.trials:
     with trial_path.open() as f:
@@ -98,6 +106,9 @@ for trial_path in args.trials:
             header = data.splitlines()[0].decode().split()
             assert header == ["fixture", row["width"], row["route"], row["shots"], row["shot_seed"]], name
             command = [args.checker, evidence]
+            if args.compare_shared_cdf:
+                assert row["family"] == "shared" and row["route"] == "grouped"
+                command.append("--compare-shared-cdf")
             if row["build"] == "after" and row["width"] == "500" and row["family"] == "tree" and row["shots"] == "256":
                 command.append("--check-marginals")
             output = subprocess.check_output(command,text=True)
@@ -110,6 +121,36 @@ for trial_path in args.trials:
             verified[key] = digest,result
 
 assert verified
+if args.compare_shared_cdf:
+    for key, (_, result) in verified.items():
+        before = ("before", *key[1:])
+        result["matched_before_shots"] = result["matched_before_amps"] = ""
+        normalized = args.normalized_from is not None and int(key[1]) >= args.normalized_from
+        if args.normalized_from is not None:
+            assert before in verified and ("after", *key[1:]) in verified, key
+        if before in verified:
+            if not normalized:
+                assert float(result["max_relative"]) < 1e-10, key
+            elif key[0] == "after":
+                assert float(result["max_relative"]) <= 2 * sys.float_info.epsilon, key
+        if key[0] == "after" and before in verified:
+            def readouts(k):
+                path = args.evidence / ("-".join(k) + ".txt")
+                lines = path.read_bytes().splitlines()
+                return ([line for line in lines if not line.startswith((b"shot ", b"amp "))],
+                        [line for line in lines if line.startswith(b"shot ")],
+                        [line for line in lines if line.startswith(b"amp ")])
+            prior_fixture, prior_shots, prior_amps = readouts(before)
+            fixture, shots, amps = readouts(key)
+            assert prior_fixture == fixture, key
+            assert len(prior_shots) == int(key[-1]) and prior_shots == shots, key
+            assert len(prior_amps) == len(amps) == int(result["amps"]), key
+            assert all(a.split()[1] == b.split()[1] for a, b in zip(prior_amps, amps)), key
+            matches = sum(a == b for a, b in zip(prior_amps, amps))
+            if not normalized:
+                assert matches == len(amps), key
+            result["matched_before_shots"] = len(prior_shots)
+            result["matched_before_amps"] = matches
 with args.output.open("w") as f:
     writer=csv.writer(f,lineterminator="\n")
     columns = ["amps","exact","zeros","max_relative","ordered_shots","marginals"]
@@ -117,6 +158,9 @@ with args.output.open("w") as f:
     if args.check_cycle_minima:
         columns.append("minimum")
         header.append("minimum_address_decimal")
+    if args.compare_shared_cdf:
+        columns.extend(["amplitude_scale", "reference_matches", "matched_before_shots", "matched_before_amps"])
+        header.extend(["amplitude_scale", "ordered_reference_matches", "matched_before_shots", "matched_before_amplitudes"])
     writer.writerow([*header, "evidence_sha256"])
     for key,(digest,result) in sorted(verified.items()):
         writer.writerow([*key,*[result[k] for k in columns],digest])
