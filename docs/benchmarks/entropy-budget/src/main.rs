@@ -39,6 +39,21 @@ fn main() {
             .map(|q| Operation::new(Gate::Z, vec![q as u32], vec![]))
             .collect(),
     );
+    let control = family == "star-control";
+    let control_targets = if control {
+        a[6].split(',')
+            .map(|q| q.parse::<u32>().unwrap())
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    // Wire 99 is a spectator for every star-control fixture.
+    let early_spectator = control && a.get(7).is_some_and(|s| s == "early-spectator");
+    if early_spectator {
+        assert!(edges < 99 && control_targets.contains(&99));
+        c.steps
+            .push(vec![Operation::new(Gate::H, vec![99], vec![])]);
+    }
     // Pair phases are in units of pi/2. Keep the analytic probes outside the timed state.
     let mut phases = vec![0i8; N * N];
     let mut add = |x: usize, y: usize, phase: i8| {
@@ -95,7 +110,7 @@ fn main() {
                 }
             }
         }
-        "chain" | "star" | "star-hh" => {
+        "chain" | "star" | "star-hh" | "star-five-h" | "star-control" => {
             for e in 0..edges {
                 add(
                     if family == "chain" { e } else { 0 },
@@ -108,6 +123,8 @@ fn main() {
     }
     let mixed: &[u32] = match family.as_str() {
         "star-hh" => &[0, 1],
+        "star-five-h" => &[0, 1, 2, 3, 4],
+        "star-control" => &control_targets,
         "four-phase-h" => &[0],
         _ => &[],
     };
@@ -115,11 +132,12 @@ fn main() {
         c.steps.push(
             mixed
                 .iter()
+                .filter(|&&q| !(early_spectator && q == 99))
                 .map(|&q| Operation::new(Gate::H, vec![q], vec![]))
                 .collect(),
         );
     }
-    if let Some(mode) = a.get(6) {
+    if let Some(mode) = a.get(6).filter(|_| !control) {
         assert_eq!(family, "star-hh");
         if mode == "transition" {
             transition::measure(&c, edges, &bit);
@@ -217,5 +235,16 @@ fn main() {
         error = error.max(relative_error);
     }
     assert!(error < 1e-5, "{family} {k} {error}");
-    println!("{route},{gates},{retained},{peak},{error:e},{ns}");
+    if control {
+        let CompactState::Grouped(grouped) = &state else {
+            panic!("expected grouped star");
+        };
+        println!(
+            "{route},{gates},{retained},{peak},{error:e},{ns},{},{}",
+            grouped.stored_amplitudes(),
+            grouped.largest_group_size()
+        );
+    } else {
+        println!("{route},{gates},{retained},{peak},{error:e},{ns}");
+    }
 }

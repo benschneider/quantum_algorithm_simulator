@@ -87,6 +87,7 @@ fn terminal_layers_match_dense_amplitudes_and_grouped_draw_order() {
         (false, &[0, 7][..]),
         (true, &[1, 3, 7][..]),
         (true, &[7, 15, 0, 1][..]),
+        (true, &[7, 9, 15, 0, 1][..]),
     ] {
         let mut c = fixture(cyclic);
         c.steps.push(targets.iter().map(|&q| h(q)).collect());
@@ -112,6 +113,37 @@ fn terminal_layers_match_dense_amplitudes_and_grouped_draw_order() {
                     .collect::<Vec<_>>()
             );
         }
+    }
+}
+
+#[test]
+fn spectator_h_placement_preserves_the_product_factor_and_active_cutoff() {
+    for (active, compact) in [
+        (&[][..], true),
+        (&[0][..], false),
+        (&[0, 7, 1, 3][..], true),
+    ] {
+        let mut early = fixture(true);
+        let mut late = fixture(true);
+        // H twice on a spectator must preserve its prepared |1> state.
+        for _ in 0..2 {
+            early.steps.insert(0, vec![h(9)]);
+            late.steps.push(vec![h(9)]);
+        }
+        if !active.is_empty() {
+            let layer: Vec<_> = active.iter().copied().map(h).collect();
+            early.steps.push(layer.clone());
+            late.steps.push(layer);
+        }
+        let early = grouped(&early);
+        let late = grouped(&late);
+        assert_eq!(late.stored_amplitudes(), early.stored_amplitudes());
+        assert_eq!(late.stored_amplitudes() == 2, compact);
+        check_metadata(&early, &late, 18);
+        for addr in [0, 1 << 9, 0x1ffff, 0x3ffff] {
+            assert_eq!(early.amplitude(addr), late.amplitude(addr));
+        }
+        assert_eq!(early.sample(257, 53), late.sample(257, 53));
     }
 }
 

@@ -46,8 +46,9 @@ suite = parser.add_mutually_exclusive_group()
 suite.add_argument("--two-h-replay", action="store_true", help="replay prior 5 GB cases and every star size with two final H gates")
 suite.add_argument("--phase-boundary", action="store_true", help="test mixed stars and four-phase graphs at 5 GB")
 suite.add_argument("--wide-stars", action="store_true", help="only replay 30-, 64- and 99-edge stars at 5 GB")
+suite.add_argument("--five-h-boundary", action="store_true", help="test 25 to 27 edges with five final H gates")
 args = parser.parse_args()
-if (args.wide_stars or args.phase_boundary or args.two_h_replay) and args.budget != 5_000_000_000:
+if (args.wide_stars or args.phase_boundary or args.two_h_replay or args.five_h_boundary) and args.budget != 5_000_000_000:
     parser.error("this extension requires --budget 5000000000")
 if args.budget and args.output is None:
     parser.error("choose an output file for a single-budget replay")
@@ -95,6 +96,9 @@ with (args.output or HERE / "trials.csv").open("w") as out:
                           if (edges, k) not in measured]
             else:
                 cases = boundary
+        if args.five_h_boundary:
+            cases = [("five-h-boundary", "star-five-h", edges, k)
+                     for edges in (25, 26, 27) for k in (100 + edges, 0)]
         for sweep, family, edges, k in cases:
             source = extended_masks if sweep in ("four-phase", "interference", "fixed") else masks
             for i, mask in enumerate(source if k else source[:1]):

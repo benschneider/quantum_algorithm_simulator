@@ -52,21 +52,7 @@ impl Circuit {
         let mut joins = Vec::new();
         let mut degree = vec![0usize; n];
         let mut weights = HashMap::new();
-        let mut final_h = Vec::new();
-        for op in ops {
-            if op.id == Gate::H && op.params.is_empty() {
-                let &[wire] = op.qubits.as_slice() else {
-                    return None;
-                };
-                if final_h.len() == super::phase_layer::MAX_TARGETS || final_h.contains(&wire) {
-                    return None;
-                }
-                final_h.push(wire);
-                continue;
-            }
-            if !final_h.is_empty() {
-                return None;
-            }
+        while let Some(op) = ops.next_if(|op| op.id != Gate::H) {
             let turn = controlled_quarters(op)?;
             let &[a, b] = op.qubits.as_slice() else {
                 return None;
@@ -101,15 +87,34 @@ impl Circuit {
         // A single connected active component leaves only singleton spectators.
         // For k participating wires its join tree contains k-1 internal nodes.
         let width = joins.len() + 1;
-        let minimum = if final_h.len() == 1 {
-            MIN_H_WIRES
-        } else {
-            MIN_WIRES
-        };
-        if width < minimum || (n..parent.len() - 1).any(|i| parent[i] == i) {
+        if width < MIN_WIRES || (n..parent.len() - 1).any(|i| parent[i] == i) {
             return None;
         }
-        let prepared = self.execute_product_prefix(first, true).ok()?;
+        let mut prepared = self.execute_product_prefix(first, true).ok()?;
+        let mut final_h = Vec::new();
+        for op in ops {
+            let &[wire] = op.qubits.as_slice() else {
+                return None;
+            };
+            if op.id != Gate::H || !op.params.is_empty() {
+                return None;
+            }
+            // An untouched leaf is its own root. Its H acts entirely on the
+            // product factor, independently of the phase graph.
+            if parent[wire as usize] == wire as usize {
+                prepared.wires[wire as usize]
+                    .apply_single(op, &self.registry, 0.0)
+                    .ok()?;
+            } else {
+                if final_h.len() == super::phase_layer::MAX_TARGETS || final_h.contains(&wire) {
+                    return None;
+                }
+                final_h.push(wire);
+            }
+        }
+        if final_h.len() == 1 && width < MIN_H_WIRES {
+            return None;
+        }
         let mut magnitudes: Vec<_> = prepared.wires.iter().map(|w| w.amplitudes[0].re).collect();
         for &(high, low) in &joins {
             magnitudes.push(magnitudes[high] * magnitudes[low]);
