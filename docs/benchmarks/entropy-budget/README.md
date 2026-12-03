@@ -2,6 +2,8 @@
 
 The [500-qubit branching-tree sweep](tree-readout.md) compares natural and shuffled wire orders. Its [source-entropy check](tree-entropy.md) measures retained memory and readout time for 0, 500 and 999 random input bits. The [original capacity sweep](tree-capacity.md) and [compact authored circuit sweep](authored-storage.md) follow the same family to the 5 GB boundary.
 
+The [shared-control cycle sweep](shared-cycle-capacity.md) measures how many signed inputs and edge phases fit when two cycles share an exterior wire. It uses the same 5 GB budget, amplitude queries and shot count as the tree sweep.
+
 The [measured 5 GB capacity](phase-capacity.md) extends the four-phase graph in width and checks a fixed 100-qubit star through its first refused allocation.
 
 The [grouped wire lookup comparison](grouped-lookup.md) covers local gates, stars, chains and disjoint pairs from 20 to 20,000 wires.

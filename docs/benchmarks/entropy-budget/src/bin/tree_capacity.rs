@@ -1,4 +1,4 @@
-//! Capacity replay for the fixed signed binary tree. One fresh process per trial.
+//! Capacity replay for the signed tree and shared-cycle phase graphs. One fresh process per trial.
 #[path = "../../../gate-dominance/src/heap.rs"]
 mod heap;
 
@@ -26,17 +26,36 @@ fn stage(name: &str) {
     io::stdout().flush().unwrap();
 }
 
-struct Tree {
+#[derive(Clone, Copy)]
+enum Family {
+    Tree,
+    Shared { control: usize, end: usize },
+}
+
+impl Family {
+    fn target(self, q: usize) -> bool {
+        match self {
+            Self::Tree => (q + 1).ilog2() % 2 == 1,
+            Self::Shared { .. } => q % 2 == 1,
+        }
+    }
+
+    fn parent(self, child: usize) -> usize {
+        match self {
+            Self::Tree => (child - 1) / 2,
+            Self::Shared { .. } => child - 1,
+        }
+    }
+}
+
+struct Fixture {
+    family: Family,
     n: usize,
     permutation: Option<Vec<u32>>,
     mask: Vec<u8>,
 }
 
-fn target(q: usize) -> bool {
-    (q + 1).ilog2() % 2 == 1
-}
-
-impl Tree {
+impl Fixture {
     fn wire(&self, q: usize) -> u32 {
         self.permutation.as_ref().map_or(q as u32, |p| p[q])
     }
@@ -64,16 +83,23 @@ impl Tree {
                 .map(|(q, _)| single(Gate::Z, q as u32))
                 .collect(),
         );
-        for q in 1..self.n {
+        let mut edge = |a: usize, b: usize, turn: u8| {
             c.steps.push(vec![Operation::new(
                 Gate::CZPow,
-                vec![self.wire((q - 1) / 2), self.wire(q)],
-                vec![if self.turn(q) == 3 { -0.5 } else { 0.5 }],
+                vec![self.wire(a), self.wire(b)],
+                vec![if turn == 3 { -0.5 } else { 0.5 }],
             )]);
+        };
+        for q in 1..self.n {
+            edge(self.family.parent(q), q, self.turn(q));
+        }
+        if let Family::Shared { control, end } = self.family {
+            edge(1, control, 1);
+            edge(control, end, 1);
         }
         c.steps.push(
             (1..self.n)
-                .filter(|&q| target(q))
+                .filter(|&q| self.family.target(q))
                 .map(|q| single(Gate::H, self.wire(q)))
                 .collect(),
         );
@@ -82,9 +108,21 @@ impl Tree {
 
     fn phase(&self, q: usize, x: &BasisIndex) -> u8 {
         let selected = |q| u8::from(x.bit(self.wire(q) as u64));
-        let mut p = 2 * self.bit(q) + self.turn(q) * selected((q - 1) / 2);
-        for child in 2 * q + 1..(2 * q + 3).min(self.n) {
-            p += self.turn(child) * selected(child);
+        let mut p = 2 * self.bit(q) + self.turn(q) * selected(self.family.parent(q));
+        match self.family {
+            Family::Tree => {
+                for child in 2 * q + 1..(2 * q + 3).min(self.n) {
+                    p += self.turn(child) * selected(child);
+                }
+            }
+            Family::Shared { control, end } => {
+                if q + 1 < self.n {
+                    p += self.turn(q + 1) * selected(q + 1);
+                }
+                if q == 1 || q == end {
+                    p += selected(control);
+                }
+            }
         }
         p % 4
     }
@@ -97,7 +135,7 @@ impl Tree {
         }
         let mut x = BasisIndex::new(data);
         if supported {
-            for q in (1..self.n).filter(|&q| target(q)) {
+            for q in (1..self.n).filter(|&q| self.family.target(q)) {
                 let p = self.phase(q, &x);
                 if p % 2 == 0 {
                     x.set_bit(self.wire(q) as u64, p == 2);
@@ -114,7 +152,7 @@ impl Tree {
         let mut angle = 0i64;
         for q in 0..self.n {
             let bit = u8::from(x.bit(self.wire(q) as u64));
-            if target(q) {
+            if self.family.target(q) {
                 match (self.phase(q, x) + 2 * bit) % 4 {
                     0 => free -= 1,
                     1 => angle += 1,
@@ -232,7 +270,30 @@ fn main() {
         }
         _ => panic!("invalid layout"),
     };
-    let tree = Tree {
+    let mut family = Family::Tree;
+    let mut profile = false;
+    let mut options = args[4..].iter();
+    while let Some(arg) = options.next() {
+        match arg.as_str() {
+            "profile-storage" => profile = true,
+            "--family" => match options.next().map(String::as_str) {
+                Some("tree") => family = Family::Tree,
+                Some("shared") => {
+                    assert!(n.is_multiple_of(2));
+                    let span = 2 * (n / 6) + 1;
+                    let control = span + 1;
+                    family = Family::Shared {
+                        control,
+                        end: control + span,
+                    };
+                }
+                _ => panic!("invalid family"),
+            },
+            _ => panic!("invalid option {arg}"),
+        }
+    }
+    let fixture = Fixture {
+        family,
         n,
         permutation,
         mask,
@@ -240,7 +301,7 @@ fn main() {
     stage("author");
     let start_heap = heap::start();
     let start = Instant::now();
-    let c = tree.circuit();
+    let c = fixture.circuit();
     let authored = start.elapsed();
     let gates: usize = c.steps.iter().map(Vec::len).sum();
     let mut peak = heap::peak();
@@ -250,7 +311,7 @@ fn main() {
         input_heap - start_heap,
         authored.as_nanos()
     );
-    if args.get(4).is_some_and(|arg| arg == "profile-storage") {
+    if profile {
         profile_storage(&c, input_heap - start_heap, gates);
         return;
     }
@@ -271,7 +332,7 @@ fn main() {
     let mut elapsed = Duration::ZERO;
     let (mut occupied, mut underflow, mut forbidden) = (0, 0, 0);
     for i in 0..64 {
-        let x = tree.probe(&mut rng, i % 2 == 0);
+        let x = fixture.probe(&mut rng, i % 2 == 0);
         let start = Instant::now();
         let amp = g.amplitude_wide(&x).unwrap();
         elapsed += start.elapsed();
@@ -279,7 +340,7 @@ fn main() {
             f.write_all(&amp.re.to_le_bytes()).unwrap();
             f.write_all(&amp.im.to_le_bytes()).unwrap();
         }
-        match tree.expected(&x) {
+        match fixture.expected(&x) {
             Some(value) => {
                 assert_eq!(amp, value);
                 if value == Complex64::ZERO {
@@ -314,13 +375,23 @@ fn main() {
     stage("verify");
     assert_eq!(shots.len(), 256);
     let mut checked = 0usize;
+    let mut reference_rng = StdRng::seed_from_u64(42);
     for x in &shots {
+        if matches!(family, Family::Shared { .. }) {
+            // The path joins extend the same factor in logical order. Only wire
+            // zero is exterior in the first pair regardless of physical order.
+            for q in (0..n).step_by(2) {
+                assert_eq!(x.bit(fixture.wire(q) as u64), reference_rng.gen::<bool>());
+            }
+        }
         assert!(x.bits() <= n as u64);
-        for q in (1..n).filter(|&q| target(q)) {
-            let phase = tree.phase(q, x);
+        for q in (1..n).filter(|&q| family.target(q)) {
+            let phase = fixture.phase(q, x);
             if phase % 2 == 0 {
-                assert_eq!(x.bit(tree.wire(q) as u64), phase == 2);
+                assert_eq!(x.bit(fixture.wire(q) as u64), phase == 2);
                 checked += 1;
+            } else if matches!(family, Family::Shared { .. }) {
+                assert_eq!(x.bit(fixture.wire(q) as u64), reference_rng.gen::<bool>());
             }
         }
     }

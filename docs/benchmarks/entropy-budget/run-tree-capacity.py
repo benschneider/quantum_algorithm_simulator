@@ -1,4 +1,4 @@
-"""Run serialized 5 GB branching-tree capacity trials on macOS. Widths are qubit counts."""
+"""Run serialized 5 GB signed phase-graph capacity trials on macOS. Widths are qubit counts."""
 import argparse
 import csv
 import ctypes
@@ -16,16 +16,21 @@ BUDGET = 5_000_000_000
 MASK_BYTES = 8_388_608  # Same source files as run-phase-capacity.py.
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("widths", type=int, nargs="+")
+parser.add_argument("--family", choices=["tree", "shared"], default="tree")
 parser.add_argument("--layouts", nargs="+", choices=["natural", "shuffled"], default=["natural", "shuffled"])
 parser.add_argument("--masks", type=int, nargs="+", default=[0])
 parser.add_argument("--mask-dir", type=Path, default=ROOT / "target/entropy-capacity-masks")
 parser.add_argument("--executable", type=Path, default=ROOT / "target/release/tree_capacity")
-parser.add_argument("--output", type=Path, default=HERE / "tree-capacity.csv")
+parser.add_argument("--output", type=Path)
 args = parser.parse_args()
+if args.output is None:
+    args.output = HERE / ("shared-cycle-capacity.csv" if args.family == "shared" else "tree-capacity.csv")
 if sys.platform != "darwin" or any(n < 64 or 2*n-1 > MASK_BYTES*8 for n in args.widths):
     parser.error("macOS and widths between 64 and 33,554,432 are required")
 if any(i < 0 for i in args.masks):
     parser.error("mask indices must be nonnegative")
+if args.family == "shared" and any(n % 2 for n in args.widths):
+    parser.error("shared-cycle circuits need even widths")
 exe = str(args.executable.resolve(strict=True))
 exe_hash = hashlib.sha256(Path(exe).read_bytes()).hexdigest()
 args.mask_dir.mkdir(exist_ok=True, parents=True)
@@ -40,12 +45,17 @@ fields = ["width", "generator_bits", "order", "mask", "mask_sha256", "executable
           "status", "last_stage", "peak_rss_bytes", "wall_ns"]
 for columns in metrics.values():
     fields.extend(columns)
+if args.family == "shared":
+    fields.append("family")
 
 def measure(n, layout, mask):
     env = dict(os.environ, RAYON_NUM_THREADS="1")
     with tempfile.TemporaryFile() as log:
         start = time.perf_counter_ns()
-        pid = os.posix_spawn(exe, [exe,str(n),layout,str(mask)], env,
+        command = [exe, str(n), layout, str(mask)]
+        if args.family == "shared":
+            command.extend(["--family", args.family])
+        pid = os.posix_spawn(exe, command, env,
                              file_actions=[(os.POSIX_SPAWN_DUP2, log.fileno(), 1)])
         stopped = False
         last_report = start
@@ -97,6 +107,8 @@ if args.output.exists():
         if reader.fieldnames != fields:
             parser.error("output schema differs, choose a fresh CSV")
         for row in reader:
+            if row.get("family", "tree") != args.family:
+                parser.error("circuit family differs, choose a fresh CSV")
             if row["executable_sha256"] != exe_hash:
                 parser.error("worker differs from recorded binary, choose a fresh CSV")
             existing[int(row["width"]),row["order"],int(row["mask"])] = row
@@ -124,6 +136,8 @@ with args.output.open("a",buffering=1) as out:
                         parser.error("source mask changed, choose a fresh CSV")
                     continue
                 result = measure(n,layout,path)
+                if args.family == "shared":
+                    result["family"] = args.family
                 writer.writerow(dict(width=n,generator_bits=2*n-1,order=layout,mask=i,
                                      mask_sha256=digest,executable_sha256=exe_hash,**result))
                 existing[key] = {"mask_sha256":digest}
