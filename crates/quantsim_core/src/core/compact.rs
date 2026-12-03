@@ -334,6 +334,14 @@ impl CompactPlan<'_> {
                 Err(e) => product_error = Some(e),
             }
         }
+        if self.paired_layout.is_none() {
+            if let Some(state) = product_error
+                .as_ref()
+                .and_then(|e| self.circuit.grouped_phase_prefix(self.depth, e.step))
+            {
+                return Ok(CompactState::Grouped(state));
+            }
+        }
         let mut grouped_budget = None;
         if let Some(state) = self.paired_layout.and_then(|layout| match layout {
             PlannedLayout::Bell(p) => p.execute(self.circuit, self.depth),

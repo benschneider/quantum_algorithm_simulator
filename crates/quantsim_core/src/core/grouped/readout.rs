@@ -49,11 +49,12 @@ impl GroupedState {
     /// Physical wires stored in the same factor as `wire`, in local amplitude-bit order.
     /// A single entry means the simulator represents this wire independently.
     pub fn group_wires(&self, wire: usize) -> Option<&[u32]> {
-        (wire < self.num_qubits).then(|| {
-            self.factors[self.factor_index(wire as u32)]
-                .wires
-                .as_slice()
-        })
+        let slot = *self.wire_locations.get(wire)? as usize;
+        if let Some(factor) = self.factors.get(slot) {
+            Some(&factor.wires)
+        } else {
+            Some(&self.phase.as_ref()?.wires)
+        }
     }
 
     /// The largest factor width used for this state, including single-wire factors.
@@ -61,11 +62,13 @@ impl GroupedState {
         self.factors
             .iter()
             .map(|factor| factor.wires.len())
+            .chain(self.phase.iter().map(|s| s.wires.len()))
             .max()
             .unwrap_or(0)
     }
 
     /// Number of complex amplitude slots retained across all factors.
+    /// A phase factor stores one magnitude and discrete phase terms.
     pub fn stored_amplitudes(&self) -> usize {
         self.factors
             .iter()
@@ -92,7 +95,8 @@ impl GroupedState {
     }
 
     fn amplitude_from_bits(&self, bit: impl Fn(u32) -> bool) -> Complex64 {
-        self.factors
+        let singles_or_groups: Complex64 = self
+            .factors
             .iter()
             .map(|factor| {
                 let index = factor
@@ -102,27 +106,37 @@ impl GroupedState {
                     .fold(0usize, |local, (i, &q)| local | (usize::from(bit(q)) << i));
                 factor.amplitudes()[index]
             })
-            .product()
+            .product();
+        match &self.phase {
+            Some(phase_factor) => {
+                singles_or_groups * phase_factor.state.amplitude(&phase_factor.wires, bit)
+            }
+            None => singles_or_groups,
+        }
     }
 
     /// Probability of measuring one on a single physical wire.
     pub fn probability_one(&self, wire: usize) -> Option<f32> {
-        if wire >= self.num_qubits {
-            return None;
-        }
-        self.factors.iter().find_map(|factor| {
-            let bit = factor.wires.iter().position(|&q| q as usize == wire)?;
-            let mut one = 0.0;
-            let mut total = 0.0;
-            for (index, a) in factor.amplitudes().iter().enumerate() {
-                let p = a.norm_sqr();
-                total += p;
-                if index & (1 << bit) != 0 {
-                    one += p;
-                }
+        let slot = *self.wire_locations.get(wire)? as usize;
+        let Some(factor) = self.factors.get(slot) else {
+            return Some(
+                self.phase
+                    .as_ref()?
+                    .state
+                    .probability_one(slot - self.factors.len()),
+            );
+        };
+        let bit = factor.local_bit(wire as u32);
+        let mut one = 0.0;
+        let mut total = 0.0;
+        for (index, a) in factor.amplitudes().iter().enumerate() {
+            let p = a.norm_sqr();
+            total += p;
+            if index & (1 << bit) != 0 {
+                one += p;
             }
-            Some((one / total) as f32)
-        })
+        }
+        Some((one / total) as f32)
     }
 
     /// First occupied index and stride for registers up to 128 wires.
@@ -147,6 +161,9 @@ impl GroupedState {
 
     fn basis_support(&self, mut set_first: impl FnMut(u32)) -> u32 {
         let mut lowest_varying = None;
+        if let Some(factor) = &self.phase {
+            lowest_varying = factor.state.support(&factor.wires, &mut set_first);
+        }
         for factor in &self.factors {
             let (minimum, varying) = factor.support();
             set_wires(&factor.wires, minimum, &mut set_first);
@@ -164,6 +181,9 @@ impl GroupedState {
             let a = factor.amplitudes()[factor.support().0];
             let scaled = a / a.re.abs().max(a.im.abs());
             phase *= scaled / scaled.norm();
+        }
+        if let Some(factor) = &self.phase {
+            phase *= factor.state.reference_phase(&factor.wires);
         }
         phase / phase.norm()
     }
@@ -249,6 +269,13 @@ impl GroupedState {
                 for &(_, i) in &draws[next..] {
                     set_wires(&factor.wires, last, |q| set(&mut samples[i], q));
                 }
+            }
+        }
+        if let Some(phase_factor) = &self.phase {
+            for bits in &mut samples {
+                phase_factor
+                    .state
+                    .sample(&phase_factor.wires, &mut rng, |q| set(bits, q));
             }
         }
         samples

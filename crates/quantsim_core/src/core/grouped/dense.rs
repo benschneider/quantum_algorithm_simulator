@@ -101,6 +101,7 @@ mod tests {
     fn large_factor_pairs_match_matrix_execution_in_permuted_wire_order() {
         let n = super::super::DENSE_FACTOR_WIRES;
         let mut factor = Factor {
+            order: 0,
             wires: (0..n as u32).rev().collect(),
             state: FactorState::Group(
                 (0..1 << n)

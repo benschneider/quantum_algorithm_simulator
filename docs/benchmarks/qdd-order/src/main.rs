@@ -1,7 +1,10 @@
 #[path = "../../../../crates/quantsim_core/examples/qdd_probe/diagram.rs"]
 mod diagram;
+#[path = "../../entropy-budget/src/qdd.rs"]
+mod entropy;
 #[path = "../../gate-dominance/src/heap.rs"]
 mod heap;
+mod phase_graph;
 use diagram::Diagram;
 use num_complex::Complex64 as C;
 use quantsim_core::{
@@ -14,8 +17,10 @@ use std::{env, time::Instant};
 
 const PROBE_EDGES: usize = 12;
 const NODE_LIMIT: usize = 16_384;
+static MEMORY_BUDGET: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(250_000_000);
 fn memory_budget() -> usize {
-    250_000_000
+    MEMORY_BUDGET.load(std::sync::atomic::Ordering::Relaxed)
 }
 type Edge = (usize, usize, i32);
 struct Fixture {
@@ -228,12 +233,8 @@ impl Fixture {
         edges: &[Edge],
         mut peak: Option<&mut usize>,
     ) -> bool {
-        for &(a, b, w) in edges {
-            dd.apply_controlled(
-                levels[a],
-                levels[b],
-                [[C::ONE, C::ZERO], [C::ZERO, C::I * w as f64]],
-            );
+        for &edge in edges {
+            apply_edge(dd, levels, edge);
             if peak.is_some() || dd.allocated_nodes() > NODE_LIMIT {
                 let nodes = dd.node_count();
                 if let Some(p) = peak.as_deref_mut() {
@@ -314,6 +315,13 @@ impl Fixture {
         }
     }
 }
+fn apply_edge(dd: &mut Diagram, levels: &[usize], (a, b, weight): Edge) {
+    dd.apply_controlled(
+        levels[a],
+        levels[b],
+        [[C::ONE, C::ZERO], [C::ZERO, C::I * weight as f64]],
+    );
+}
 fn hadamard(dd: &mut Diagram, q: usize) {
     let h = C::from(std::f64::consts::FRAC_1_SQRT_2);
     dd.apply_one(q, [[h, h], [h, -h]]);
@@ -344,6 +352,10 @@ fn probe(c: &Fixture, levels: Vec<usize>, end: usize, name: &'static str) -> Can
 }
 fn main() {
     let a: Vec<_> = env::args().collect();
+    if a[1] == "entropy" {
+        entropy::run(&a[2..]);
+        return;
+    }
     let n = a[2].parse().unwrap();
     let seed = a[3].parse().unwrap();
     let mask: Vec<_> = a[4]
@@ -354,6 +366,10 @@ fn main() {
     let mode = &a[5];
     let final_h = a[6] == "h";
     let c = Fixture::new(&a[1], n, &mask, seed, final_h);
+    if mode == "phase-graph" {
+        phase_graph::run(&c, seed, a[7] == "verify");
+        return;
+    }
     if mode == "production" {
         let circuit = c.circuit();
         let started = Instant::now();

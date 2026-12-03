@@ -5,7 +5,7 @@
 //! results.
 
 mod fourier;
-mod phase;
+pub(super) mod phase;
 pub use phase::PhaseIndex;
 mod layout;
 mod sections;

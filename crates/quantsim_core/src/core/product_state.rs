@@ -148,7 +148,7 @@ pub(super) fn z_eigenvalue(exponent: f64) -> Complex64 {
 /// A pure product state. Each wire retains its relative phase through later gates.
 #[derive(Debug, Clone)]
 pub struct ProductState {
-    wires: Vec<Wire>,
+    pub(super) wires: Vec<Wire>,
 }
 
 impl Circuit {

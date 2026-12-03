@@ -18,8 +18,12 @@ impl GroupedState {
                 }
             }
             // A successful split changes the remaining factor's indices and amplitudes.
-            match self.factors[index].split_singleton(pivot.take())? {
-                Some(single) => self.factors.push(single),
+            match self.factors[index].split_singleton(pivot.take(), self.next_order)? {
+                Some(single) => {
+                    self.wire_locations[single.wires[0] as usize] = self.factors.len() as u32;
+                    self.next_order += 1;
+                    self.factors.push(single);
+                }
                 None => break,
             }
         }
@@ -28,7 +32,11 @@ impl GroupedState {
 }
 
 impl Factor {
-    fn split_singleton(&mut self, pivot: Option<usize>) -> Result<Option<Factor>, String> {
+    fn split_singleton(
+        &mut self,
+        pivot: Option<usize>,
+        order: usize,
+    ) -> Result<Option<Factor>, String> {
         let FactorState::Group(values) = &self.state else {
             return Ok(None);
         };
@@ -65,6 +73,7 @@ impl Factor {
                 FactorState::Group(remainder)
             };
             return Ok(Some(Factor {
+                order,
                 wires: SmallVec::from_buf([self.wires.remove(bit)]),
                 state: FactorState::Single(Wire::from_factor(pair)),
             }));

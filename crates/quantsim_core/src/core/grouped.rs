@@ -12,8 +12,12 @@ use std::alloc::Layout;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod dense;
+mod layer_cdf;
 #[cfg(not(target_arch = "wasm32"))]
 mod ordered_norm;
+mod phase;
+mod phase_layer;
+mod phase_prefix;
 mod readout;
 mod split;
 
@@ -57,6 +61,8 @@ enum FactorState {
 
 #[derive(Debug, Clone)]
 struct Factor {
+    // Append order determines tensor bit order and seeded readout order.
+    order: usize,
     // wires[i] is the physical wire for bit i of this factor's amplitude index.
     wires: SmallVec<[u32; 1]>,
     state: FactorState,
@@ -175,6 +181,12 @@ impl Factor {
 pub struct GroupedState {
     num_qubits: usize,
     factors: Vec<Factor>,
+    // Ordinary wires map to a factor slot. Terminal phase wires map to
+    // factors.len() + their local bit, since that factor is readout-only.
+    wire_locations: Vec<u32>,
+    next_order: usize,
+    // Compact terminal factor, in the same position as the last dense join.
+    phase: Option<Box<phase_prefix::PhaseFactor>>,
     retry_entry_limit: Option<usize>,
 }
 
@@ -204,7 +216,19 @@ impl Circuit {
                     self.num_qubits
                 ),
             })?;
+        let mut wire_locations = Vec::new();
+        wire_locations
+            .try_reserve_exact(self.num_qubits)
+            .map_err(|_| ValidationError {
+                step: 0,
+                op_index: 0,
+                message: format!(
+                    "Could not reserve the wire index for {} qubits.",
+                    self.num_qubits
+                ),
+            })?;
         for i in 0..self.num_qubits {
+            wire_locations.push(i as u32);
             let prep = self
                 .initial_preps
                 .get(i)
@@ -212,6 +236,7 @@ impl Circuit {
                 .flatten()
                 .unwrap_or(QubitPrep::Zero);
             factors.push(Factor {
+                order: i,
                 wires: SmallVec::from_buf([i as u32]),
                 state: FactorState::Single(Wire::new(prep)),
             });
@@ -219,11 +244,24 @@ impl Circuit {
         let mut state = GroupedState {
             num_qubits: self.num_qubits,
             factors,
+            wire_locations,
+            next_order: self.num_qubits,
+            phase: None,
             retry_entry_limit,
         };
         self.execute_compact_operations(step_count, "Grouped", checked, |op| {
             state.apply(op, &self.registry)
         })?;
+        // swap_remove keeps gate updates local. Restore append order once for
+        // floating-point products, support queries and the public seeded sampler.
+        if state.next_order != self.num_qubits {
+            state.factors.sort_unstable_by_key(|f| f.order);
+            for (slot, f) in state.factors.iter().enumerate() {
+                for &q in &f.wires {
+                    state.wire_locations[q as usize] = slot as u32;
+                }
+            }
+        }
         Ok(state)
     }
 }
@@ -243,10 +281,7 @@ impl GroupedState {
     }
 
     fn factor_index(&self, wire: u32) -> usize {
-        self.factors
-            .iter()
-            .position(|f| f.wires.contains(&wire))
-            .expect("validated wire")
+        self.wire_locations[wire as usize] as usize
     }
 
     fn singleton(&self, wire: u32) -> Option<&Wire> {
@@ -257,14 +292,21 @@ impl GroupedState {
     }
 
     fn join(&mut self, operands: &[u32], gate: &Gate) -> Result<usize, String> {
-        let mut indices: SmallVec<[usize; 3]> =
-            operands.iter().map(|&q| self.factor_index(q)).collect();
-        indices.sort_unstable();
-        indices.dedup();
-        if indices.len() == 1 {
-            return Ok(indices[0]);
+        if let &[wire] = operands {
+            return Ok(self.factor_index(wire));
         }
-        let width: usize = indices.iter().map(|&i| self.factors[i].wires.len()).sum();
+        // Keep a representative physical wire for each input factor. Its slot
+        // may change when a preceding input is removed.
+        let mut inputs = SmallVec::<[u32; 3]>::from_slice(operands);
+        inputs.sort_unstable_by_key(|&q| self.factors[self.factor_index(q)].order);
+        inputs.dedup_by_key(|q| self.factor_index(*q));
+        if let &[q] = inputs.as_slice() {
+            return Ok(self.factor_index(q));
+        }
+        let width = inputs
+            .iter()
+            .map(|&q| self.factors[self.factor_index(q)].wires.len())
+            .sum::<usize>();
         // An adaptive MPS can exhaust its rank budget even when the grouped
         // state is cheap (for example, many independent crossing Bell pairs).
         // Charge the new allocation alongside all still-live dense factors.
@@ -285,18 +327,29 @@ impl GroupedState {
         values.resize(len, Complex64::ONE);
         // Concatenate the local wire lists. Each source amplitude depends on
         // just its contiguous field of bits in the new factor.
-        for &index in indices.iter().rev() {
-            let factor = self.factors.remove(index);
+        for &representative in inputs.iter().rev() {
+            let index = self.factor_index(representative);
+            let factor = self.factors.swap_remove(index);
             let source = factor.amplitudes();
             for (basis, value) in values.iter_mut().enumerate() {
                 *value *= source[(basis >> wires.len()) & (source.len() - 1)];
             }
             wires.extend(factor.wires);
+            if let Some(moved) = self.factors.get(index) {
+                for &q in &moved.wires {
+                    self.wire_locations[q as usize] = index as u32;
+                }
+            }
+        }
+        for &q in &wires {
+            self.wire_locations[q as usize] = self.factors.len() as u32;
         }
         self.factors.push(Factor {
+            order: self.next_order,
             wires,
             state: FactorState::Group(values),
         });
+        self.next_order += 1;
         Ok(self.factors.len() - 1)
     }
 
@@ -364,13 +417,13 @@ impl GroupedState {
         match op.id {
             Gate::SWAP => {
                 let (a, b) = (op.qubits[0], op.qubits[1]);
-                for wire in self.factors.iter_mut().flat_map(|factor| &mut factor.wires) {
-                    if *wire == a {
-                        *wire = b;
-                    } else if *wire == b {
-                        *wire = a;
-                    }
-                }
+                let left = self.factor_index(a);
+                let right = self.factor_index(b);
+                let bit_a = self.factors[left].local_bit(a);
+                let bit_b = self.factors[right].local_bit(b);
+                self.factors[left].wires[bit_a] = b;
+                self.factors[right].wires[bit_b] = a;
+                self.wire_locations.swap(a as usize, b as usize);
                 return Ok(());
             }
             Gate::ZPow | Gate::CZPow | Gate::CCZPow => {

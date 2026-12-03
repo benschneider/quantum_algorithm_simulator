@@ -1,5 +1,11 @@
 # 100-qubit entropy sweep at 5 GB
 
+The [grouped wire lookup comparison](grouped-lookup.md) covers local gates, stars, chains and disjoint pairs from 20 to 20,000 wires.
+
+The [terminal Hadamard layer replay](terminal-layer.md) measures signed stars with two final H gates at every size from 1 to 99 edges. The [matched crossover benchmark](transition-performance.md) compares both representations around the switch. The [previous 5 GB sweep](phase-entropy-boundary.md) records the dense fallback and the 10,000-generator-bit phase graphs.
+
+The signed-star factor completed all 774 cases in the [5 GB replay](production-star-optimized.md). It has since been generalized to connected phase graphs. The measurements below record the earlier dense-group baseline. [Comparison with the general phase factor](../qdd-order/phase-graph.md)
+
 Measured December 2, 2026 on an Apple M1 Max in native release mode at simulator commit `f4c209f`. Both budgets used the same executable, one Rayon worker, twelve [saved masks](../cz-tableau-graphs.csv), and fresh sequential processes. MB and GB are decimal. The 5 GB replay completed all 640 original trials. A matched 250 MB replay completed 614 and guarded 26. All 614 shared completions selected the same solver, retained the same state bytes, and returned the same maximum error across eight phase-sensitive amplitude probes.
 
 | 100-qubit circuit | Generator entropy (bits) | Fits at 5 GB | Median process peak | Median planning and evolution |
@@ -37,4 +43,43 @@ From the repository root on macOS, with Python and Matplotlib available:
 cargo build --release --locked --manifest-path docs/benchmarks/entropy-budget/Cargo.toml --target-dir target
 python3 docs/benchmarks/entropy-budget/run.py
 python3 docs/benchmarks/entropy-budget/report.py
+```
+
+## Matched 5 GB replay with the QDD
+
+December 2, 2026, Apple M1 Max, release build, one worker, twelve saved masks. Across the 738 previously measured production cases, all statuses, solver choices, gate counts, retained state sizes and amplitude error measurements reproduced. All 640 original cases fit. In the 98 boundary cases, 85 fit and the 27-edge stars reached the allocation guard on all twelve masks and on the fixed-sign control.
+
+We also ran the experimental QDD on all 376 signed star and chain cases in that replay, and added 36 larger signed stars for both production and QDD. QDD chose degree order for every star with an edge and authored order for every chain. Placing the hub first lets the diagram share the remaining product states conditioned on its value. This result uses the existing degree-order candidate; the extra partition-refinement candidate was never selected on these fixtures.
+
+| Circuit (100 wires) | Generator bits | Production auto, ms / peak MB | Experimental QDD, ms / peak MB | QDD reachable nodes |
+|---|---:|---:|---:|---:|
+| Signed star, 12 edges | 112 | 0.134 / 2.65 | 1.80 / 3.58 | 112 |
+| Signed star, 16 edges | 116 | 1.49 / 6.82 | 1.82 / 3.57 | 116 |
+| Signed star, 18 edges | 118 | 5.78 / 19.43 | 1.91 / 3.59 | 118 |
+| Signed star, 26 edges | 126 | 1,502 / 4,297.76 | 1.89 / 3.59 | 126 |
+| Signed star, 27 edges | 127 | 0/12 fit | 1.94 / 3.59 | 127 |
+| Signed star, 64 edges | 164 | 0/12 fit | 2.36 / 3.60 | 164 |
+| Signed star, 99 edges | 199 | 0/12 fit | 2.94 / 3.60 | 199 |
+| Signed chain, 99 edges | 199 | 0.107 / 2.51 | 2.97 / 3.62 | 199 |
+| Random graph, direct CZ | 5,050 | 0.084 / 2.92 | — | — |
+
+Each numeric cell gives the median of twelve fresh processes. Time covers solver selection, state preparation and evolution from already generated inputs (a public Circuit for production, an interaction list for QDD). Whole-process peak RSS also includes fixture storage and readout. Both workers used the same 5,000,000,000-byte allocation guard. The entropy QDD worker has no separate node limit. Graph families used the production tableau. The sparse custom gate kernel receives no work from these circuit families.
+
+All 412 QDD runs completed. All 3,296 amplitude probes passed with maximum relative error 1.47 × 10⁻¹⁴. Across 725 completed production runs all 5,800 probes passed with maximum relative error 3.56 × 10⁻¹⁴. Each run used the same eight logical addresses and analytic complex phases. The entropy replay measures amplitudes only. The [ordering benchmark](../qdd-order/README.md) covers the QDD sampler and its same-seed difference from production.
+
+Here 199 bits counts the 100 independent input signs and 99 independent interaction signs in the generator. It is the maximum for this 100-wire signed-star family. The 5,050-bit graph ensemble counts 100 signs and 4,950 optional edges.
+
+![Measured memory for signed stars and chains at 5 GB](replay-5gb.png)
+
+[Production replay](replay-5gb.csv) · [Production star extension](wide-stars-5gb.csv) · [QDD replay and extension](qdd-5gb.csv)
+
+The commands below describe the pre-optimization replay on macOS. Use the entropy-budget executable built at commit `22cbb4d` for the historical production columns. The current worker and separate output files are documented in the [optimized replay](production-star-optimized.md).
+
+```sh
+cargo build --release --locked --manifest-path docs/benchmarks/qdd-order/Cargo.toml --target-dir target
+# Use the pre-optimization entropy-budget binary in target/release for these baseline runs.
+python3 docs/benchmarks/entropy-budget/run.py --budget 5000000000 --output docs/benchmarks/entropy-budget/replay-5gb.csv
+python3 docs/benchmarks/entropy-budget/run-qdd.py
+python3 docs/benchmarks/entropy-budget/run.py --budget 5000000000 --wide-stars --output docs/benchmarks/entropy-budget/wide-stars-5gb.csv
+python3 docs/benchmarks/entropy-budget/compare-replay.py
 ```

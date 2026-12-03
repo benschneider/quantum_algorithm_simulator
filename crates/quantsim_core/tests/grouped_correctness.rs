@@ -314,3 +314,37 @@ fn streaming_factor_samples_match_small_cdf_search_for_identical_draws() {
         few.into_iter().map(BasisIndex::from).collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn wire_lookup_preserves_factor_order_through_swaps_splits_and_rejoins() {
+    let mut builder = CircuitBuilder::new(8);
+    builder.h(0).h(2).h(4).h(6).next_step();
+    builder.cx(0, 7).cx(2, 5).cx(4, 3).next_step();
+    builder.swap(0, 7).swap(5, 6).next_step();
+    builder.ccnot(7, 6, 3).next_step();
+    builder.ccnot(7, 6, 3).next_step();
+    builder.cx(2, 6).next_step();
+    builder.cx(2, 1);
+    let circuit = builder.build();
+
+    // The historical append-ordered sampler consumes the same random draws
+    // even when a physical swap or factor removal changes the storage slots.
+    let cases: &[(usize, &[u32], [u128; 8])] = &[
+        (3, &[6, 2], [24, 153, 124, 161, 153, 68, 161, 68]),
+        (4, &[4, 3, 6, 2, 0, 7], [0, 129, 32, 185, 213, 92, 161, 0]),
+        (6, &[2], [4, 133, 36, 161, 157, 24, 161, 0]),
+        (7, &[2, 1], [32, 32, 191, 129, 24, 6, 161, 38]),
+    ];
+    for &(depth, group, shots) in cases {
+        let state = circuit.run_grouped_prefix(depth).unwrap();
+        assert_eq!(state.group_wires(2), Some(group));
+        assert_eq!(state.sample(8, 42), shots);
+        for wire in 0..8 {
+            let members = state.group_wires(wire).unwrap();
+            assert!(members.contains(&(wire as u32)));
+            for &member in members {
+                assert_eq!(state.group_wires(member as usize), Some(members));
+            }
+        }
+    }
+}

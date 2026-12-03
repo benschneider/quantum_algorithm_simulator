@@ -1,6 +1,6 @@
 use super::Circuit;
 use crate::core::types::{Gate, Operation, Param, QubitPrep};
-use num_complex::Complex32;
+use num_complex::{Complex32, Complex64};
 
 /// A uniform-magnitude phase index in final wire coordinates for full editor readout.
 pub struct PhaseIndex {
@@ -29,7 +29,7 @@ impl PhaseGroup {
     }
 }
 
-fn phase_weight(op: &Operation) -> Option<u8> {
+pub(in crate::core) fn phase_weight(op: &Operation) -> Option<u8> {
     match (&op.id, op.qubits.as_slice(), op.params.as_slice()) {
         (Gate::ZPow, [_], [Param::Scalar(0.25)]) => Some(1),
         (Gate::SqrtZ, [_], []) | (Gate::ZPow, [_], [Param::Scalar(0.5)]) => Some(2),
@@ -39,8 +39,121 @@ fn phase_weight(op: &Operation) -> Option<u8> {
     }
 }
 
+/// A sparse phase polynomial. Each linear weight is in units of π/4,
+/// and each pair weight in units of π/2. A variable is a wire in the
+/// wide backend and an XOR mask in the dense editor's final coordinates.
+#[derive(Clone, Debug)]
+pub(in crate::core) struct QuadraticPhase {
+    linear: Vec<(u32, u8)>,
+    pairs: Vec<(u32, u32, i8)>,
+}
+
+pub(in crate::core) fn controlled_quarters(op: &Operation) -> Option<i8> {
+    match (&op.id, op.qubits.as_slice(), op.params.as_slice()) {
+        (Gate::CZPow, [_, _], [Param::Scalar(0.5)]) => Some(1),
+        (Gate::CZPow, [_, _], [Param::Scalar(-0.5)]) => Some(-1),
+        _ => None,
+    }
+}
+
+pub(in crate::core) fn unit_phase(exponent: u8) -> Complex64 {
+    const H: f64 = std::f64::consts::FRAC_1_SQRT_2;
+    let (re, im) = [
+        (1., 0.),
+        (H, H),
+        (0., 1.),
+        (-H, H),
+        (-1., 0.),
+        (-H, -H),
+        (0., -1.),
+        (H, -H),
+    ][usize::from(exponent & 7)];
+    Complex64::new(re, im)
+}
+
+fn merge_linear(terms: &mut Vec<(u32, u8)>) {
+    terms.sort_unstable_by_key(|&(id, _)| id);
+    terms.dedup_by(|(id, w), (previous, accumulated)| {
+        if id != previous {
+            return false;
+        }
+        *accumulated = accumulated.wrapping_add(*w) & 7;
+        true
+    });
+    terms.retain(|&(_, w)| w & 7 != 0);
+}
+
+impl QuadraticPhase {
+    pub(in crate::core) fn new(linear: Vec<u8>, pairs: Vec<(u32, u32, i8)>) -> Self {
+        let linear = linear
+            .into_iter()
+            .enumerate()
+            .filter(|&(_, w)| w & 7 != 0)
+            .map(|(q, w)| (q as u32, w & 7))
+            .collect();
+        Self::from_terms(linear, pairs)
+    }
+
+    fn from_terms(mut linear: Vec<(u32, u8)>, mut pairs: Vec<(u32, u32, i8)>) -> Self {
+        merge_linear(&mut linear);
+        for (a, b, w) in &mut pairs {
+            if *a > *b {
+                std::mem::swap(a, b);
+            }
+            *w &= 3;
+        }
+        pairs.sort_unstable_by_key(|&(a, b, _)| (a, b));
+        pairs.dedup_by(|(a, b, w), (prev_a, prev_b, acc)| {
+            if a != prev_a || b != prev_b {
+                return false;
+            }
+            *acc = (*acc + *w) & 3;
+            true
+        });
+        pairs.retain(|&(_, _, w)| w != 0);
+        Self { linear, pairs }
+    }
+
+    pub(in crate::core) fn linear(&self) -> &[(u32, u8)] {
+        &self.linear
+    }
+
+    pub(in crate::core) fn pairs(&self) -> &[(u32, u32, i8)] {
+        &self.pairs
+    }
+
+    pub(in crate::core) fn exponent(&self, bit: impl Fn(u32) -> bool) -> u8 {
+        let mut value = 0u8;
+        for &(q, weight) in &self.linear {
+            if bit(q) {
+                value = value.wrapping_add(weight);
+            }
+        }
+        for &(a, b, weight) in &self.pairs {
+            if bit(a) && bit(b) {
+                value = value.wrapping_add(2 * weight as u8);
+            }
+        }
+        value & 7
+    }
+
+    /// In the editor each variable denotes the parity of a packed mask.
+    /// Two Boolean parities obey 2ab = a + b − (a XOR b).
+    fn into_parity_masks(self) -> Vec<(u32, u8)> {
+        let mut terms = self.linear;
+        if !self.pairs.is_empty() {
+            for (a, b, w) in self.pairs {
+                let w = w as u8;
+                terms.extend([(a, w), (b, w), (a ^ b, 8 - w)]);
+            }
+            merge_linear(&mut terms);
+        }
+        terms
+    }
+}
+
 impl PhaseIndex {
-    /// Recognize a uniform H preparation and complete columns of T, S, Z, T† and CX.
+    /// Recognize a uniform H preparation and complete columns of T, S, Z, T†, CX and signed quarter-turn controlled phases.
     /// Returns the exclusive end of the indexed prefix. Examines only selected steps.
     pub fn prefix(c: &Circuit, step_count: usize) -> Option<(Self, usize)> {
         let n = c.num_qubits;
@@ -84,6 +197,7 @@ impl PhaseIndex {
                     (&op.id, op.qubits.as_slice(), op.params.as_slice()),
                     (Gate::CX, [_, _], [])
                 ) && phase_weight(op).is_none()
+                    && controlled_quarters(op).is_none()
                 {
                     return false;
                 }
@@ -105,19 +219,23 @@ impl PhaseIndex {
         if end == start && end < steps.len() {
             return None;
         }
-        let mut wires: Vec<_> = (0..n).map(|q| 1usize << q).collect();
-        let mut terms = Vec::new();
+        let mut wires: Vec<_> = (0..n).map(|q| 1u32 << q).collect();
+        let mut linear = Vec::new();
+        let mut pairs = Vec::new();
         for op in steps[start..end].iter().rev().flat_map(|s| s.iter().rev()) {
             let q = op.qubits[0] as usize;
             if op.id == Gate::CX {
                 wires[op.qubits[1] as usize] ^= wires[q];
+            } else if let Some(quarter) = controlled_quarters(op) {
+                pairs.push((wires[q], wires[op.qubits[1] as usize], quarter));
             } else {
-                terms.push((
+                linear.push((
                     wires[q],
                     phase_weight(op).expect("validated phase operation"),
                 ));
             }
         }
+        let terms = QuadraticPhase::from_terms(linear, pairs).into_parity_masks();
         let groups = terms
             .chunks(64)
             .map(|group| {
@@ -143,19 +261,11 @@ impl PhaseIndex {
                 PhaseGroup { tables, weights }
             })
             .collect();
-        let h = std::f64::consts::FRAC_1_SQRT_2;
         let scale = 2f64.powf(-(n as f64) / 2.);
-        let phases = [
-            (1., 0.),
-            (h, h),
-            (0., 1.),
-            (-h, h),
-            (-1., 0.),
-            (-h, -h),
-            (0., -1.),
-            (h, -h),
-        ]
-        .map(|(a, b)| Complex32::new((a * scale) as f32, (b * scale) as f32));
+        let phases = std::array::from_fn(|i| {
+            let z = unit_phase(i as u8) * scale;
+            Complex32::new(z.re as f32, z.im as f32)
+        });
         Some((
             Self {
                 groups,
@@ -297,6 +407,56 @@ mod tests {
         }
         c.steps[end] = vec![Operation::new(Gate::ZPow, vec![1], vec![-0.250001])];
         assert_eq!(PhaseIndex::prefix(&c, end + 1).unwrap().1, end);
+    }
+
+    #[test]
+    fn controlled_phases_on_xor_masks_match_dense_through_handoff() {
+        let mut c = Circuit::new(5);
+        c.steps.push(
+            (0..5)
+                .map(|q| Operation::new(Gate::H, vec![q], vec![]))
+                .collect(),
+        );
+        for (a, b, weight) in [(4, 1, 0.5), (2, 0, -0.5), (1, 3, 0.5)] {
+            c.steps
+                .push(vec![Operation::new(Gate::CX, vec![a, b], vec![])]);
+            c.steps
+                .push(vec![Operation::new(Gate::CZPow, vec![a, b], vec![weight])]);
+            c.steps
+                .push(vec![Operation::new(Gate::ZPow, vec![a], vec![0.25])]);
+        }
+        let end = c.steps.len();
+        c.steps.push(vec![Operation::new(Gate::H, vec![1], vec![])]);
+        for depth in 1..=end + 1 {
+            let (index, stop) = PhaseIndex::prefix(&c, depth).unwrap();
+            assert_eq!(stop, depth.min(end));
+            let dense = c
+                .run_prefix(depth, &Default::default())
+                .final_state_vector
+                .unwrap();
+            let readout = c.run_readout_prefix(depth).final_state_vector.unwrap();
+            for (q, (actual, expected)) in readout.iter().zip(dense).enumerate() {
+                assert!((*actual - expected).norm() < 2e-7);
+                if stop == depth {
+                    assert_eq!(index.amplitude(q), Some(*actual));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn inverse_and_repeated_controlled_phases_reduce_modulo_four() {
+        let phase = QuadraticPhase::new(
+            vec![0, 4, 0],
+            vec![(0, 1, -1), (1, 0, 1), (1, 2, -1), (2, 1, -1)],
+        );
+        assert_eq!(phase.linear(), &[(1, 4)]);
+        assert_eq!(phase.pairs(), &[(1, 2, 2)]);
+        for x in 0..8 {
+            let bit = |q| x & (1u32 << q) != 0;
+            let expected = if bit(1) && !bit(2) { 4 } else { 0 };
+            assert_eq!(phase.exponent(bit), expected);
+        }
     }
 
     #[test]

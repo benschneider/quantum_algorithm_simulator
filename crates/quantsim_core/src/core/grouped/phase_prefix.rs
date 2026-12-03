@@ -1,0 +1,176 @@
+//! Compact a connected diagonal phase section after product preparation.
+use super::{phase::FlatPhase, Circuit, Factor, FactorState, Gate, GroupedState, SmallVec};
+use crate::core::circuit::phase::{controlled_quarters, QuadraticPhase};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone)]
+pub(super) struct PhaseFactor {
+    pub(super) wires: Vec<u32>,
+    pub(super) state: FlatPhase,
+}
+
+// A 17-wire dense factor occupies 2 MiB. For one terminal H, retain dense seeded
+// sampling through 27 wires, the largest group in the previous 5 GB sweep.
+const MIN_WIRES: usize = 17;
+const MIN_H_WIRES: usize = 28;
+
+fn root(parent: &mut [usize], mut i: usize) -> usize {
+    while i != parent[i] {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
+    }
+    i
+}
+
+impl Circuit {
+    pub(in crate::core) fn grouped_phase_prefix(
+        &self,
+        depth: usize,
+        first: usize,
+    ) -> Option<GroupedState> {
+        let prefix = &self.steps[..depth.min(self.steps.len())];
+        let mut ops = prefix.get(first..)?.iter().flatten().peekable();
+        let n = self.num_qubits;
+        if n < MIN_WIRES
+            || controlled_quarters(ops.peek()?).is_none()
+            || ops.clone().nth(MIN_WIRES - 2).is_none()
+        {
+            return None;
+        }
+        if prefix[..first]
+            .iter()
+            .flatten()
+            .any(|op| op.qubits.len() != 1)
+        {
+            return None;
+        }
+
+        // A dense join concatenates newer factors before older ones, then
+        // appends the result as the newest factor. Record this tree once to
+        // recover both its exact bit order and its floating-point product.
+        let mut parent: Vec<_> = (0..n).collect();
+        let mut joins = Vec::new();
+        let mut degree = vec![0usize; n];
+        let mut weights = HashMap::new();
+        let mut final_h = Vec::new();
+        for op in ops {
+            if op.id == Gate::H && op.params.is_empty() {
+                let &[wire] = op.qubits.as_slice() else {
+                    return None;
+                };
+                if final_h.len() == super::phase_layer::MAX_TARGETS || final_h.contains(&wire) {
+                    return None;
+                }
+                final_h.push(wire);
+                continue;
+            }
+            if !final_h.is_empty() {
+                return None;
+            }
+            let turn = controlled_quarters(op)?;
+            let &[a, b] = op.qubits.as_slice() else {
+                return None;
+            };
+            let (a, b) = (a.min(b) as usize, a.max(b) as usize);
+            let weight = weights.entry((a, b)).or_insert(0);
+            if *weight == 0 {
+                degree[a] += 1;
+                degree[b] += 1;
+            }
+            *weight = (*weight + turn).rem_euclid(4);
+            if *weight == 0 {
+                degree[a] -= 1;
+                degree[b] -= 1;
+                // Grouped execution can detach a singleton here. Fall back
+                // to preserve its factor order and therefore its seeded shots.
+                if degree[a] == 0 || degree[b] == 0 {
+                    return None;
+                }
+            }
+            let x = root(&mut parent, a);
+            let y = root(&mut parent, b);
+            if x != y {
+                let next = parent.len();
+                parent[x] = next;
+                parent[y] = next;
+                joins.push((x.max(y), x.min(y)));
+                parent.push(next);
+            }
+        }
+
+        // A single connected active component leaves only singleton spectators.
+        // For k participating wires its join tree contains k-1 internal nodes.
+        let width = joins.len() + 1;
+        let minimum = if final_h.len() == 1 {
+            MIN_H_WIRES
+        } else {
+            MIN_WIRES
+        };
+        if width < minimum || (n..parent.len() - 1).any(|i| parent[i] == i) {
+            return None;
+        }
+        let prepared = self.execute_product_prefix(first, true).ok()?;
+        let mut magnitudes: Vec<_> = prepared.wires.iter().map(|w| w.amplitudes[0].re).collect();
+        for &(high, low) in &joins {
+            magnitudes.push(magnitudes[high] * magnitudes[low]);
+        }
+        let magnitude = *magnitudes.last()?;
+        let mut wires = Vec::with_capacity(width);
+        let mut linear = Vec::with_capacity(width);
+        let mut local = vec![None; n];
+        let mut stack = vec![parent.len() - 1];
+        while let Some(i) = stack.pop() {
+            if i >= n {
+                let (high, low) = joins[i - n];
+                stack.extend([low, high]);
+            } else {
+                let wire = &prepared.wires[i];
+                let zero = wire.amplitudes[0];
+                if zero.im != 0.0 || zero.re <= 0.0 {
+                    return None;
+                }
+                local[i] = Some(wires.len() as u32);
+                wires.push(i as u32);
+                linear.push(if wire.x_minus()? { 4 } else { 0 });
+            }
+        }
+        let h: Vec<_> = final_h
+            .into_iter()
+            .map(|wire| local[wire as usize])
+            .collect::<Option<_>>()?;
+        let pairs = weights
+            .into_iter()
+            .filter(|(_, w)| *w != 0)
+            .map(|((a, b), w)| (local[a].unwrap(), local[b].unwrap(), w))
+            .collect();
+        let spectator_count = n - width;
+        let mut factors = Vec::with_capacity(spectator_count);
+        let mut wire_locations = Vec::with_capacity(n);
+        for (q, (wire, bit)) in prepared.wires.into_iter().zip(local).enumerate() {
+            let location = if let Some(i) = bit {
+                spectator_count + i as usize
+            } else {
+                let slot = factors.len();
+                factors.push(Factor {
+                    order: q,
+                    wires: SmallVec::from_buf([q as u32]),
+                    state: FactorState::Single(wire),
+                });
+                slot
+            };
+            wire_locations.push(location as u32);
+        }
+
+        Some(GroupedState {
+            num_qubits: n,
+            factors,
+            wire_locations,
+            next_order: n,
+            retry_entry_limit: None,
+            phase: Some(Box::new(PhaseFactor {
+                wires,
+                state: FlatPhase::new(QuadraticPhase::new(linear, pairs), width, magnitude, h),
+            })),
+        })
+    }
+}

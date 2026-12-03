@@ -79,6 +79,7 @@ dependencies = [
  "libc",
  "num-complex",
  "quantsim_core",
+ "rand",
 ]
 
 [[package]]

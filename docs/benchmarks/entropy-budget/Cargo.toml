@@ -8,6 +8,7 @@ publish=false
 libc="0.2"
 quantsim_core={path="../../../crates/quantsim_core"}
 num-complex="0.4"
+rand="0.8"
 [[bin]]
 name="entropy-budget"
 path="src/main.rs"

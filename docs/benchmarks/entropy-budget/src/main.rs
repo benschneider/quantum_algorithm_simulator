@@ -1,5 +1,7 @@
 #[path = "../../gate-dominance/src/heap.rs"]
 mod heap;
+mod star_shots;
+mod transition;
 use std::sync::atomic::{AtomicUsize, Ordering};
 static BUDGET: AtomicUsize = AtomicUsize::new(250_000_000);
 fn memory_budget() -> usize {
@@ -40,7 +42,7 @@ fn main() {
     // Pair phases are in units of pi/2. Keep the analytic probes outside the timed state.
     let mut phases = vec![0i8; N * N];
     let mut add = |x: usize, y: usize, phase: i8| {
-        phases[x * N + y] = phase;
+        phases[x * N + y] += phase;
         if family == "graph-hcxh" {
             for (gate, qs) in [
                 (Gate::H, vec![y as u32]),
@@ -74,7 +76,26 @@ fn main() {
                 }
             }
         }
-        "chain" | "star" => {
+        "four-phase" | "four-phase-h" => {
+            // Each pair independently takes i^w, w = 0,1,2,3. Use the same
+            // signed CZPow primitive throughout, including two +i gates for -1.
+            let mut i = N;
+            for x in 0..N {
+                for y in x + 1..N {
+                    match usize::from(bit(i)) + 2 * usize::from(bit(i + 1)) {
+                        1 => add(x, y, 1),
+                        2 => {
+                            add(x, y, 1);
+                            add(x, y, 1);
+                        }
+                        3 => add(x, y, -1),
+                        _ => {}
+                    }
+                    i += 2;
+                }
+            }
+        }
+        "chain" | "star" | "star-hh" => {
             for e in 0..edges {
                 add(
                     if family == "chain" { e } else { 0 },
@@ -84,6 +105,49 @@ fn main() {
             }
         }
         _ => unreachable!(),
+    }
+    let mixed: &[u32] = match family.as_str() {
+        "star-hh" => &[0, 1],
+        "four-phase-h" => &[0],
+        _ => &[],
+    };
+    if !mixed.is_empty() {
+        c.steps.push(
+            mixed
+                .iter()
+                .map(|&q| Operation::new(Gate::H, vec![q], vec![]))
+                .collect(),
+        );
+    }
+    if let Some(mode) = a.get(6) {
+        assert_eq!(family, "star-hh");
+        if mode == "transition" {
+            transition::measure(&c, edges, &bit);
+            return;
+        }
+        if mode == "reference-shots" {
+            for seed in [42, 53, 314159] {
+                for shot in star_shots::reference(edges, &bit, seed) {
+                    println!("{shot:x}");
+                }
+            }
+            return;
+        }
+        let depth = c.steps.len();
+        let state = match mode.as_str() {
+            "grouped-shots" => c.run_grouped_prefix(depth).unwrap(),
+            "auto-shots" => match c.run_compact_prefix(depth).unwrap() {
+                CompactState::Grouped(state) => state,
+                _ => panic!("expected grouped for the two-H star"),
+            },
+            _ => panic!("unknown verification mode"),
+        };
+        for seed in [42, 53, 314159] {
+            for shot in state.sample(256, seed) {
+                println!("{shot:x}");
+            }
+        }
+        return;
     }
     let gates = c.steps.iter().map(|s| s.len()).sum::<usize>();
     let baseline = heap::start();
@@ -122,22 +186,33 @@ fn main() {
             CompactState::Stabilizer(_) => view.as_ref().unwrap().amplitude(addr),
         }
         .unwrap();
-        let mut phase = 0i32;
-        for x in 0..N {
-            if (addr >> x) & 1 != 0 {
-                if bit(x) {
-                    phase += 2;
-                }
-                for y in x + 1..N {
-                    if (addr >> y) & 1 != 0 {
-                        phase += phases[x * N + y] as i32;
+        // A terminal H on m wires combines 2^m pre-H amplitudes. Only
+        // the diagnostic oracle expands those terms, after timed evolution.
+        let mixed_mask = mixed.iter().fold(0u128, |mask, &q| mask | (1u128 << q));
+        let mut expected = Complex64::ZERO;
+        for local in 0..1usize << mixed.len() {
+            let mut source = addr & !mixed_mask;
+            for (i, &q) in mixed.iter().enumerate() {
+                source |= (((local >> i) & 1) as u128) << q;
+            }
+            let mut phase = 2 * (source & addr & mixed_mask).count_ones() as i32;
+            for x in 0..N {
+                if source >> x & 1 != 0 {
+                    if bit(x) {
+                        phase += 2;
+                    }
+                    for y in x + 1..N {
+                        if source >> y & 1 != 0 {
+                            phase += phases[x * N + y] as i32;
+                        }
                     }
                 }
             }
+            expected += [Complex64::ONE, Complex64::I, -Complex64::ONE, -Complex64::I]
+                [phase.rem_euclid(4) as usize];
         }
-        let unit = [Complex64::ONE, Complex64::I, -Complex64::ONE, -Complex64::I]
-            [phase.rem_euclid(4) as usize];
-        let relative_error = (amp * 2f64.powi(50) - unit).norm();
+        expected *= 2f64.powf(-(mixed.len() as f64) / 2.0);
+        let relative_error = (amp * 2f64.powi(50) - expected).norm();
         assert!(relative_error.is_finite());
         error = error.max(relative_error);
     }
