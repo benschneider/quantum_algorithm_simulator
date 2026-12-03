@@ -190,6 +190,7 @@ impl Circuit {
             wire_locations,
             next_order: n,
             retry_entry_limit: None,
+            sampling_checkpoints: Default::default(),
             phase: Some(Box::new(PhaseFactor {
                 wires,
                 state: FlatPhase::new(form, width, magnitude, terminal),

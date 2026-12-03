@@ -82,6 +82,49 @@ impl Factor {
     }
 }
 
+// For a separable wire one row is a single complex multiple of the other.
+// An open quadrant shared by a pair requires a positive real part in that
+// multiplier; opposite quadrants require a negative real part. Quarter turns
+// constrain the imaginary part in the same way. Reversing the two rows
+// preserves a contradiction. These sign tests also hold for rounded complex
+// multiplication: one output component is a sum of same-sign products.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn all_wires_have_conflicting_phases(
+    values: &[Complex64],
+    width: usize,
+    norm: f64,
+) -> bool {
+    fn quadrant(z: Complex64) -> Option<u32> {
+        if z.re == 0.0 || z.im == 0.0 {
+            return None;
+        }
+        Some(match (z.re.is_sign_negative(), z.im.is_sign_negative()) {
+            (false, false) => 0,
+            (true, false) => 1,
+            (true, true) => 2,
+            (false, true) => 3,
+        })
+    }
+
+    (0..width).all(|bit| {
+        let mask = 1 << bit;
+        let mut phases = 0u8;
+        // Spread at most 32 pairs across the factor. An inconclusive wire
+        // falls back to the full pivot and proportionality check.
+        (0..32usize).any(|i| {
+            let index = i.wrapping_mul(0x9e3779b9) & (values.len() - 1);
+            let (Some(a), Some(b)) = (
+                quadrant(values[index & !mask] / norm),
+                quadrant(values[index | mask] / norm),
+            ) else {
+                return false;
+            };
+            phases |= 1 << (b.wrapping_sub(a) & 3);
+            phases & (phases >> 2) != 0
+        })
+    })
+}
+
 // Norms are finite after a successful update. On ties the last index wins,
 // matching Iterator::max_by and keeping the same decomposition and sample order.
 fn maximum(values: impl Iterator<Item = Complex64>) -> (usize, f64) {
@@ -136,6 +179,39 @@ fn largest_amplitude(values: &[Complex64]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn quadrant_witness_keeps_every_product_wire() {
+        let z = Complex64::new;
+        let multipliers = [z(0.13, 0.97), z(-1.1, 0.3), z(-0.7, -1.3), z(0.0, -1.0)];
+        // CZ phases on neighboring occupied bits, and a quarter turn on
+        // each occupied bit. Flipping any wire gives two opposed phase turns.
+        let quadrants = [z(1.0, 0.5), z(-0.5, 1.0), z(-1.0, -0.5), z(0.5, -1.0)];
+        let mut values: Vec<_> = (0..32u32)
+            .map(|word| {
+                let turns = word.count_ones() + 2 * (word & (word >> 1)).count_ones();
+                quadrants[(turns % 4) as usize]
+            })
+            .collect();
+        assert!(all_wires_have_conflicting_phases(&values, 5, 1.0));
+        for bit in 0..5 {
+            for multiplier in multipliers {
+                let mut product = values.clone();
+                for i in 0..product.len() {
+                    if i & (1 << bit) == 0 {
+                        product[i | (1 << bit)] = product[i] * multiplier;
+                    }
+                }
+                assert!(!all_wires_have_conflicting_phases(&product, 5, 1.0));
+            }
+        }
+        for v in &mut values {
+            v.im = f64::from_bits(1).copysign(v.im);
+        }
+        // The imaginary components round to signed zero after division.
+        assert!(!all_wires_have_conflicting_phases(&values, 5, 4.0));
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
