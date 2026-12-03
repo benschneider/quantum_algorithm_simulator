@@ -136,14 +136,30 @@ impl ColumnMps {
             self.center += 1;
         }
         while self.center > target {
-            let i = self.center;
-            let (q, r) = right_unfold(&self.sites[i]).adjoint().qr().unpack();
-            self.sites[i - 1] = &self.sites[i - 1] * r.adjoint();
-            self.sites[i] = q
-                .adjoint()
-                .reshape_generic(Dyn(PHYSICAL * q.ncols()), Dyn(self.sites[i].ncols()));
+            Self::shift_left(&mut self.sites, self.center);
             self.center -= 1;
         }
+    }
+
+    /// Tensors changed by moving the center to the first site. All sites
+    /// after the current center already form a right-isometric suffix.
+    pub(super) fn sampling_prefix(&self) -> Vec<DMatrix<Complex64>> {
+        if self.center == 0 {
+            return Vec::new();
+        }
+        let mut prefix = self.sites[..=self.center].to_vec();
+        for i in (1..=self.center).rev() {
+            Self::shift_left(&mut prefix, i);
+        }
+        prefix
+    }
+
+    fn shift_left(sites: &mut [DMatrix<Complex64>], i: usize) {
+        let (q, r) = right_unfold(&sites[i]).adjoint().qr().unpack();
+        sites[i - 1] = &sites[i - 1] * r.adjoint();
+        sites[i] = q
+            .adjoint()
+            .reshape_generic(Dyn(PHYSICAL * q.ncols()), Dyn(sites[i].ncols()));
     }
 
     fn apply_local(&mut self, column: usize, gate: Matrix4<Complex64>) {

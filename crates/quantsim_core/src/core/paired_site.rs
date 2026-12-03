@@ -102,15 +102,55 @@ impl PairedSiteState {
         self.state.bonds().into_iter().max().unwrap_or(1)
     }
 
+    /// Prepare repeated joint measurements from this completed state. General
+    /// chains canonicalize only the prefix through the current center. Specialized
+    /// readouts borrow their existing sampler directly.
+    pub fn prepare_sampler(&self) -> PairedSiteSampler<'_> {
+        let prefix = match self.basis_readout {
+            BasisReadout::General => self.state.sampling_prefix(),
+            _ => Vec::new(),
+        };
+        PairedSiteSampler {
+            state: self,
+            prefix,
+        }
+    }
+
     /// Seeded joint measurements in the original wire order.
     pub fn sample_wide(&self, shots: u32, seed: u64) -> Vec<BasisIndex> {
-        match &self.basis_readout {
+        if shots == 0 {
+            return Vec::new();
+        }
+        self.prepare_sampler().sample_wide(shots, seed)
+    }
+}
+
+/// A reusable sampler borrowing one immutable MPS. Dropping it releases its
+/// canonical tensor prefix. Each batch starts a new stream from its seed.
+pub struct PairedSiteSampler<'a> {
+    state: &'a PairedSiteState,
+    prefix: Vec<DMatrix<Complex64>>,
+}
+
+impl PairedSiteSampler<'_> {
+    /// Additional bytes in retained complex tensor entries, excluding the borrowed state.
+    pub fn retained_tensor_bytes(&self) -> usize {
+        self.prefix
+            .iter()
+            .map(|t| t.len() * size_of::<Complex64>())
+            .sum()
+    }
+
+    /// Seeded joint measurements in the original wire order.
+    pub fn sample_wide(&self, shots: u32, seed: u64) -> Vec<BasisIndex> {
+        match &self.state.basis_readout {
             BasisReadout::Alternating(chain) => return chain.sample_wide(shots, seed),
             BasisReadout::General => {
                 return sampling::sample_chain(
-                    &self.state,
-                    &self.sites,
-                    self.num_qubits,
+                    &self.prefix,
+                    &self.state.state.tensors()[self.prefix.len()..],
+                    &self.state.sites,
+                    self.state.num_qubits,
                     shots,
                     seed,
                 )
@@ -122,7 +162,7 @@ impl PairedSiteState {
         (0..shots)
             .map(|_| {
                 let mut index = BasisIndex::ZERO;
-                for &[a, b] in &self.sites {
+                for &[a, b] in &self.state.sites {
                     if rng.gen::<bool>() {
                         index.set_bit(a as u64, true);
                         index.set_bit(b as u64, true);

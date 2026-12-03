@@ -61,6 +61,42 @@ fn rotate<const L: usize, const INVERSE: bool>(
     }
 }
 
+// The initial layer acts on independent zero inputs. Append each rotated
+// |0> to the initialized prefix and use the product rule for the tied angle.
+// tangent holds twice the derivative, as used in the real energy gradient.
+fn prepare_first_layer<const L: usize>(
+    gates: &[Rotation<L>; WIDTH],
+    state: &mut [Amplitude<L>],
+    tangent: &mut [Amplitude<L>],
+) {
+    state[0] = Amplitude {
+        re: [1.; L],
+        im: [0.; L],
+    };
+    tangent[0] = Amplitude::ZERO;
+    for (wire, rot) in gates.iter().enumerate() {
+        let stride = 1 << wire;
+        for i in 0..stride {
+            for lane in 0..L {
+                let (s, c) = (rot.sin[lane], rot.cos[lane]);
+                let (pr, pi) = (rot.phase.re[lane], rot.phase.im[lane]);
+                let (ar, ai) = (state[i].re[lane], state[i].im[lane]);
+                let (dr, di) = (tangent[i].re[lane], tangent[i].im[lane]);
+                state[i].re[lane] = c * ar;
+                state[i].im[lane] = c * ai;
+                tangent[i].re[lane] = c * dr - s * ar;
+                tangent[i].im[lane] = c * di - s * ai;
+                let (br, bi) = (s * ar, s * ai);
+                state[i + stride].re[lane] = pr * br - pi * bi;
+                state[i + stride].im[lane] = pr * bi + pi * br;
+                let (tr, ti) = (s * dr + c * ar, s * di + c * ai);
+                tangent[i + stride].re[lane] = pr * tr - pi * ti;
+                tangent[i + stride].im[lane] = pr * ti + pi * tr;
+            }
+        }
+    }
+}
+
 fn apply_cz<const L: usize>(state: &mut [Amplitude<L>], negatives: &[usize]) {
     for &index in negatives {
         for lane in 0..L {
@@ -137,6 +173,7 @@ struct Evaluator<const L: usize> {
     negatives: Vec<usize>,
     state: Vec<Amplitude<L>>,
     dual: Vec<Amplitude<L>>,
+    first_tangent: Vec<Amplitude<L>>,
     inputs: Vec<Amplitude<L>>,
     gates: Vec<Vec<Rotation<1>>>,
 }
@@ -152,6 +189,7 @@ impl<const L: usize> Evaluator<L> {
                 .collect(),
             state: vec![Amplitude::ZERO; DIM],
             dual: vec![Amplitude::ZERO; DIM],
+            first_tangent: vec![Amplitude::ZERO; DIM],
             inputs: vec![Amplitude::ZERO; DIM * (LAYERS - 1)],
             gates: vec![
                 vec![
@@ -197,50 +235,46 @@ impl<const L: usize> Evaluator<L> {
                     }
                 })
             });
-            self.state.fill(Amplitude::ZERO);
-            self.state[0].re = [1.; L];
-            for (layer, gates) in rotations.iter().enumerate() {
-                if layer > 0 {
-                    self.inputs[(layer - 1) * DIM..layer * DIM].copy_from_slice(&self.state);
-                }
+            prepare_first_layer(&rotations[0], &mut self.state, &mut self.first_tangent);
+            apply_cz(&mut self.state, &self.negatives);
+            for (layer, gates) in rotations.iter().enumerate().skip(1) {
+                self.inputs[(layer - 1) * DIM..layer * DIM].copy_from_slice(&self.state);
                 for (bit, gate) in gates.iter().enumerate() {
                     rotate::<L, false>(&mut self.state, bit, gate);
                 }
                 apply_cz(&mut self.state, &self.negatives);
             }
             energy += batch.seed_adjoint(&self.state, &mut self.dual);
-            for (layer, gates) in rotations.iter().enumerate().rev() {
+            for (layer, gates) in rotations.iter().enumerate().skip(1).rev() {
                 apply_cz(&mut self.dual, &self.negatives);
                 for (bit, gate) in gates.iter().enumerate() {
                     rotate::<L, true>(&mut self.dual, bit, gate);
                 }
                 // 2 Re <dual | R† dR | input>, summed over the tied gates.
-                // Here 2 R† dR = -iY. On |0...0> it creates one flip per wire.
-                if layer == 0 {
-                    for bit in 0..WIDTH {
-                        for (lane, d) in derivative.iter_mut().enumerate() {
-                            *d += self.dual[1 << bit].re[lane];
-                        }
-                    }
-                } else {
-                    let input = &self.inputs[(layer - 1) * DIM..layer * DIM];
-                    for bit in 0..WIDTH {
-                        let stride = 1 << bit;
-                        for (d, p) in self
-                            .dual
-                            .chunks_exact(stride * 2)
-                            .zip(input.chunks_exact(stride * 2))
-                        {
-                            for i in 0..stride {
-                                for (lane, g) in derivative.iter_mut().enumerate() {
-                                    *g += d[stride + i].re[lane] * p[i].re[lane]
-                                        + d[stride + i].im[lane] * p[i].im[lane]
-                                        - d[i].re[lane] * p[stride + i].re[lane]
-                                        - d[i].im[lane] * p[stride + i].im[lane];
-                                }
+                let input = &self.inputs[(layer - 1) * DIM..layer * DIM];
+                for bit in 0..WIDTH {
+                    let stride = 1 << bit;
+                    for (d, p) in self
+                        .dual
+                        .chunks_exact(stride * 2)
+                        .zip(input.chunks_exact(stride * 2))
+                    {
+                        for i in 0..stride {
+                            for (lane, g) in derivative.iter_mut().enumerate() {
+                                *g += d[stride + i].re[lane] * p[i].re[lane]
+                                    + d[stride + i].im[lane] * p[i].im[lane]
+                                    - d[i].re[lane] * p[stride + i].re[lane]
+                                    - d[i].im[lane] * p[stride + i].im[lane];
                             }
                         }
                     }
+                }
+            }
+            // Bring the adjoint to the output of the initial rotations.
+            apply_cz(&mut self.dual, &self.negatives);
+            for (d, t) in self.dual.iter().zip(&self.first_tangent) {
+                for (lane, g) in derivative.iter_mut().enumerate() {
+                    *g += d.re[lane] * t.re[lane] + d.im[lane] * t.im[lane];
                 }
             }
         }

@@ -3,6 +3,7 @@
 //! Pass `adjoint` to compare reverse-mode and parameter-shift optimization.
 //! Pass `windows` to compare serial and batched local circuits with full-chain adjoints.
 //! Use `auto` for the energy and gradient, or `auto-state` to retain the final MPS as well.
+//! Use `check-window-shifts` to verify every accepted angle against full-MPS parameter shifts.
 //! H = -0.7 sum_i X_i - sum_i Z_i Z_(i+1), with open boundaries.
 use nalgebra::DMatrix;
 use num_complex::Complex64 as C;
@@ -231,6 +232,7 @@ fn main() {
         Some("optimize") => return optimize::run(false),
         Some("auto") => return optimize::run_auto(plan::Outputs::EnergyGradient),
         Some("auto-state") => return optimize::run_auto(plan::Outputs::EnergyGradientAndState),
+        Some("check-window-shifts") => return optimize::check_window_shifts(),
         Some("windows") => return optimize::run_windows(),
         Some("adjoint") => return optimize::run(true),
         _ => {}

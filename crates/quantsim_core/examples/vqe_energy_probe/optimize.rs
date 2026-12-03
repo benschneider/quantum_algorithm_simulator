@@ -17,6 +17,16 @@ enum Method {
     FastAdjoint,
 }
 
+fn shift_gradient(n: usize, mut shifted_energy: impl FnMut(usize, f64) -> f64) -> f64 {
+    (0..LAYERS * n)
+        .map(|gate| {
+            let plus = shifted_energy(gate, FRAC_PI_2);
+            let minus = shifted_energy(gate, -FRAC_PI_2);
+            (plus - minus) * 0.5
+        })
+        .sum()
+}
+
 fn optimize(n: usize, method: Method) -> (Vec<Step>, usize) {
     let terms = hamiltonian(n);
     let plan = (method != Method::PerTerm).then(|| {
@@ -39,13 +49,9 @@ fn optimize(n: usize, method: Method) -> (Vec<Step>, usize) {
         |theta, state| match method {
             Method::Adjoint => adjoint::gradient(state, n, theta),
             Method::FastAdjoint => adjoint::gradient_fast(state, n, theta),
-            Method::PerTerm | Method::Planned => (0..LAYERS * n)
-                .map(|gate| {
-                    let plus = evaluate(theta, Some((gate, FRAC_PI_2))).0;
-                    let minus = evaluate(theta, Some((gate, -FRAC_PI_2))).0;
-                    (plus - minus) * 0.5
-                })
-                .sum(),
+            Method::PerTerm | Method::Planned => {
+                shift_gradient(n, |gate, delta| evaluate(theta, Some((gate, delta))).0)
+            }
         },
     );
     (trace, evaluations.get())
@@ -261,6 +267,36 @@ fn optimize_auto(n: usize, outputs: plan::Outputs) -> Result<AutoResult, &'stati
         calls,
         state,
     })
+}
+
+/// Verify every accepted window-optimizer angle by shifting individual
+/// parameter occurrences on an independently evolved full MPS.
+pub(super) fn check_window_shifts() {
+    println!(
+        "wires,iteration,theta,energy,full_mps_energy,gradient,shift_gradient,shifted_preparations"
+    );
+    for n in [8, 64] {
+        let solution = optimize_auto(n, plan::Outputs::EnergyGradient).unwrap();
+        let (layout, observables) = layout_and_terms(n);
+        let readout = LocalExpectationPlan::new(&layout, &observables).unwrap();
+        let terms = hamiltonian(n);
+        for (iteration, step) in solution.trace.iter().enumerate() {
+            let objective = |shift| {
+                let state = prepare_shifted(n, step.theta, shift);
+                energy(&terms, &readout.evaluate(&state).unwrap())
+            };
+            let e = objective(None);
+            let g = shift_gradient(n, |gate, delta| objective(Some((gate, delta))));
+            assert!((step.energy - e).abs() < 1e-10 && (step.gradient - g).abs() < 1e-8);
+            println!(
+                "{n},{iteration},{:.16},{:.16},{e:.16},{:.16},{g:.16},{}",
+                step.theta,
+                step.energy,
+                step.gradient,
+                2 * LAYERS * n
+            );
+        }
+    }
 }
 
 pub(super) fn run_auto(outputs: plan::Outputs) {

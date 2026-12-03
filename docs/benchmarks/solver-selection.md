@@ -57,6 +57,8 @@ The 24-qubit Ising adaptation took 0.180 ms and 2.31 MiB peak process RSS throug
 
 **MPS readout and VQE.** The Ising example plans the requested outputs once per solve. `auto` uses batched windows for the energy and gradient from seven wires. `auto-state` runs the same optimizer and prepares the global paired MPS once at the converged angle. Callers that need a global state at every angle can request it from the full-chain plan. On the full-chain path, 64 wires is the conservative threshold for factored reverse CZ based on the 8- and 64-wire trials. Both modes reuse the plan across parameter changes. [Planner](../../crates/quantsim_core/examples/vqe_energy_probe/plan.rs) · [Plan API](../../crates/quantsim_core/src/core/paired_site/expectations.rs) · [Window and CZ trials](vqe-windows.csv)
 
+For repeated shot batches from one paired-site MPS, `prepare_sampler()` reuses the canonical tensors across seeds. The Ising window solver evaluates energies and gradients directly. Its first rotation layer starts from a product state, so it builds the amplitudes and their derivative together at each new angle. [MPS sampling trials](mps-repeated-sampling.md) · [VQE loop and parameter-shift checks](vqe-first-layer.md)
+
 | Operation | Wires | Workload | Baseline | Alternative | Speedup |
 |---|---:|---|---:|---:|---:|
 | Energy readout | 64 | 1 term | Per-term 0.239 ms | Plan 0.247 ms | 0.97× |
