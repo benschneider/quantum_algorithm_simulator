@@ -1,0 +1,146 @@
+#[path = "../../gate-dominance/src/heap.rs"]
+mod heap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+static BUDGET: AtomicUsize = AtomicUsize::new(250_000_000);
+fn memory_budget() -> usize {
+    BUDGET.load(Ordering::Relaxed)
+}
+use num_complex::Complex64;
+use quantsim_core::{
+    circuit::Circuit,
+    core::compact::CompactState,
+    types::{Gate, Operation},
+};
+const N: usize = 100;
+
+fn main() {
+    let a: Vec<_> = std::env::args().collect();
+    BUDGET.store(a[5].parse().unwrap(), Ordering::Relaxed);
+    let family = &a[1];
+    let edges: usize = a[2].parse().unwrap();
+    let k: usize = a[3].parse().unwrap();
+    let bytes: Vec<u8> = a[4]
+        .as_bytes()
+        .chunks_exact(2)
+        .map(|s| u8::from_str_radix(std::str::from_utf8(s).unwrap(), 16).unwrap())
+        .collect();
+    let bit = |i: usize| i < k && bytes[i / 8] & (1 << (i % 8)) != 0;
+    let mut c = Circuit::new(N);
+    c.steps.push(
+        (0..N)
+            .map(|q| Operation::new(Gate::H, vec![q as u32], vec![]))
+            .collect(),
+    );
+    c.steps.push(
+        (0..N)
+            .filter(|&q| bit(q))
+            .map(|q| Operation::new(Gate::Z, vec![q as u32], vec![]))
+            .collect(),
+    );
+    // Pair phases are in units of pi/2. Keep the analytic probes outside the timed state.
+    let mut phases = vec![0i8; N * N];
+    let mut add = |x: usize, y: usize, phase: i8| {
+        phases[x * N + y] = phase;
+        if family == "graph-hcxh" {
+            for (gate, qs) in [
+                (Gate::H, vec![y as u32]),
+                (Gate::CX, vec![x as u32, y as u32]),
+                (Gate::H, vec![y as u32]),
+            ] {
+                c.steps.push(vec![Operation::new(gate, qs, vec![])]);
+            }
+            return;
+        }
+        let gate = if phase == 2 {
+            Operation::new(Gate::CZ, vec![x as u32, y as u32], vec![])
+        } else {
+            Operation::new(
+                Gate::CZPow,
+                vec![x as u32, y as u32],
+                vec![0.5 * phase as f32],
+            )
+        };
+        c.steps.push(vec![gate]);
+    };
+    match family.as_str() {
+        "graph-cz" | "graph-hcxh" => {
+            let mut i = N;
+            for x in 0..N {
+                for y in x + 1..N {
+                    if bit(i) {
+                        add(x, y, 2);
+                    }
+                    i += 1;
+                }
+            }
+        }
+        "chain" | "star" => {
+            for e in 0..edges {
+                add(
+                    if family == "chain" { e } else { 0 },
+                    e + 1,
+                    if bit(N + e) { -1 } else { 1 },
+                );
+            }
+        }
+        _ => unreachable!(),
+    }
+    let gates = c.steps.iter().map(|s| s.len()).sum::<usize>();
+    let baseline = heap::start();
+    let start = std::time::Instant::now();
+    let state = c.run_compact_prefix(c.steps.len()).unwrap();
+    let ns = start.elapsed().as_nanos();
+    let peak = heap::peak() - baseline;
+    let retained = heap::start() - baseline;
+    let route = match &state {
+        CompactState::Product(_) => "product",
+        CompactState::Grouped(_) => "grouped",
+        CompactState::PairedSite(_) => "mps",
+        CompactState::Stabilizer(_) => "tableau",
+    };
+    let view = if let CompactState::Stabilizer(s) = &state {
+        Some(s.amplitude_view())
+    } else {
+        None
+    };
+    let all = (1u128 << N) - 1;
+    let mut error = 0.0f64;
+    for addr in [
+        0,
+        1,
+        all,
+        all / 3,
+        (all / 3) << 1,
+        all / 5,
+        all >> 1,
+        (1 << 99) | 1,
+    ] {
+        let amp = match &state {
+            CompactState::Product(s) => s.amplitude(addr),
+            CompactState::Grouped(s) => s.amplitude(addr),
+            CompactState::PairedSite(s) => s.amplitude_wide(&addr.into()),
+            CompactState::Stabilizer(_) => view.as_ref().unwrap().amplitude(addr),
+        }
+        .unwrap();
+        let mut phase = 0i32;
+        for x in 0..N {
+            if (addr >> x) & 1 != 0 {
+                if bit(x) {
+                    phase += 2;
+                }
+                for y in x + 1..N {
+                    if (addr >> y) & 1 != 0 {
+                        phase += phases[x * N + y] as i32;
+                    }
+                }
+            }
+        }
+        let unit = [Complex64::ONE, Complex64::I, -Complex64::ONE, -Complex64::I]
+            [phase.rem_euclid(4) as usize];
+        let relative_error = (amp * 2f64.powi(50) - unit).norm();
+        assert!(relative_error.is_finite());
+        error = error.max(relative_error);
+    }
+    assert!(error < 1e-5, "{family} {k} {error}");
+    println!("{route},{gates},{retained},{peak},{error:e},{ns}");
+}

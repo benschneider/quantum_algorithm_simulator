@@ -1,0 +1,13 @@
+[workspace]
+[package]
+name="entropy-budget"
+version="0.1.0"
+edition="2021"
+publish=false
+[dependencies]
+libc="0.2"
+quantsim_core={path="../../../crates/quantsim_core"}
+num-complex="0.4"
+[[bin]]
+name="entropy-budget"
+path="src/main.rs"

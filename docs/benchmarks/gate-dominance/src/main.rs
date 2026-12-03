@@ -1,5 +1,9 @@
 mod heap;
 
+fn memory_budget() -> usize {
+    250_000_000
+}
+
 use num_complex::Complex64;
 use quantsim_core::{
     circuit::{Circuit, RunOptions},

@@ -66,7 +66,7 @@ pub fn peak() -> usize {
 }
 
 fn guard(extra: usize) {
-    if LIVE.load(Relaxed).saturating_add(extra) > 250_000_000 {
+    if LIVE.load(Relaxed).saturating_add(extra) > super::memory_budget() {
         unsafe { libc::_exit(86) }
     }
     if extra >= 1_048_576 {
@@ -83,7 +83,9 @@ fn guard(extra: usize) {
             {
                 libc::_exit(88);
             }
-            if info.assume_init().pti_resident_size + extra as u64 + 1_048_576 > 250_000_000 {
+            if info.assume_init().pti_resident_size + extra as u64 + 1_048_576
+                > super::memory_budget() as u64
+            {
                 libc::_exit(87);
             }
         }
