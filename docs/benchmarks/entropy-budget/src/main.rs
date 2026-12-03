@@ -145,7 +145,7 @@ fn main() {
         }
         if mode == "reference-shots" {
             for seed in [42, 53, 314159] {
-                for shot in star_shots::reference(edges, &bit, seed) {
+                for shot in star_shots::reference(edges, mixed, &bit, seed) {
                     println!("{shot:x}");
                 }
             }
@@ -207,7 +207,7 @@ fn main() {
         // A terminal H on m wires combines 2^m pre-H amplitudes. Only
         // the diagnostic oracle expands those terms, after timed evolution.
         let mixed_mask = mixed.iter().fold(0u128, |mask, &q| mask | (1u128 << q));
-        let mut expected = Complex64::ZERO;
+        let (mut re, mut im) = (0i32, 0i32);
         for local in 0..1usize << mixed.len() {
             let mut source = addr & !mixed_mask;
             for (i, &q) in mixed.iter().enumerate() {
@@ -226,10 +226,12 @@ fn main() {
                     }
                 }
             }
-            expected += [Complex64::ONE, Complex64::I, -Complex64::ONE, -Complex64::I]
-                [phase.rem_euclid(4) as usize];
+            let (r, i) = [(1, 0), (0, 1), (-1, 0), (0, -1)][phase.rem_euclid(4) as usize];
+            re += r;
+            im += i;
         }
-        expected *= 2f64.powf(-(mixed.len() as f64) / 2.0);
+        let expected =
+            Complex64::new(f64::from(re), f64::from(im)) * 2f64.powf(-(mixed.len() as f64) / 2.0);
         let relative_error = (amp * 2f64.powi(50) - expected).norm();
         assert!(relative_error.is_finite());
         error = error.max(relative_error);
@@ -239,6 +241,20 @@ fn main() {
         let CompactState::Grouped(grouped) = &state else {
             panic!("expected grouped star");
         };
+        if a.get(7).is_some_and(|mode| mode == "check-five-shots") {
+            assert_eq!(mixed.len(), 5);
+            let mut matches = 0;
+            let mut sampling_ns = 0;
+            for seed in [42, 53, 314159] {
+                let start = std::time::Instant::now();
+                let actual = grouped.sample(256, seed);
+                sampling_ns += start.elapsed().as_nanos();
+                let expected = star_shots::reference(edges, mixed, &bit, seed);
+                matches += actual.iter().zip(&expected).filter(|(a, b)| a == b).count();
+            }
+            println!("{matches},{sampling_ns}");
+            return;
+        }
         println!(
             "{route},{gates},{retained},{peak},{error:e},{ns},{},{}",
             grouped.stored_amplitudes(),

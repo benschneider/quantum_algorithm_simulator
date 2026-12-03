@@ -14,8 +14,12 @@ pub(super) struct FlatPhase {
 }
 
 impl FlatPhase {
-    pub(super) fn new(form: QuadraticPhase, n: usize, magnitude: f64, targets: Vec<u32>) -> Self {
-        let terminal = (!targets.is_empty()).then(|| Box::new(Layer::new(&form, targets)));
+    pub(super) fn new(
+        form: QuadraticPhase,
+        n: usize,
+        magnitude: f64,
+        terminal: Option<Layer>,
+    ) -> Self {
         // Round the normalized magnitude directly at the subnormal boundary.
         let magnitude = if n >= 2044 {
             if n >= 2150 {
@@ -29,7 +33,7 @@ impl FlatPhase {
         };
         Self {
             form,
-            terminal,
+            terminal: terminal.map(Box::new),
             magnitude,
             cdf: OnceLock::new(),
         }
@@ -171,7 +175,7 @@ mod tests {
             QuadraticPhase::new(vec![], vec![]),
             wires.len(),
             2f64.powi(-65),
-            vec![],
+            None,
         );
         let mut rng = StdRng::seed_from_u64(71);
         let mut ones = [0; 130];
@@ -188,7 +192,7 @@ mod tests {
                 QuadraticPhase::new(vec![], vec![]),
                 n,
                 f64::from_bits(1),
-                vec![],
+                None,
             );
             let wires: Vec<_> = (0..n as u32).collect();
             assert_eq!(state.amplitude(&wires, |_| false).re.to_bits(), bits);

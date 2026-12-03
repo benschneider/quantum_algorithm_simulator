@@ -8,7 +8,7 @@ pub(super) fn measure(circuit: &Circuit, edges: usize, bit: &impl Fn(usize) -> b
     let addresses = (0..256)
         .map(|_| rng.gen::<u128>() & ((1 << N) - 1))
         .collect::<Vec<_>>();
-    let exact_shots = star_shots::reference(edges, bit, 42);
+    let exact_shots = star_shots::reference(edges, &[0, 1], bit, 42);
     let exact_amplitudes = addresses
         .iter()
         .map(|&addr| {

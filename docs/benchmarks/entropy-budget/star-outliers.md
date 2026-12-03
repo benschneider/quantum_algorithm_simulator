@@ -19,7 +19,7 @@ The production selector now applies a spectator H directly to its independent fa
 
 Measured December 2, 2026 on Apple M1 Max, native release with one Rayon worker and a 5 GB guard. The table uses mask 0 in all six schedules. The replay also includes the first three saved masks at 18 edges. All 27 completed circuits passed eight full-register complex-amplitude checks against independent sums over the 16 or 32 pre-H terms. The largest scaled deviation over 216 probes was 8.84 × 10⁻¹⁰ in units of the initial amplitude. Each worker reported the actual retained complex slot count, which distinguishes the two representations within the public grouped route. [Raw trials](star-outliers.csv)
 
-## Production replay
+## Spectator replay at `97685c0`
 
 On the same machine and sign mask, counting only connected Hadamards let the late spectator use the compact route at all three widths. Peak RSS covers the worker through eight amplitude probes. The timer covers evolution only. Timings below are individual runs.
 
@@ -29,7 +29,9 @@ On the same machine and sign mask, counting only connected Hadamards let the lat
 | 26 | 4,297.82 MB | 2.59 MB | 3,233.12 ms | 0.054 ms |
 | 27 | 5 GB guard refused allocation | 2.59 MB | — | 0.057 ms |
 
-All 30 placement and routing checks passed, including the two five-connected-H controls that still hit the guard at 27 edges. A separate readout check used three sign masks at each width. Moving the spectator H from before the edges to the end reproduced all 72 complex-amplitude probes bit for bit. All 6,912 ordered shots matched an independent sampler using integer probability weights. At 26 edges the previous dense sampler differed from that reference on 12 of 2,304 shots. [Production trials](star-outliers-production.csv) · [Baseline trials](star-outliers.csv)
+All 30 placement and routing checks passed at that revision, including the two five-connected-H controls that hit the guard at 27 edges. A separate readout check used three sign masks at each width. Moving the spectator H from before the edges to the end reproduced all 72 complex-amplitude probes bit for bit. All 6,912 ordered shots matched an independent sampler using integer probability weights. At 26 edges the previous dense sampler differed from that reference on 12 of 2,304 shots. [Production trials](star-outliers-production.csv) · [Baseline trials](star-outliers.csv)
+
+The commands below reproduce the spectator replay in a checkout of `97685c0`. The [hub-split replay](hub-split.md) covers the five connected Hadamards.
 
 ```sh
 cargo build --release --locked --manifest-path docs/benchmarks/entropy-budget/Cargo.toml --target-dir target

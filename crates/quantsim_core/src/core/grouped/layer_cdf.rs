@@ -30,7 +30,7 @@ impl LayerCdf {
     pub(super) fn new(layer: &Layer, width: usize) -> Self {
         let targets = layer.targets.len();
         let outputs = 1 << targets;
-        let signatures = 1 << (2 * targets);
+        let signatures = layer.signature_count();
         let mut wires = vec![Wire::Exterior(0); width];
         for &(q, delta) in &layer.exterior {
             wires[q as usize] = Wire::Exterior(delta);
@@ -69,7 +69,7 @@ impl LayerCdf {
     }
 
     pub(super) fn sample(&self, rng: &mut StdRng) -> u64 {
-        // The integer mass is 2^(width+k). At most 53 address bits and k<=4
+        // The integer mass is 2^(width+k). At most 53 address bits and k<=5
         // fit in u64, and scaling a uniform f64 by a power of two is exact.
         let total = (1u64 << self.wires.len()) * self.outputs as u64;
         let mut draw = (rng.gen::<f64>() * total as f64) as u64;

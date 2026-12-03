@@ -1,4 +1,5 @@
 //! Compact a connected diagonal phase section after product preparation.
+use super::phase_layer::{Layer, STAR_TARGETS};
 use super::{phase::FlatPhase, Circuit, Factor, FactorState, Gate, GroupedState, SmallVec};
 use crate::core::circuit::phase::{controlled_quarters, QuadraticPhase};
 use std::collections::HashMap;
@@ -106,7 +107,7 @@ impl Circuit {
                     .apply_single(op, &self.registry, 0.0)
                     .ok()?;
             } else {
-                if final_h.len() == super::phase_layer::MAX_TARGETS || final_h.contains(&wire) {
+                if final_h.len() == STAR_TARGETS || final_h.contains(&wire) {
                     return None;
                 }
                 final_h.push(wire);
@@ -148,6 +149,12 @@ impl Circuit {
             .filter(|(_, w)| *w != 0)
             .map(|((a, b), w)| (local[a].unwrap(), local[b].unwrap(), w))
             .collect();
+        let form = QuadraticPhase::new(linear, pairs);
+        let terminal = match h.len() {
+            0 => None,
+            STAR_TARGETS => Some(Layer::split_star(&form, h)?),
+            _ => Some(Layer::new(&form, h)),
+        };
         let spectator_count = n - width;
         let mut factors = Vec::with_capacity(spectator_count);
         let mut wire_locations = Vec::with_capacity(n);
@@ -174,7 +181,7 @@ impl Circuit {
             retry_entry_limit: None,
             phase: Some(Box::new(PhaseFactor {
                 wires,
-                state: FlatPhase::new(QuadraticPhase::new(linear, pairs), width, magnitude, h),
+                state: FlatPhase::new(form, width, magnitude, terminal),
             })),
         })
     }

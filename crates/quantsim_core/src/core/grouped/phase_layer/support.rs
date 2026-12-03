@@ -58,7 +58,7 @@ impl Layer {
         if self.weights(0)[0] != 0 {
             return Vec::new();
         }
-        let count = 1usize << (2 * self.targets.len());
+        let count = self.signature_count();
         let mut exterior: Vec<_> = self
             .exterior
             .iter()

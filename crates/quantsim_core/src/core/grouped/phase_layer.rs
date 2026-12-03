@@ -1,15 +1,32 @@
 //! A small terminal Hadamard layer on a signed quadratic phase factor.
-//! Conditioning on the other wires leaves at most sixteen Gaussian integers
-//! to transform. Squared integer norms give exact conditional shot weights.
+//! Small transforms and the five-target star split use Gaussian integers.
+//! Their squared norms give exact conditional shot weights.
 use crate::core::circuit::phase::QuadraticPhase;
 use num_complex::{Complex, Complex64};
 use rand::{rngs::StdRng, Rng};
 use std::{collections::BTreeMap, sync::OnceLock};
 
+mod star;
 mod support;
 
 pub(super) const MAX_TARGETS: usize = 4;
+pub(super) const STAR_TARGETS: usize = 5;
 const OUTCOMES: usize = 1 << MAX_TARGETS;
+
+const UNITS: [Complex<i8>; 4] = [
+    Complex::new(1, 0),
+    Complex::new(0, 1),
+    Complex::new(-1, 0),
+    Complex::new(0, -1),
+];
+
+#[derive(Clone, Debug)]
+enum Transforms {
+    // High bits of the quarter-turn signature flip corresponding H outputs.
+    General(Vec<[Complex<i8>; OUTCOMES]>),
+    // One row per exterior quarter turn, or per fixed input hub bit.
+    Star(Vec<[Complex<i8>; 1 << STAR_TARGETS]>),
+}
 
 /// Each pair of bits is one target's phase increment modulo four.
 pub(super) fn add_signature(a: u8, b: u8) -> u8 {
@@ -20,9 +37,7 @@ pub(super) fn add_signature(a: u8, b: u8) -> u8 {
 pub(super) struct Layer {
     pub(super) targets: Vec<u32>,
     pub(super) exterior: Vec<(u32, u8)>,
-    // The high bit of a quarter-turn increment flips the output bit of
-    // its Hadamard. Only the low bits require separate transforms.
-    transforms: Vec<[Complex<i8>; OUTCOMES]>,
+    transforms: Transforms,
     support_cache: OnceLock<(Vec<u32>, Option<u32>)>,
     target_marginals: Vec<(f32, bool)>,
     pub(super) ordered_cdf: OnceLock<super::layer_cdf::LayerCdf>,
@@ -61,18 +76,12 @@ impl Layer {
                 (None, None) => {}
             }
         }
-        let units = [
-            Complex::new(1, 0),
-            Complex::new(0, 1),
-            Complex::new(-1, 0),
-            Complex::new(0, -1),
-        ];
         let transforms = (0..size)
             .map(|low| {
                 let mut values = [Complex::new(0, 0); OUTCOMES];
                 for (x, value) in values[..size].iter_mut().enumerate() {
                     let turns = u32::from(phases[x]) + (x & low).count_ones();
-                    *value = units[(turns & 3) as usize];
+                    *value = UNITS[(turns & 3) as usize];
                 }
                 for bit in 0..k {
                     let half = 1 << bit;
@@ -86,12 +95,26 @@ impl Layer {
                 values
             })
             .collect();
+        Self::from_transforms(
+            form,
+            targets,
+            exterior.into_iter().collect(),
+            Transforms::General(transforms),
+        )
+    }
+
+    fn from_transforms(
+        form: &QuadraticPhase,
+        targets: Vec<u32>,
+        exterior: Vec<(u32, u8)>,
+        transforms: Transforms,
+    ) -> Self {
         Self {
             target_marginals: support::marginals(form, &targets),
             ordered_cdf: OnceLock::new(),
             support_cache: OnceLock::new(),
             targets,
-            exterior: exterior.into_iter().collect(),
+            exterior,
             transforms,
         }
     }
@@ -100,23 +123,36 @@ impl Layer {
         self.targets.contains(&q)
     }
 
-    // Split the interleaved low/high bits of each quarter turn.
-    fn transform(&self, signature: u8) -> (&[Complex<i8>; OUTCOMES], usize) {
+    pub(super) fn signature_count(&self) -> usize {
+        match &self.transforms {
+            Transforms::General(_) => 1 << (2 * self.targets.len()),
+            Transforms::Star(rows) => rows.len(),
+        }
+    }
+
+    fn transform(&self, signature: u8) -> (&[Complex<i8>], usize) {
+        let rows = match &self.transforms {
+            Transforms::General(rows) => rows,
+            Transforms::Star(rows) => return (&rows[usize::from(signature)], 0),
+        };
+        // Split the interleaved low/high bits of each quarter turn.
         let mut low = 0;
         let mut flips = 0;
         for i in 0..self.targets.len() {
             low |= usize::from((signature >> (2 * i)) & 1) << i;
             flips |= usize::from((signature >> (2 * i + 1)) & 1) << i;
         }
-        (&self.transforms[low], flips)
+        (&rows[low][..1 << self.targets.len()], flips)
     }
 
-    pub(super) fn weights(&self, signature: u8) -> [u16; OUTCOMES] {
+    pub(super) fn weights(&self, signature: u8) -> [u16; 1 << STAR_TARGETS] {
         let (values, flips) = self.transform(signature);
-        std::array::from_fn(|y| {
+        let mut weights = [0; 1 << STAR_TARGETS];
+        for (y, weight) in weights[..values.len()].iter_mut().enumerate() {
             let z = values[y ^ flips];
-            (i16::from(z.re).pow(2) + i16::from(z.im).pow(2)) as u16
-        })
+            *weight = (i16::from(z.re).pow(2) + i16::from(z.im).pow(2)) as u16;
+        }
+        weights
     }
 
     fn coefficient(&self, base: u8, bit: impl Fn(u32) -> bool) -> Complex64 {
@@ -159,7 +195,7 @@ impl Layer {
         if width < 2044 {
             return numerator * (magnitude * 2f64.powf(-0.5 * halves as f64));
         }
-        if width > 2150 + MAX_TARGETS {
+        if width > 2150 + self.targets.len() {
             return Complex64::ZERO;
         }
         // Width and the small layer determine the exact scale even if the
