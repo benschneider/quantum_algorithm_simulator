@@ -180,6 +180,15 @@ fn main() {
             let plan = LocalExpectationPlan::new(&objective.layout, &objective.terms).unwrap();
             time_sweep(&mut points, |p| objective.shifts(&plan, p));
         }
+        "mps-first" => {
+            assert_eq!(points.len(), 1);
+            let start = Instant::now();
+            let plan = objective.reverse_plan();
+            let (energy, mut gradient) = plan.evaluate(&points[0]).unwrap();
+            gradient.insert(0, energy);
+            println!("{}", start.elapsed().as_nanos());
+            print_row(&gradient);
+        }
         "mps-reverse" => {
             let plan = objective.reverse_plan();
             time_sweep(&mut points, |p| {
@@ -198,12 +207,16 @@ fn time_sweep(points: &mut [Vec<f64>], mut evaluate: impl FnMut(&mut [f64]) -> V
     let rows: Vec<_> = points.iter_mut().map(|p| evaluate(p)).collect();
     println!("{}", start.elapsed().as_nanos());
     for row in rows {
-        println!(
-            "{}",
-            row.iter()
-                .map(|x| x.to_string())
-                .collect::<Vec<_>>()
-                .join(" ")
-        );
+        print_row(&row);
     }
+}
+
+fn print_row(row: &[f64]) {
+    println!(
+        "{}",
+        row.iter()
+            .map(|x| x.to_string())
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
 }

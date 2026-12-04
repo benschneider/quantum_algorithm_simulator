@@ -2,6 +2,26 @@
 
 Each call takes a new vector of angles and returns the energy and its derivative with respect to every angle. The circuit topology and observable stay fixed. There is no optimizer, sampling or molecular integral generation in the timing.
 
+## Zero-angle gradients and MPS cuts, December 4, 2026
+
+The three-layer Ising chain starts in the all-zero state. At exactly zero Ry angles, differentiating one rotation creates a single excitation. The fixed gates conserve excitation number, so its full contribution to the derivative fits in one complex coefficient per wire. The production reverse plan propagates these coefficients and recomputes every derivative on each call.
+
+| 512-qubit reverse pass | Time per energy + 1,536 gradients | Peak RSS | Absolute energy error | Worst absolute gradient error |
+|---|---:|---:|---:|---:|
+| Canonical MPS, center at right edge | 3.593 ms | 5.25 MiB | 0 | 3.035e−13 |
+| Center one site to the left | 3.569 ms | 5.25 MiB | 0 | 3.029e−13 |
+| Center at midpoint | 3.737 ms | 5.47 MiB | 1.819e−11 | 3.038e−13 |
+| Canonical MPS, QR threshold divided by four | 3.623 ms | 5.22 MiB | 0 | 3.035e−13 |
+| Single-excitation reverse pass | 13.10 µs | 4.28 MiB | 0 | 1.961e−16 |
+
+The two center experiments canonicalize the observable-applied state from both ends to the specified site. They keep wire pairing, gate order, bond caps and rank threshold fixed. The threshold experiment keeps the original center and changes only the pivoted QR rank cutoff. The worst component in all four canonical runs was layer 0, wire 10. The midpoint also perturbed the energy. At 128 wires the single-excitation pass reduced worst gradient error from 6.932e−14 to 1.961e−16, runtime from 866.0 µs to 3.70 µs and peak RSS from 3.47 to 2.83 MiB.
+
+Ten fresh single-threaded processes per width and method each ran one warm-up and four timed evaluations on the same zero point. The table reports the median evaluation time and the largest whole-process RSS. The timer excludes plan construction and includes energy and the complete gradient. The 60-digit oracle checks every component against −0.7 cos(Σφ), summing the remaining phases for that wire and layer. At eight wires, an independent 60-digit dense adjoint reproduced the oracle to within 1e−56. Dense checks also covered a single angle of 1e−12 and a seeded nonzero vector. For those inputs production reproduced every canonical output bit for bit. [All trials](zero-angle-cut-trials.csv) · [Errors at both widths, including RMS and worst wire](zero-angle-cut-accuracy.csv)
+
+For a caller evaluating the 512-wire circuit once, constructing the gate schedule and reverse plan plus the first energy and all gradients took 4.485 ms with canonical MPS and 0.815 ms with the single-excitation pass (5.50×). Peak RSS was 5.11 and 4.14 MiB respectively. Ten fresh processes per method alternated run order with no warm-up. Worker startup, reading the input file and constructing the benchmark's common observable coefficients are outside this timer. [First-call trials](zero-angle-first-call.csv)
+
+Run `python3 docs/benchmarks/repeated-gradients/zero_angle_cuts.py /tmp/qs-cuts` with Python 3.12+, NumPy, mpmath and the locked Cargo dependencies. The driver builds all four canonical variants from commit `3eda01c` and the production worker from the current checkout.
+
 ## Shallow CZ circuits, December 4, 2026
 
 The uncapped MPS reverse plan can carry a CZ across two neighboring sites as two exact terms, one for each value of its control bit. Each such crossing doubles the bond on that cut. When every cut fits in eight entries, the evaluator carries these terms through the forward calculation and differentiates their contractions directly. It measures the full squared norm because these tensors need not be isometric. Only the sites with rotations need checkpoints. [Implementation](../../../crates/quantsim_core/src/core/paired_site/reverse/deferred.rs)

@@ -189,8 +189,84 @@ fn mixing_fixed_gate_keeps_zero_angle_deferred_route_available() {
     )
     .unwrap();
     assert!(plan.uses_deferred(&[0.]));
+    assert!(plan.vacuum_elements.is_none());
     let (energy, gradient) = plan.evaluate(&[0.]).unwrap();
     // The two-node graph state has <ZZ> = 0 and <XZ> = 1.
     assert!(energy.abs() < 1e-14);
     assert!((gradient[0] + 1.).abs() < 1e-14);
+}
+
+#[test]
+fn vacuum_gradients_follow_complex_hopping_and_pauli_phases() {
+    use LocalPauliTerm::{One, Two};
+    use MpsReverseGate::{Cz, One as Gate, Ry, Two as Pair};
+    use Pauli::{X, Y, Z};
+    let layout = [[3, 1], [2, 0]];
+    let mut hop = Matrix::identity(4, 4);
+    let (s, c) = 0.42_f64.sin_cos();
+    hop[(1, 1)] = c.into();
+    hop[(2, 2)] = c.into();
+    let off_diagonal = Complex64::from_polar(s, -0.62);
+    hop[(1, 2)] = off_diagonal;
+    hop[(2, 1)] = -off_diagonal.conj();
+    hop *= Complex64::from_polar(1., 0.73);
+    let mut phase = Matrix::identity(2, 2);
+    phase[(0, 0)] = Complex64::I;
+    let gates = [
+        Ry(0),
+        Ry(2),
+        Pair(0, 2, hop.clone()),
+        Ry(0),
+        Gate(2, phase),
+        Pair(2, 3, hop),
+        Cz(1, 0),
+        Ry(1),
+        Ry(1),
+        Ry(3),
+    ];
+    let terms = [
+        One(0, Y),
+        Two(2, Z, 0, X),
+        Two(2, Y, 3, Z),
+        Two(1, X, 3, Z),
+        Two(1, Y, 0, X),
+        Two(1, Z, 3, Z),
+    ];
+    let mut plan = MpsReversePlan::new(
+        &layout,
+        &gates,
+        &terms,
+        &[0.3, -0.7, 0.2, 0.6, 0.8, -1.25],
+        0.25,
+    )
+    .unwrap();
+    assert!(plan.vacuum_elements.is_some());
+    let angles = [0.; 6];
+    let (energy, gradient) = plan.evaluate(&angles).unwrap();
+    assert_eq!(energy, -1.);
+    // Compare each independent slot with two full MPS energy evaluations.
+    plan.vacuum_elements = None;
+    for (index, actual) in gradient.iter().enumerate() {
+        let mut shifted = angles;
+        shifted[index] = std::f64::consts::FRAC_PI_2;
+        let plus = plan.evaluate(&shifted).unwrap().0;
+        shifted[index] = -std::f64::consts::FRAC_PI_2;
+        let minus = plan.evaluate(&shifted).unwrap().0;
+        assert!((actual - (plus - minus) / 2.).abs() < 5e-14);
+    }
+}
+
+#[test]
+fn vacuum_shortcut_requires_exact_zeros_in_parameters_and_gates() {
+    let layout = [[0, 1]];
+    let terms = [LocalPauliTerm::One(0, Pauli::Z)];
+    let plan = MpsReversePlan::new(&layout, &[MpsReverseGate::Ry(0)], &terms, &[1.], 0.).unwrap();
+    let theta = 1e-16;
+    let (_, g) = plan.evaluate(&[theta]).unwrap();
+    assert!((g[0] + theta).abs() < 1e-30);
+
+    let fixed = MpsReverseGate::One(0, ry(theta, false));
+    let plan =
+        MpsReversePlan::new(&layout, &[fixed, MpsReverseGate::Ry(0)], &terms, &[1.], 0.).unwrap();
+    assert!(plan.vacuum_elements.is_none());
 }

@@ -6,6 +6,7 @@ use std::collections::HashSet;
 
 mod deferred;
 mod overlap;
+mod vacuum;
 
 type Matrix = DMatrix<Complex64>;
 
@@ -97,7 +98,9 @@ fn unitary(loc: Location, mat: &Matrix, flip: bool) -> Result<Step, &'static str
 /// A compiled circuit and weighted sum of local Pauli terms. Each evaluation
 /// starts in the all-zero state. Bounded CZ expansions carry the two projector
 /// sectors explicitly. Other circuits use uncapped bonds with the usual QR
-/// roundoff tolerance. Gates may act within a site or along a neighboring leg.
+/// roundoff tolerance. At zero rotation, number-preserving fixed gates allow
+/// the reverse pass to contract just the single-excitation sector.
+/// Gates may act within a site or along a neighboring leg.
 /// The identity coefficient contributes only to the energy.
 #[derive(Debug)]
 pub struct MpsReversePlan {
@@ -107,6 +110,7 @@ pub struct MpsReversePlan {
     fixed_gates_monomial: bool,
     steps: Vec<Step>,
     action: LocalPauliAction,
+    vacuum_elements: Option<(f64, Vec<Complex64>)>,
     constant: f64,
 }
 
@@ -121,7 +125,8 @@ impl MpsReversePlan {
         if !constant.is_finite() {
             return Err("expected a finite constant");
         }
-        let action = LocalExpectationPlan::new(layout, terms)?.weighted_action(weights)?;
+        let observable = LocalExpectationPlan::new(layout, terms)?;
+        let action = observable.weighted_action(weights)?;
         let mut wires = vec![Wire { site: 0, bit: 0 }; layout.len() * 2];
         for (site, pair) in layout.iter().enumerate() {
             for (bit, &q) in pair.iter().enumerate() {
@@ -187,6 +192,7 @@ impl MpsReversePlan {
         }
         flush(&mut steps, &mut rotations, &mut fixed, &mut fixed_wires);
         let defer_cz = deferred::eligible(&steps, layout.len());
+        let vacuum_elements = vacuum::eligible(&steps).then(|| observable.vacuum_elements(weights));
         let fixed_gates_monomial = defer_cz
             && steps.iter().all(|step| match step {
                 Step::Unitary(_, gate, _) => gate.column_iter().all(|col| {
@@ -204,6 +210,7 @@ impl MpsReversePlan {
             parameters,
             steps,
             action,
+            vacuum_elements,
             constant,
         })
     }
@@ -222,6 +229,14 @@ impl MpsReversePlan {
     pub fn evaluate(&self, params: &[f64]) -> Result<(f64, Vec<f64>), &'static str> {
         if params.len() != self.parameters || !params.iter().all(|x| x.is_finite()) {
             return Err("expected one finite angle per Ry");
+        }
+        if let Some((diagonal, singles)) = &self.vacuum_elements {
+            if params.iter().all(|&angle| angle == 0.) {
+                return Ok((
+                    self.constant + diagonal,
+                    vacuum::derivatives(&self.steps, singles, params.len()),
+                ));
+            }
         }
         if self.uses_deferred(params) {
             return deferred::evaluate(self, params);

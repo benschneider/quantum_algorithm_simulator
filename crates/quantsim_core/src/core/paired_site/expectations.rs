@@ -150,6 +150,23 @@ impl LocalExpectationPlan {
         })
     }
 
+    /// Matrix elements ⟨0|H|0⟩ and ⟨0|H|1_q⟩ in physical site and bit order.
+    pub(super) fn vacuum_elements(&self, weights: &[f64]) -> (f64, Vec<Complex64>) {
+        let mut diagonal = 0.;
+        let mut singles = vec![Complex64::ZERO; self.layout.len() * 2];
+        for entry in &self.entries {
+            let flips = entry.first.flip | (entry.second.unwrap_or_default().flip << 2);
+            let weight = weights[entry.output];
+            if flips == 0 {
+                diagonal += weight;
+            } else if flips.is_power_of_two() {
+                let wire = 2 * entry.site + flips.trailing_zeros() as usize;
+                singles[wire] += entry.phase.conj() * weight;
+            }
+        }
+        (diagonal, singles)
+    }
+
     /// Evaluate on tensors in the plan's site and leg order, for any bond dimensions.
     pub fn evaluate(&self, state: &ColumnMps) -> Result<Vec<f64>, &'static str> {
         if state.columns() != self.layout.len() {
