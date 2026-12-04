@@ -50,6 +50,16 @@ struct Entry {
     phase: Complex64,
 }
 
+/// H maps an address near `first_wire` to its XOR with `flip`.
+/// The bra matrix element changes sign with the parity of occupied `sign` bits.
+#[derive(Debug)]
+pub(super) struct VacuumTerm {
+    pub first_wire: usize,
+    pub flip: usize,
+    pub sign: usize,
+    pub element: Complex64,
+}
+
 /// Reusable contraction schedule. Only the wire layout and observables are cached.
 /// Each evaluation constructs environments from the current state's tensors.
 #[derive(Debug)]
@@ -165,6 +175,22 @@ impl LocalExpectationPlan {
             }
         }
         (diagonal, singles)
+    }
+
+    pub(super) fn vacuum_terms(&self, weights: &[f64]) -> Vec<VacuumTerm> {
+        self.entries
+            .iter()
+            .filter(|e| weights[e.output] != 0.)
+            .map(|e| {
+                let right = e.second.unwrap_or_default();
+                VacuumTerm {
+                    first_wire: 2 * e.site,
+                    flip: e.first.flip | (right.flip << 2),
+                    sign: e.first.sign | (right.sign << 2),
+                    element: e.phase.conj() * weights[e.output],
+                }
+            })
+            .collect()
     }
 
     /// Evaluate on tensors in the plan's site and leg order, for any bond dimensions.

@@ -2,6 +2,31 @@
 
 Each call takes a new vector of angles and returns the energy and its derivative with respect to every angle. The circuit topology and observable stay fixed. There is no optimizer, sampling or molecular integral generation in the timing.
 
+## A single active rotation, December 4, 2026
+
+With diagonal fixed gates and exactly one nonzero Ry, the ket occupies at most two bitstrings. Each independent Ry derivative also needs the bitstrings obtained by flipping its own wire. The plan tracks the relative phases on those branches, including the phase from a CZ between two occupied neighbors. The active rotation can move to a different layer or wire between evaluations of the same plan.
+
+| 512-qubit Ising, energy and all 1,536 gradients | Time at `b075f13` | Time with one-rotation path | Peak RSS, previous / current |
+|---|---:|---:|---:|
+| Reuse one plan, change the active rotation each call | 23.124 ms | 29.61 µs | 35.25 / 4.47 MiB |
+| Build plan and evaluate once, middle-layer center rotation | 24.963 ms | 0.918 ms | 19.55 / 4.31 MiB |
+| Reuse one plan, all rotations zero | 13.91 µs | 13.68 µs | 4.47 / 4.50 MiB |
+| Build plan and evaluate once, all rotations zero | 0.827 ms | 0.852 ms | 4.28 / 4.27 MiB |
+
+Ten fresh single-threaded processes per method and row alternated run order. Timings are medians, memory is maximum whole-process RSS. The first row evaluates four changing points on one compiled plan after a warm-up. The first-call rows include constructing the gate schedule and plan with no warm-up. [Raw trials](one-rotation-trials.csv)
+
+| Active angle, zero-based layer and wire | Worst gradient error, previous / current | Current energy error |
+|---|---:|---:|
+| +0.7, layer 0 wire 0 | 2.48e−14 / 1.82e−16 | 1.99e−14 |
+| −1.2, layer 1 wire 256 | 1.89e−14 / 4.76e−16 | 1.61e−14 |
+| +2.1, layer 2 wire 511 | 2.76e−14 / 1.82e−16 | 5.64e−15 |
+| +1e−12, layer 1 wire 255 | 1.96e−16 / 1.82e−16 | 1.50e−14 |
+| All zero | 1.96e−16 / 1.96e−16 | 0 |
+
+The independent 60-digit parameter-shift reference applies each ±π/2 shift and evolves at most four explicit basis states. All 7,680 gradient components and five energies were checked. Every current energy rounded to the nearest binary64 reference value. The previous implementation returned the adjacent binary64 value for the 1e−12 point. Eight-wire controls cross-checked the sparse reference against a 60-digit dense adjoint to within 1e−55 and verified that a second nonzero angle of 1e−12 preserved the previous fallback result bit for bit. [Energies, maximum and RMS gradient errors](one-rotation-accuracy.csv)
+
+Run `python3 docs/benchmarks/repeated-gradients/one_rotation.py /tmp/qs-one-rotation` with Python 3.12+, NumPy, mpmath and the locked Cargo dependencies.
+
 ## Zero-angle gradients and MPS cuts, December 4, 2026
 
 The three-layer Ising chain starts in the all-zero state. At exactly zero Ry angles, differentiating one rotation creates a single excitation. The fixed gates conserve excitation number, so its full contribution to the derivative fits in one complex coefficient per wire. The production reverse plan propagates these coefficients and recomputes every derivative on each call.

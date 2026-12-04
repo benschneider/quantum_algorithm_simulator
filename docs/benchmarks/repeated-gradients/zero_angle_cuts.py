@@ -123,7 +123,7 @@ def check_controls(folder):
         if method == "canonical":
             canonical = rows
         if method == "production":
-            assert rows[1:] == canonical[1:], "nonzero controls changed"
+            assert rows[2] == canonical[2], "fully active control changed"
 
 
 def save(path, rows):
