@@ -10,6 +10,10 @@ use num_complex::Complex64;
 use smallvec::SmallVec;
 use std::alloc::Layout;
 
+mod bound;
+pub use bound::amplitude_bound;
+pub(super) use bound::{estimated_factor_visits, may_form_large_group};
+
 #[cfg(not(target_arch = "wasm32"))]
 mod dense;
 mod independent;

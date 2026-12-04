@@ -1,7 +1,10 @@
 //! Exact computational-basis readout of Clifford circuits on variable-width registers.
 //! Uses the [Aaronson–Gottesman tableau](https://arxiv.org/abs/quant-ph/0406196).
 
+mod diagonal;
 mod tableau;
+pub use diagonal::CliffordDiagonalState;
+pub(super) use diagonal::DiagonalPlan;
 
 use super::circuit::{Circuit, ValidationError};
 use super::types::{Gate, Operation, QubitPrep};
@@ -173,6 +176,33 @@ mod tests {
     }
 
     #[test]
+    fn nonfinite_parameters_fail_at_the_same_gate_across_compact_routes() {
+        for (gate, wires, bad) in [
+            (Gate::H, vec![1], f32::NAN),
+            (Gate::CX, vec![1, 21], f32::INFINITY),
+            (Gate::CZ, vec![21, 1], f32::NEG_INFINITY),
+        ] {
+            let mut circuit = Circuit::new(22);
+            let x = Operation::new(Gate::X, vec![0], vec![]);
+            circuit.steps = vec![
+                vec![x.clone()],
+                vec![x, Operation::new(gate, wires, vec![bad])],
+            ];
+            assert!(circuit.run_compact_prefix(1).is_ok());
+            for error in [
+                circuit.plan_compact_prefix(2).err(),
+                circuit.run_compact_prefix(2).err(),
+                circuit.run_stabilizer_prefix(2).err(),
+                circuit.run_grouped_prefix(2).err(),
+            ] {
+                let error = error.expect("reject nonfinite parameters on a fixed gate");
+                assert_eq!((error.step, error.op_index), (1, 1));
+                assert!(error.message.contains("finite"), "{}", error.message);
+            }
+        }
+    }
+
+    #[test]
     fn invalid_wires_and_unsupported_inputs_return_diagnostics() {
         let gate = |id, wires| Operation::new(id, wires, vec![]);
         let mut circuit = Circuit::new(2);
@@ -183,7 +213,7 @@ mod tests {
             (vec![gate(Gate::CZ, vec![1])], 0, "two qubits"),
             (vec![gate(Gate::CZ, vec![1, 1])], 0, "more than once"),
             (
-                vec![Operation::new(Gate::CZ, vec![0, 1], vec![f32::NAN])],
+                vec![Operation::new(Gate::CZ, vec![0, 1], vec![0.25])],
                 0,
                 "unparameterized",
             ),

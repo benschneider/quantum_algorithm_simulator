@@ -1,7 +1,12 @@
+mod amplitude;
+mod blocks;
+pub use amplitude::{AmplitudeBatch, AmplitudeBatchMethod, AmplitudeReadout, TerminalBasisRemap};
+
 use super::circuit::{Circuit, ValidationError};
 use super::gates::registry::GateRegistry;
 use super::paired_site::{linear, PairLayout, PairPath};
-use super::stabilizer::CliffordOperation;
+pub use super::stabilizer::CliffordDiagonalState;
+use super::stabilizer::{CliffordOperation, DiagonalPlan};
 use super::types::{Gate, Operation, Param};
 
 use std::collections::HashSet;
@@ -14,6 +19,13 @@ const MAX_GROUPED_RETRY_ENTRIES: usize = if cfg!(target_arch = "wasm32") {
     1 << 27 // 2 GiB
 };
 
+fn validate_finite_parameters(op: &Operation) -> Result<(), String> {
+    if op.params.iter().any(|Param::Scalar(v)| !v.is_finite()) {
+        return Err(format!("Gate {} requires finite parameters.", op.id));
+    }
+    Ok(())
+}
+
 pub(super) fn gate_parameter(op: &Operation, registry: &GateRegistry) -> Result<f64, String> {
     let arity = registry
         .get_meta(&op.id)
@@ -23,9 +35,7 @@ pub(super) fn gate_parameter(op: &Operation, registry: &GateRegistry) -> Result<
     if op.qubits.len() != arity {
         return Err(format!("Gate {} requires {arity} qubits.", op.id));
     }
-    if op.params.iter().any(|Param::Scalar(v)| !v.is_finite()) {
-        return Err(format!("Gate {} requires finite parameters.", op.id));
-    }
+    validate_finite_parameters(op)?;
     Ok(op
         .params
         .first()
@@ -67,6 +77,10 @@ impl Circuit {
     ) -> Result<(), ValidationError> {
         let mut occupied = smallvec::SmallVec::<[u64; 4]>::new();
         let mut sparse = HashSet::new();
+        let mut visit = |op: &Operation| {
+            validate_finite_parameters(op)?;
+            apply(op)
+        };
         for (step, column) in self.steps.iter().take(step_count).enumerate() {
             // A leading sequence q0, q1, ... of one-wire gates is disjoint by
             // construction. Record its length instead of setting one bit per wire.
@@ -75,7 +89,7 @@ impl Circuit {
                 if op.matrix.is_some() || op.qubits.as_slice() != [ordered as u32] {
                     break;
                 }
-                apply(op).map_err(|message| ValidationError {
+                visit(op).map_err(|message| ValidationError {
                     step,
                     op_index: ordered,
                     message,
@@ -124,7 +138,7 @@ impl Circuit {
                         )));
                     }
                 }
-                apply(op).map_err(error)?;
+                visit(op).map_err(error)?;
             }
         }
         Ok(())
@@ -156,6 +170,7 @@ impl Circuit {
 /// Compact backend selected for an authored circuit prefix.
 pub enum CompactState {
     Stabilizer(super::stabilizer::StabilizerState),
+    CliffordDiagonal(CliffordDiagonalState),
     Product(super::product_state::ProductState),
     PairedSite(super::paired_site::PairedSiteState),
     Grouped(super::grouped::GroupedState),
@@ -166,6 +181,7 @@ pub enum CompactState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompactMethod {
     Stabilizer,
+    CliffordDiagonal,
     Product,
     ProductOrGrouped,
     PairedSite,
@@ -179,6 +195,7 @@ pub struct CompactPlan<'a> {
     depth: usize,
     method: CompactMethod,
     paired_layout: Option<PlannedLayout>,
+    diagonal: Option<DiagonalPlan>,
     product_possible: bool,
 }
 
@@ -187,8 +204,18 @@ enum PlannedLayout {
     Linear(linear::ExecutionBudget),
 }
 
+/// Storage inputs from the MPS route selected by the planner. Tensor entries
+/// are complex f64 values. Factorization and readout require additional space.
+#[derive(Clone, Copy, Debug)]
+pub struct MpsStorage {
+    pub tensor_entries: u64,
+    pub max_bond: usize,
+    /// Maximum simultaneous dense factor entries in a subsequent grouped retry.
+    pub retry_entries: Option<usize>,
+}
+
 impl Circuit {
-    /// Inspect the requested prefix once without evolving a simulator state.
+    /// Classify the requested prefix without evolving it, refining candidate storage costs when needed.
     pub fn plan_compact_prefix(&self, depth: usize) -> Result<CompactPlan<'_>, ValidationError> {
         self.validate_compact_input("Grouped")?;
         let mut clifford = true;
@@ -231,9 +258,7 @@ impl Circuit {
                 }
             }
             if let Some(path) = &mut paired {
-                if op.params.iter().any(|Param::Scalar(v)| !v.is_finite())
-                    || path.accept(op).is_none()
-                {
+                if path.accept(op).is_none() {
                     paired = None;
                 } else if path.has_bell_pair() {
                     // The accepted first H/CX pair on zero input already ruled
@@ -250,12 +275,24 @@ impl Circuit {
             paired
                 .and_then(|p| p.finish(self.num_qubits))
                 .map(PlannedLayout::Bell)
-                .or_else(|| chain.and_then(|c| c.budget()).map(PlannedLayout::Linear))
+                .or_else(|| {
+                    chain
+                        .and_then(|c| c.execution_budget(self, depth))
+                        .map(PlannedLayout::Linear)
+                })
+        };
+        let diagonal = if !clifford && paired_layout.is_none() && (!product_possible || conditional)
+        {
+            DiagonalPlan::candidate(self, depth)
+        } else {
+            None
         };
         let method = if clifford {
             CompactMethod::Stabilizer
         } else if paired_layout.is_some() {
             CompactMethod::PairedSite
+        } else if diagonal.is_some() {
+            CompactMethod::CliffordDiagonal
         } else if product_possible {
             if conditional {
                 CompactMethod::ProductOrGrouped
@@ -270,6 +307,7 @@ impl Circuit {
             depth,
             method,
             paired_layout,
+            diagonal,
             product_possible,
         })
     }
@@ -314,8 +352,45 @@ impl Circuit {
 }
 
 impl CompactPlan<'_> {
+    /// Structural bounds for a fixed layout, or the admitted budget for an
+    /// observed-rank trial. A trial can briefly exceed its retained-tensor
+    /// allowance while it factors a crossing gate and checks the new bond.
+    pub fn mps_storage(&self) -> Option<MpsStorage> {
+        match self.paired_layout.as_ref()? {
+            PlannedLayout::Bell(_) => Some(MpsStorage {
+                // One diagonal edge per neighboring pair of sites gives rank at most two.
+                tensor_entries: self.circuit.num_qubits.div_ceil(2) as u64 * 4 * 2 * 2,
+                max_bond: 2,
+                retry_entries: None,
+            }),
+            PlannedLayout::Linear(linear::ExecutionBudget::Static {
+                tensor_entries,
+                max_bond,
+            }) => Some(MpsStorage {
+                tensor_entries: *tensor_entries,
+                max_bond: *max_bond,
+                retry_entries: None,
+            }),
+            PlannedLayout::Linear(linear::ExecutionBudget::Observed { max_entries }) => {
+                let max_bond = 1 << linear::MAX_BOND_LOG2;
+                let layout_entries =
+                    self.circuit.num_qubits.div_ceil(2) as u64 * 4 * (max_bond * max_bond) as u64;
+                Some(MpsStorage {
+                    tensor_entries: layout_entries.min(*max_entries as u64),
+                    max_bond,
+                    retry_entries: Some(MAX_GROUPED_RETRY_ENTRIES),
+                })
+            }
+        }
+    }
     pub fn method(&self) -> CompactMethod {
         self.method
+    }
+
+    /// Estimated working storage for the diagonal suffix and optional one-wire
+    /// readout, excluding the Clifford tableau.
+    pub fn diagonal_phase_bytes(&self) -> usize {
+        self.diagonal.as_ref().map_or(0, DiagonalPlan::phase_bytes)
     }
 
     /// Execute using the validated wire layout and the cached pair ordering.
@@ -341,6 +416,11 @@ impl CompactPlan<'_> {
             {
                 return Ok(CompactState::Grouped(state));
             }
+        }
+        if let Some(diagonal) = self.diagonal {
+            return diagonal
+                .execute(self.circuit)
+                .map(CompactState::CliffordDiagonal);
         }
         let mut grouped_budget = None;
         if let Some(state) = self.paired_layout.and_then(|layout| match layout {
@@ -495,6 +575,21 @@ mod tests {
                 push(&mut circuit, Gate::SWAP, &[q, q + 1], &[]);
             }
         }
+        let direct = circuit.plan_compact_prefix(circuit.steps.len()).unwrap();
+        assert_eq!(direct.method(), CompactMethod::Grouped);
+        let CompactState::Grouped(direct) = direct.execute().unwrap() else {
+            panic!("expected grouped")
+        };
+        // The two H layers cancel, but the conservative bit analysis no longer
+        // knows the CRz controls are zero. Exercise the actual retry as well.
+        for _ in 0..2 {
+            circuit.steps.insert(
+                0,
+                (0..32)
+                    .map(|q| Operation::new(Gate::H, vec![q], vec![]))
+                    .collect(),
+            );
+        }
         let plan = circuit.plan_compact_prefix(circuit.steps.len()).unwrap();
         assert!(matches!(
             plan.paired_layout,
@@ -505,6 +600,8 @@ mod tests {
         let CompactState::Grouped(state) = plan.execute().unwrap() else {
             panic!("expected an exact grouped retry");
         };
+        assert_eq!(direct.largest_group_size(), 2);
+        assert_eq!(direct.sample(128, 7), state.sample(128, 7));
         assert_eq!(state.largest_group_size(), 2);
         let amp = 1.0 / 16.0;
         for bits in [0_u32, 1, 0xab, 0xff] {

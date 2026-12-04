@@ -1,3 +1,4 @@
+use quantsim_core::core::compact::CliffordDiagonalState;
 use quantsim_core::core::engine::QuantumState;
 use quantsim_core::grouped::GroupedState;
 use quantsim_core::product_state::ProductState;
@@ -18,6 +19,7 @@ enum CompactAmplitudes {
         nalgebra::Complex<f64>,
     ),
     Stabilizer(StabilizerAmplitudes),
+    CliffordDiagonal(CliffordDiagonalState),
 }
 
 pub(crate) const COMPACT_SHOTS: u32 = 1024;
@@ -169,6 +171,16 @@ impl SimulationState {
             |shots, seed| state.sample_wide(shots, seed),
         )
         .with_amplitudes(CompactAmplitudes::Product(state), window)
+    }
+
+    pub(crate) fn from_clifford_diagonal(state: CliffordDiagonalState, wires: usize) -> Self {
+        let window = state.basis_slice_wide();
+        Self::from_samples(
+            (0..wires).map(|wire| state.probability_one(wire)),
+            |shots, seed| state.sample(shots, seed),
+            |shots, seed| state.sample_wide(shots, seed),
+        )
+        .with_amplitudes(CompactAmplitudes::CliffordDiagonal(state), window)
     }
 
     pub(crate) fn from_grouped(state: GroupedState, wires: usize) -> Self {

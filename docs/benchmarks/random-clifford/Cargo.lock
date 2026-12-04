@@ -418,6 +418,7 @@ dependencies = [
  "getrandom",
  "include_dir",
  "log",
+ "matrixmultiply",
  "nalgebra",
  "nalgebra-sparse",
  "num-bigint",

@@ -1,6 +1,8 @@
 use crate::BasisIndex;
 
 mod amplitudes;
+mod branch;
+pub(super) use branch::Branch;
 mod index;
 mod packed_lookup;
 pub use amplitudes::{ExactStabilizerAmplitude, StabilizerAmplitudes};
@@ -202,21 +204,26 @@ impl StabilizerState {
         pauli
     }
 
+    pub(super) fn z_measurement_varies(&self, wire: usize) -> bool {
+        self.x[self.column(wire)][self.words_per_half..]
+            .iter()
+            .any(|&bits| bits != 0)
+    }
+
     /// Exact probability of reading 1 on a wire, or `None` for an invalid wire.
     /// Inspection leaves the state intact.
     pub fn probability_one(&self, wire: usize) -> Option<f32> {
         if wire >= self.wires {
             return None;
         }
-        let (destabilizers, stabilizers) = self.x[self.column(wire)].split_at(self.words_per_half);
-        if stabilizers.iter().any(|&bits| bits != 0) {
+        if self.z_measurement_varies(wire) {
             // A stabilizer anticommutes with Z on this wire.
             return Some(0.5);
         }
         // Otherwise ±Z belongs to the group. Its sign comes from the product
         // of stabilizers whose paired destabilizers anticommute with Z.
         let mut product = Pauli::default();
-        for row in set_bits(destabilizers) {
+        for row in set_bits(&self.x[self.column(wire)][..self.words_per_half]) {
             product.multiply(&self.stabilizer_row(row));
         }
         debug_assert!(

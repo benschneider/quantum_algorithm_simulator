@@ -53,7 +53,7 @@ fn has_crowded_x_columns(state: &StabilizerState) -> bool {
         })
 }
 
-fn build_from_columns(state: &StabilizerState) -> (BasisIndex, Vec<Pauli>) {
+pub(super) fn build_from_columns(state: &StabilizerState) -> (BasisIndex, Vec<Pauli>) {
     let mut columns = StabilizerColumns::from_state(state);
     let wires = state.wires;
     let words = columns.words;

@@ -163,6 +163,9 @@ fn compact_readout(circuit: &Circuit, step_count: usize) -> Result<SimulationSta
     let wires = circuit.num_qubits;
     let error = match circuit.run_compact_prefix(step_count) {
         Ok(CompactState::Stabilizer(s)) => return Ok(SimulationState::from_stabilizer(s, wires)),
+        Ok(CompactState::CliffordDiagonal(s)) => {
+            return Ok(SimulationState::from_clifford_diagonal(s, wires))
+        }
         Ok(CompactState::Product(s)) => return Ok(SimulationState::from_product(s, wires)),
         Ok(CompactState::PairedSite(s)) => return Ok(SimulationState::from_paired_site(s, wires)),
         Ok(CompactState::Grouped(s)) => return Ok(SimulationState::from_grouped(s, wires)),

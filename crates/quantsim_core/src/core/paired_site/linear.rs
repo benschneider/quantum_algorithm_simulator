@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 // Each two-site update factors a matrix of at most (4 * bond)² complex entries.
 // Bound the cost of that QR separately from the retained tensor storage.
-const MAX_BOND_LOG2: u8 = 6;
+pub(in crate::core) const MAX_BOND_LOG2: u8 = 6;
 const MIN_STORAGE_ADVANTAGE: u64 = 4;
 const MAX_OBSERVED_ENTRIES: u64 = 1 << 24; // 256 MiB of retained Complex64 tensors
 
@@ -67,14 +67,20 @@ pub(in crate::core) struct LinearChain<'a> {
     groups: InteractionGroups,
     // Cut i lies between sites i-1 and i. Missing cuts have rank one.
     ranks: HashMap<u32, u8>,
+    max_rank_log2: u8,
     initial_entries: u64,
     bounded_entries: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::core) enum ExecutionBudget {
-    Static,
-    Observed { max_entries: usize },
+    Static {
+        tensor_entries: u64,
+        max_bond: usize,
+    },
+    Observed {
+        max_entries: usize,
+    },
 }
 
 impl<'a> LinearChain<'a> {
@@ -84,6 +90,7 @@ impl<'a> LinearChain<'a> {
             registry: &circuit.registry,
             groups: InteractionGroups::default(),
             ranks: HashMap::new(),
+            max_rank_log2: 0,
             initial_entries,
             bounded_entries: Some(initial_entries),
         })
@@ -131,6 +138,7 @@ impl<'a> LinearChain<'a> {
             self.bounded_entries = None;
         } else if next != old {
             self.ranks.insert(cut, next);
+            self.max_rank_log2 = self.max_rank_log2.max(next);
             // Only tensors immediately adjoining this cut change size.
             *self.bounded_entries.as_mut().unwrap() +=
                 4 * ((1_u64 << next) - (1_u64 << old)) * ((1_u64 << left) + (1_u64 << right));
@@ -142,13 +150,35 @@ impl<'a> LinearChain<'a> {
         self.ranks.get(&cut).copied().unwrap_or(0)
     }
 
-    pub(in crate::core) fn budget(&self) -> Option<ExecutionBudget> {
+    pub(in crate::core) fn execution_budget(
+        &self,
+        circuit: &Circuit,
+        depth: usize,
+    ) -> Option<ExecutionBudget> {
+        let budget = self.budget()?;
+        if matches!(budget, ExecutionBudget::Observed { .. }) {
+            // Geometry alone can connect wires through gates that act trivially
+            // on definite input bits. Refine only speculative trials, and stop
+            // once a factor could justify the cost of the initial MPS.
+            let min_entries = self.initial_entries * MIN_STORAGE_ADVANTAGE;
+            let min_wires = min_entries.next_power_of_two().ilog2().max(16);
+            if !crate::core::grouped::may_form_large_group(circuit, depth, min_wires) {
+                return None;
+            }
+        }
+        Some(budget)
+    }
+
+    fn budget(&self) -> Option<ExecutionBudget> {
         let dense = 1_u64
             .checked_shl(self.groups.largest.min(64) as u32)
             .unwrap_or(u64::MAX);
         let max_entries = dense / MIN_STORAGE_ADVANTAGE;
-        if self.bounded_entries.is_some_and(|n| n <= max_entries) {
-            return Some(ExecutionBudget::Static);
+        if let Some(tensor_entries) = self.bounded_entries.filter(|&n| n <= max_entries) {
+            return Some(ExecutionBudget::Static {
+                tensor_entries,
+                max_bond: 1 << self.max_rank_log2,
+            });
         }
         // Reserve speculative evolution for connected factors of at least
         // 1 MiB. Include idle sites and require the same storage advantage
@@ -471,7 +501,14 @@ mod tests {
                 .push(vec![Operation::new(gate, wires, params)]);
         }
         let depth = circuit.steps.len();
-        let mps = execute(&circuit, depth, ExecutionBudget::Static).unwrap();
+        let mps = execute(
+            &circuit,
+            depth,
+            ExecutionBudget::Observed {
+                max_entries: usize::MAX,
+            },
+        )
+        .unwrap();
         let reference = circuit.run_grouped_prefix(depth).unwrap();
         for index in 0..64u32 {
             let index = index.into();

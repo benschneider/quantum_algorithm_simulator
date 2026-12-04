@@ -273,13 +273,25 @@ impl StabilizerAmplitudes {
         self.sample_indices(seed).take(shots as usize).collect()
     }
 
+    pub(in crate::core::stabilizer) fn support_translations(&self) -> Vec<BasisIndex> {
+        match &self.translations {
+            Translations::Sparse(rows) => rows.iter().map(|row| row.x.clone()).collect(),
+            Translations::Packed(rows) => rows.x_masks(),
+        }
+    }
+
+    pub(in crate::core::stabilizer) fn num_qubits(&self) -> usize {
+        self.wires
+    }
+
+    pub(in crate::core::stabilizer) fn support_rank(&self) -> usize {
+        self.support_rank
+    }
+
     /// Low-to-high pivots are precisely the wires whose conditional readout is
     /// random. Draw these physical bits in order, as for successive Z measurements.
     fn sample_indices(&self, seed: u64) -> impl Iterator<Item = BasisIndex> + '_ {
-        let mut rows = match &self.translations {
-            Translations::Sparse(rows) => rows.iter().map(|row| row.x.clone()).collect(),
-            Translations::Packed(rows) => rows.x_masks(),
-        };
+        let mut rows = self.support_translations();
         echelon_x(&mut rows, self.wires);
         let pivots: Vec<_> = rows
             .into_iter()

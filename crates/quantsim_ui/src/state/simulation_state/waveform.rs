@@ -20,6 +20,49 @@ mod tests {
     use crate::{messages::Message, QCSimApp};
 
     #[test]
+    fn wide_diagonal_tail_preserves_support_and_shows_relative_phase() {
+        use quantsim_core::types::{Gate, Operation};
+        let wires = 129u32;
+        let mut steps = vec![vec![
+            Operation::new(Gate::X, vec![0], vec![]),
+            Operation::new(Gate::H, vec![1], vec![]),
+        ]];
+        for q in 2..wires {
+            steps.push(vec![Operation::new(Gate::CX, vec![1, q], vec![])]);
+        }
+        steps.push(vec![
+            Operation::new(Gate::Rz, vec![0], vec![0.35]),
+            Operation::new(Gate::ZPow, vec![wires - 1], vec![0.25]),
+        ]);
+        let mut app = QCSimApp::default();
+        app.handle_message(Message::UpdateCircuitFromJson(
+            serde_json::json!({"num_qubits":wires,"steps":steps}).to_string(),
+        ));
+        app.handle_message(Message::RunSimulation);
+        assert_eq!(app.state.ui_state.error_message, None);
+        let state = &mut app.state.simulation_state;
+        assert!(matches!(
+            state.compact_amplitudes,
+            Some(CompactAmplitudes::CliffordDiagonal(_))
+        ));
+        assert_eq!(state.wire_one_probabilities[0], 1.0);
+        assert!(state.wire_one_probabilities[1..].iter().all(|&p| p == 0.5));
+        let last = (BasisIndex::from(1u8) << wires) - 1u8;
+        let samples = state.compact_samples.as_ref().unwrap();
+        assert_eq!(samples.distinct, 2);
+        assert!(samples
+            .rows
+            .iter()
+            .all(|(s, _)| s == &last || s == &1u8.into()));
+        state.set_waveform_window(1u8.into(), &last - 1u8);
+        let wave = state.waveform().unwrap();
+        assert_eq!(wave.phase_reference, Some(1u8.into()));
+        assert_eq!(wave.points.len(), 2);
+        assert!((wave.points[0] - std::f64::consts::FRAC_1_SQRT_2).norm() < 1e-12);
+        assert!((wave.points[1] - Complex::new(0.5, 0.5)).norm() < 1e-12);
+    }
+
+    #[test]
     fn linear_mps_readout_uses_wire_marginals_and_reference_phase() {
         use quantsim_core::types::{Gate, Operation};
 
@@ -226,6 +269,7 @@ impl SimulationState {
             Some(view) => {
                 let phase = match view {
                     CompactAmplitudes::Stabilizer(_) => Complex::ONE,
+                    CompactAmplitudes::CliffordDiagonal(state) => state.reference_phase().conj(),
                     CompactAmplitudes::PairedSite(_, reference_phase) => reference_phase.conj(),
                     CompactAmplitudes::Product(state) => state.reference_phase().conj(),
                     CompactAmplitudes::Grouped(state) => state.reference_phase().conj(),
@@ -234,6 +278,7 @@ impl SimulationState {
                     .map(|k| {
                         let amplitude = match view {
                             CompactAmplitudes::Stabilizer(state) => state.amplitude_wide(&k),
+                            CompactAmplitudes::CliffordDiagonal(state) => state.amplitude_wide(&k),
                             CompactAmplitudes::Product(state) => state.amplitude_wide(&k),
                             CompactAmplitudes::Grouped(state) => state.amplitude_wide(&k),
                             CompactAmplitudes::PairedSite(state, _) => state.amplitude_wide(&k),

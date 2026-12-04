@@ -1,0 +1,420 @@
+//! Amplitude-only planning. A terminal basis permutation moves an output
+//! address to exactly one input address, without changing its complex phase.
+use super::{
+    blocks, Circuit, CliffordDiagonalState, CompactMethod, CompactPlan, CompactState, Gate,
+    ValidationError,
+};
+use crate::{BasisIndex, ScaledAmplitude};
+use num_complex::{Complex32, Complex64};
+use std::{borrow::Cow, collections::HashSet};
+
+enum InverseGate {
+    X(u32),
+    Swap(u32, u32),
+    Cx(u32, u32),
+}
+
+/// Inverse map from requested output addresses to addresses at the solver boundary.
+pub struct TerminalBasisRemap {
+    wires: usize,
+    depth: usize,
+    inverse: Vec<InverseGate>,
+}
+
+impl TerminalBasisRemap {
+    /// Number of original timesteps to evolve before looking up the source address.
+    pub fn source_depth(&self) -> usize {
+        self.depth
+    }
+
+    /// The input to the terminal permutation for this output, or `None` outside the register.
+    pub fn source_index(&self, output: &BasisIndex) -> Option<BasisIndex> {
+        self.map_address(output).map(Cow::into_owned)
+    }
+
+    fn map_address<'a>(&self, output: &'a BasisIndex) -> Option<Cow<'a, BasisIndex>> {
+        if output.bits() > self.wires as u64 {
+            return None;
+        }
+        if self.inverse.is_empty() {
+            return Some(Cow::Borrowed(output));
+        }
+        let mut address = output.clone();
+        for gate in &self.inverse {
+            match *gate {
+                InverseGate::X(q) => address.set_bit(q.into(), !address.bit(q.into())),
+                InverseGate::Cx(c, t) if address.bit(c.into()) => {
+                    address.set_bit(t.into(), !address.bit(t.into()))
+                }
+                InverseGate::Swap(a, b) => {
+                    let (x, y) = (address.bit(a.into()), address.bit(b.into()));
+                    if x != y {
+                        address.set_bit(a.into(), y);
+                        address.set_bit(b.into(), x);
+                    }
+                }
+                InverseGate::Cx(_, _) => {}
+            }
+        }
+        Some(Cow::Owned(address))
+    }
+}
+
+enum AmplitudeSource {
+    Clifford(CliffordDiagonalState),
+    Product(crate::product_state::ProductState),
+    Paired(crate::core::paired_site::PairedSiteState),
+    Grouped(crate::grouped::GroupedState),
+    Dense(Vec<Complex32>),
+}
+
+/// Reusable physical-amplitude view of the selected circuit prefix.
+pub struct AmplitudeReadout {
+    remap: TerminalBasisRemap,
+    source: AmplitudeSource,
+}
+
+/// Route that produced a batch of indexed amplitudes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AmplitudeBatchMethod {
+    Blocks,
+    Compact,
+    Dense,
+    Empty,
+}
+
+/// Physical amplitudes in the caller's query order, including duplicate addresses.
+#[derive(Debug)]
+pub struct AmplitudeBatch {
+    method: AmplitudeBatchMethod,
+    amplitudes: Vec<Complex64>,
+}
+
+impl AmplitudeBatch {
+    pub fn method(&self) -> AmplitudeBatchMethod {
+        self.method
+    }
+
+    pub fn amplitudes(&self) -> &[Complex64] {
+        &self.amplitudes
+    }
+}
+
+impl AmplitudeReadout {
+    /// Number of original timesteps evolved by the solver.
+    pub fn source_depth(&self) -> usize {
+        self.remap.source_depth()
+    }
+
+    /// Physical amplitude of a basis address, including low addresses on wide registers.
+    pub fn amplitude(&self, address: u128) -> Option<Complex64> {
+        self.amplitude_wide(&address.into())
+    }
+
+    /// Physical amplitude of an arbitrary-width basis address.
+    pub fn amplitude_wide(&self, address: &BasisIndex) -> Option<Complex64> {
+        let source = self.remap.map_address(address)?;
+        match &self.source {
+            AmplitudeSource::Clifford(s) => s.amplitude_wide(&source),
+            AmplitudeSource::Product(s) => s.amplitude_wide(&source),
+            AmplitudeSource::Paired(s) => s.amplitude_wide(&source),
+            AmplitudeSource::Grouped(s) => s.amplitude_wide(&source),
+            AmplitudeSource::Dense(s) => s
+                .get(usize::try_from(source.as_ref()).ok()?)
+                .map(|&z| Complex64::new(z.re.into(), z.im.into())),
+        }
+    }
+
+    /// Preserve the solver's extended exponent where available. Paired-site and
+    /// dense states use their original floating-point amplitudes.
+    pub fn scaled_amplitude_wide(&self, address: &BasisIndex) -> Option<ScaledAmplitude> {
+        let source = self.remap.map_address(address)?;
+        match &self.source {
+            AmplitudeSource::Clifford(s) => s.scaled_amplitude_wide(&source),
+            AmplitudeSource::Product(s) => s.scaled_amplitude_wide(&source),
+            AmplitudeSource::Grouped(s) => s.scaled_amplitude_wide(&source),
+            AmplitudeSource::Paired(s) => {
+                s.amplitude_wide(&source).map(ScaledAmplitude::from_complex)
+            }
+            AmplitudeSource::Dense(s) => s
+                .get(usize::try_from(source.as_ref()).ok()?)
+                .map(|&z| ScaledAmplitude::from_complex(Complex64::new(z.re.into(), z.im.into()))),
+        }
+    }
+}
+
+impl Circuit {
+    /// Recognize complete trailing timesteps of plain built-in X, SWAP and CX
+    /// within the requested prefix. Operations with parameters or explicit
+    /// matrices remain in the prefix for ordinary solver validation.
+    pub fn terminal_basis_remap(
+        &self,
+        depth: usize,
+    ) -> Result<TerminalBasisRemap, ValidationError> {
+        crate::circuit::validate_wire_count(self.num_qubits).map_err(|message| {
+            ValidationError {
+                step: 0,
+                op_index: 0,
+                message,
+            }
+        })?;
+        let mut depth = depth.min(self.steps.len());
+        let mut inverse = Vec::new();
+        let mut used = HashSet::new();
+        while depth > 0 {
+            let column = &self.steps[depth - 1];
+            if !column.iter().all(|op| {
+                op.params.is_empty()
+                    && op.matrix.is_none()
+                    && matches!(op.id, Gate::X | Gate::SWAP | Gate::CX)
+            }) {
+                break;
+            }
+            used.clear();
+            for (op_index, op) in column.iter().enumerate() {
+                let error = |message: String| ValidationError {
+                    step: depth - 1,
+                    op_index,
+                    message,
+                };
+                for &q in &op.qubits {
+                    if q as usize >= self.num_qubits {
+                        return Err(error(format!(
+                            "Qubit {q} is out of bounds for a {}-qubit circuit.",
+                            self.num_qubits
+                        )));
+                    }
+                    if !used.insert(q) {
+                        return Err(error(format!(
+                            "Qubit {q} is used more than once in the same timestep."
+                        )));
+                    }
+                }
+                // Operations in a validated column have disjoint operands and commute.
+                inverse.push(match (&op.id, op.qubits.as_slice()) {
+                    (Gate::X, &[q]) => InverseGate::X(q),
+                    (Gate::SWAP, &[q, r]) => InverseGate::Swap(q, r),
+                    (Gate::CX, &[q, r]) => InverseGate::Cx(q, r),
+                    _ => return Err(error(format!("Invalid operand count for {}.", op.id))),
+                });
+            }
+            depth -= 1;
+        }
+        Ok(TerminalBasisRemap {
+            wires: self.num_qubits,
+            depth,
+            inverse,
+        })
+    }
+
+    /// Prepare repeated indexed amplitude lookups, selecting a solver *after*
+    /// removing terminal basis permutations. Product preparations use the
+    /// automatic compact solver; explicit input vectors or matrix overrides use
+    /// dense evolution. Use the original circuit for sampling and snapshots.
+    pub fn prepare_amplitude_prefix(
+        &self,
+        depth: usize,
+    ) -> Result<AmplitudeReadout, ValidationError> {
+        let remap = self.terminal_basis_remap(depth)?;
+        let plan = self.plan_compact_prefix(remap.source_depth());
+        self.prepare_amplitude_source(remap, plan)
+    }
+
+    /// Return physical complex amplitudes at the requested column. For a known
+    /// batch the planner can reuse local tensor contractions across addresses.
+    /// An empty batch requests no evolution. Sampling uses the authored circuit.
+    pub fn amplitudes_prefix(
+        &self,
+        depth: usize,
+        addresses: &[BasisIndex],
+    ) -> Result<AmplitudeBatch, ValidationError> {
+        if addresses.is_empty() {
+            return Ok(AmplitudeBatch {
+                method: AmplitudeBatchMethod::Empty,
+                amplitudes: Vec::new(),
+            });
+        }
+        let remap = self.terminal_basis_remap(depth)?;
+        let depth = remap.source_depth();
+        let query_error = |index: usize| ValidationError {
+            step: depth,
+            op_index: 0,
+            message: format!(
+                "Amplitude query {index} is outside the {}-qubit register.",
+                self.num_qubits
+            ),
+        };
+        if let Some(index) = addresses
+            .iter()
+            .position(|a| a.bits() > self.num_qubits as u64)
+        {
+            return Err(query_error(index));
+        }
+        let plan = self.plan_compact_prefix(depth);
+        if self.num_qubits <= 128
+            && addresses.len() <= blocks::MAX_QUERIES
+            && matches!(
+                plan.as_ref().map(|p| p.method()),
+                Ok(CompactMethod::Grouped | CompactMethod::ProductOrGrouped)
+            )
+        {
+            // A projected key describes the input to the suffix permutation.
+            // Keep the caller's order so duplicates share work and retain their positions.
+            let mapped: Vec<_> = addresses
+                .iter()
+                .map(|a| {
+                    let index = remap.map_address(a).expect("validated address");
+                    u128::try_from(index.as_ref()).expect("at most 128 wires")
+                })
+                .collect();
+            if let Some(amplitudes) = blocks::try_batch(self, depth, &mapped) {
+                return Ok(AmplitudeBatch {
+                    method: AmplitudeBatchMethod::Blocks,
+                    amplitudes,
+                });
+            }
+        }
+        let readout = self.prepare_amplitude_source(remap, plan)?;
+        let method = if matches!(readout.source, AmplitudeSource::Dense(_)) {
+            AmplitudeBatchMethod::Dense
+        } else {
+            AmplitudeBatchMethod::Compact
+        };
+        let amplitudes = addresses
+            .iter()
+            .enumerate()
+            .map(|(i, a)| readout.amplitude_wide(a).ok_or_else(|| query_error(i)))
+            .collect::<Result<_, _>>()?;
+        Ok(AmplitudeBatch { method, amplitudes })
+    }
+
+    fn prepare_amplitude_source(
+        &self,
+        remap: TerminalBasisRemap,
+        plan: Result<CompactPlan<'_>, ValidationError>,
+    ) -> Result<AmplitudeReadout, ValidationError> {
+        let depth = remap.source_depth();
+        let source = match plan {
+            // Only the initial product remains. A tableau would cost quadratic
+            // storage even for an all-permutation circuit on thousands of wires.
+            Ok(_) if depth == 0 => AmplitudeSource::Product(self.execute_product_prefix(0, true)?),
+            Ok(plan) if plan.method() == CompactMethod::Stabilizer => {
+                AmplitudeSource::Clifford(CliffordDiagonalState::from_clifford(self, depth)?)
+            }
+            Ok(plan) => match plan.execute()? {
+                CompactState::CliffordDiagonal(s) => AmplitudeSource::Clifford(s),
+                CompactState::Product(s) => AmplitudeSource::Product(s),
+                CompactState::PairedSite(s) => AmplitudeSource::Paired(s),
+                CompactState::Grouped(s) => AmplitudeSource::Grouped(s),
+                CompactState::Stabilizer(_) => unreachable!("Clifford plan handled above"),
+            },
+            Err(_)
+                if self.initial_state.is_some()
+                    || self.steps[..depth]
+                        .iter()
+                        .flatten()
+                        .any(|op| op.matrix.is_some()) =>
+            {
+                let result = self.run_readout_prefix(depth);
+                if let Some(err) = result.diagnostics.into_iter().next() {
+                    return Err(err);
+                }
+                AmplitudeSource::Dense(result.final_state_vector.expect("successful dense readout"))
+            }
+            Err(err) => return Err(err),
+        };
+        Ok(AmplitudeReadout { remap, source })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{GateMatrix, Operation, QubitPrep};
+
+    fn op(gate: Gate, wires: &[u32]) -> Operation {
+        Operation::new(gate, wires.to_vec(), vec![])
+    }
+
+    #[test]
+    fn wide_permutation_uses_high_operands_and_keeps_register_bounds() {
+        let mut c = Circuit::new(140);
+        c.initial_preps[134] = Some(QubitPrep::One);
+        c.steps = vec![
+            vec![op(Gate::X, &[132]), op(Gate::CX, &[134, 7])],
+            vec![op(Gate::SWAP, &[129, 132])],
+        ];
+        let map = c.terminal_basis_remap(usize::MAX).unwrap();
+        let input = BasisIndex::from(1u8) << 134;
+        let supported = &input | (BasisIndex::from(1u8) << 129) | BasisIndex::from(128u8);
+        assert_eq!(map.source_depth(), 0);
+        assert_eq!(map.source_index(&supported), Some(input));
+        let view = c.prepare_amplitude_prefix(usize::MAX).unwrap();
+        assert_eq!(view.amplitude_wide(&supported), Some(Complex64::ONE));
+        assert_eq!(view.amplitude(128), Some(Complex64::ZERO));
+        assert_eq!(view.amplitude_wide(&(BasisIndex::from(1u8) << 140)), None);
+    }
+
+    #[test]
+    fn scaled_readout_preserves_a_tiny_negative_amplitude_after_a_bit_flip() {
+        let mut c = Circuit::new(2300);
+        c.initial_preps.fill(Some(QubitPrep::Plus));
+        c.initial_preps[2299] = Some(QubitPrep::Minus);
+        c.steps = vec![vec![op(Gate::X, &[2299])]];
+        let view = c.prepare_amplitude_prefix(1).unwrap();
+        let z = view.scaled_amplitude_wide(&BasisIndex::ZERO).unwrap();
+        assert!(z.mantissa().re < 0.0);
+        assert!((z.log2_probability() + 2300.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn ignored_future_steps_and_suffix_diagnostics_use_authored_coordinates() {
+        let mut c = Circuit::new(3);
+        c.steps = vec![
+            vec![op(Gate::H, &[0]), op(Gate::X, &[1])],
+            vec![op(Gate::SWAP, &[0, 2])],
+            vec![op(Gate::X, &[1]), op(Gate::CX, &[0, 1])],
+        ];
+        assert_eq!(c.prepare_amplitude_prefix(2).unwrap().source_depth(), 1);
+        let error = c.prepare_amplitude_prefix(3).err().unwrap();
+        assert_eq!((error.step, error.op_index), (2, 1));
+        c.steps[2] = vec![op(Gate::CX, &[0, 3])];
+        let error = c.terminal_basis_remap(3).err().unwrap();
+        assert_eq!((error.step, error.op_index), (2, 0));
+        c.steps[2] = vec![op(Gate::SWAP, &[0])];
+        assert!(c.terminal_basis_remap(3).is_err());
+    }
+
+    #[test]
+    fn explicit_matrix_and_parameters_stop_the_suffix_scan() {
+        let mut c = Circuit::new(2);
+        let mut identity = op(Gate::X, &[1]);
+        identity.matrix = Some(Box::new(GateMatrix::BigEndian(
+            nalgebra::DMatrix::identity(2, 2),
+        )));
+        c.steps = vec![vec![identity], vec![op(Gate::X, &[0])]];
+        let view = c.prepare_amplitude_prefix(2).unwrap();
+        assert_eq!(view.source_depth(), 1);
+        assert_eq!(view.amplitude(1), Some(Complex64::ONE));
+        assert_eq!(view.amplitude(3), Some(Complex64::ZERO));
+        c.steps[0][0] = Operation::new(Gate::CX, vec![0, 1], vec![f32::NAN]);
+        assert_eq!(c.terminal_basis_remap(2).unwrap().source_depth(), 1);
+        assert!(c.prepare_amplitude_prefix(2).is_err());
+    }
+
+    #[test]
+    fn explicit_input_is_remapped_without_losing_its_phase() {
+        let mut c = Circuit::new(2);
+        c.initial_state = Some(vec![
+            Complex32::ZERO,
+            Complex32::I,
+            Complex32::ZERO,
+            Complex32::ZERO,
+        ]);
+        c.steps = vec![vec![op(Gate::CX, &[0, 1])], vec![op(Gate::X, &[0])]];
+        let view = c.prepare_amplitude_prefix(2).unwrap();
+        assert_eq!(view.source_depth(), 0);
+        assert_eq!(view.amplitude(2), Some(Complex64::I));
+        assert_eq!(view.amplitude(1), Some(Complex64::ZERO));
+    }
+}
