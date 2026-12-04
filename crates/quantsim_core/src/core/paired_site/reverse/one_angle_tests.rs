@@ -74,7 +74,7 @@ fn dense_energy(
 }
 
 #[test]
-fn one_angle_matches_dense_shifts_at_every_parameter_slot() {
+fn one_and_two_angles_match_dense_shifts_at_every_parameter_slot() {
     use LocalPauliTerm::{One, Two};
     use MpsReverseGate::{Cz, One as Gate, Ry, Two as Pair};
     use Pauli::{X, Y, Z};
@@ -118,7 +118,7 @@ fn one_angle_matches_dense_shifts_at_every_parameter_slot() {
     let plan = MpsReversePlan::new(&layout, &gates, &terms, &weights, constant).unwrap();
     let energy = |p: &[f64]| dense_energy(&gates, p, &observable, constant);
     let mut cases = Vec::new();
-    for (index, angle) in [
+    let angles = [
         -0.41,
         1.2,
         0.2,
@@ -128,24 +128,27 @@ fn one_angle_matches_dense_shifts_at_every_parameter_slot() {
         1.7,
         0.001,
         -0.93,
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    ];
+    for (i, angle) in angles.iter().copied().enumerate() {
         let mut point = [0.; 9];
-        point[index] = angle;
+        point[i] = angle;
         cases.push(point);
+        // Every pair of slots, including repeated rotations on one wire and
+        // distant wires with a spectator between them.
+        for (j, other) in angles.iter().copied().enumerate().skip(i + 1) {
+            let mut pair = point;
+            pair[j] = other;
+            cases.push(pair);
+        }
     }
-    // Also exercise fallback when the same wire or two different wires rotate twice.
-    for other in [1, 2] {
-        let mut point = [0.; 9];
-        point[3] = 0.51;
-        point[other] = -0.32;
-        cases.push(point);
-    }
+    // Exercise the general path with three distinct active wires.
+    cases.push([0., 0.75, -0.35, 0., 0., 0.8, 0., 0., 0.]);
     for p in cases {
         let (actual_energy, gradient) = plan.evaluate(&p).unwrap();
-        assert!((actual_energy - energy(&p)).abs() < 4e-14);
+        assert!(
+            (actual_energy - energy(&p)).abs() < 4e-14,
+            "energy at {p:?}"
+        );
         assert_eq!(gradient.len(), p.len());
         for (j, g) in gradient.iter().enumerate() {
             let mut shifted = p;
@@ -199,4 +202,31 @@ fn a_spectator_energy_offset_does_not_mask_the_active_gradient() {
     let (_, gradient) = plan.evaluate(&[0., theta]).unwrap();
     assert_eq!(gradient[0], 0.);
     assert!((gradient[1] + theta.sin()).abs() < 1e-14);
+}
+
+#[test]
+fn two_active_rotations_keep_small_gradients_with_a_large_spectator_term() {
+    use MpsReverseGate::{Cz, Ry};
+    let plan = MpsReversePlan::new(
+        &[[0, 1], [2, 3]],
+        &[Ry(1), Ry(0), Ry(2), Cz(0, 2), Ry(0)],
+        &[
+            LocalPauliTerm::One(1, Pauli::Z),
+            LocalPauliTerm::One(0, Pauli::Z),
+            LocalPauliTerm::One(2, Pauli::Z),
+        ],
+        &[1e16, 1., -0.75],
+        0.,
+    )
+    .unwrap();
+    let (a, b) = (0.37_f64, -0.82_f64);
+    let (_, gradients) = plan.evaluate(&[0., a, b, 0.]).unwrap();
+    // The final Ry reads X on wire 0 after CZ, hence the extra cos(b).
+    let expected = [0., -a.sin(), 0.75 * b.sin(), -a.sin() * b.cos()];
+    for (actual, target) in gradients.iter().zip(expected) {
+        assert!(
+            (actual - target).abs() < 1e-14,
+            "got {actual}, expected {target}"
+        );
+    }
 }

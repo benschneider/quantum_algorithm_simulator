@@ -4,7 +4,9 @@ use nalgebra::DMatrix;
 use num_complex::Complex64;
 use std::collections::HashSet;
 
+mod active_wires;
 mod deferred;
+mod diagonal;
 mod one_angle;
 mod overlap;
 mod vacuum;
@@ -106,9 +108,9 @@ fn unitary(loc: Location, mat: &Matrix, flip: bool) -> Result<Step, &'static str
 /// starts in the all-zero state. Bounded CZ expansions carry the two projector
 /// sectors explicitly. Other circuits use uncapped bonds with the usual QR
 /// roundoff tolerance. At zero rotation, number-preserving fixed gates allow
-/// the reverse pass to contract just the single-excitation sector. With one
-/// nonzero rotation and diagonal fixed gates, each derivative visits at most
-/// four basis states, including a possible two-excitation state.
+/// the reverse pass to contract just the single-excitation sector. With one or two
+/// nonzero rotations and diagonal fixed gates, each derivative needs only
+/// the active wires and at most one extra wire.
 /// Gates may act within a site or along a neighboring leg.
 /// The identity coefficient contributes only to the energy.
 #[derive(Debug)]
@@ -120,7 +122,7 @@ pub struct MpsReversePlan {
     steps: Vec<Step>,
     action: LocalPauliAction,
     vacuum_elements: Option<(f64, Vec<Complex64>)>,
-    one_angle: Option<Vec<super::expectations::VacuumTerm>>,
+    diagonal_terms: Option<Vec<super::expectations::VacuumTerm>>,
     constant: f64,
 }
 
@@ -203,7 +205,7 @@ impl MpsReversePlan {
         flush(&mut steps, &mut rotations, &mut fixed, &mut fixed_wires);
         let defer_cz = deferred::eligible(&steps, layout.len());
         let vacuum_elements = vacuum::eligible(&steps).then(|| observable.vacuum_elements(weights));
-        let one_angle = (vacuum_elements.is_some() && one_angle::diagonal(&steps))
+        let diagonal_terms = (vacuum_elements.is_some() && diagonal::eligible(&steps))
             .then(|| observable.vacuum_terms(weights));
         let fixed_gates_monomial = defer_cz
             && steps.iter().all(|step| match step {
@@ -223,7 +225,7 @@ impl MpsReversePlan {
             steps,
             action,
             vacuum_elements,
-            one_angle,
+            diagonal_terms,
             constant,
         })
     }
@@ -245,19 +247,30 @@ impl MpsReversePlan {
         }
         if let Some((diagonal, singles)) = &self.vacuum_elements {
             let mut active = params.iter().enumerate().filter(|(_, x)| **x != 0.);
-            if let Some((index, &angle)) = active.next() {
-                if let Some(terms) = &self.one_angle {
-                    if active.next().is_none() {
-                        return Ok(one_angle::evaluate(
-                            self, terms, *diagonal, singles, index, angle,
-                        ));
-                    }
-                }
-            } else {
+            let Some((index, &angle)) = active.next() else {
                 return Ok((
                     self.constant + diagonal,
                     vacuum::derivatives(&self.steps, singles, params.len()),
                 ));
+            };
+            if let Some(terms) = &self.diagonal_terms {
+                match active.next() {
+                    None => {
+                        return Ok(one_angle::evaluate(
+                            self, terms, *diagonal, singles, index, angle,
+                        ))
+                    }
+                    Some((second, _)) if active.next().is_none() => {
+                        return Ok(active_wires::evaluate(
+                            self,
+                            terms,
+                            *diagonal,
+                            params,
+                            [index, second],
+                        ));
+                    }
+                    _ => {}
+                }
             }
         }
         if self.uses_deferred(params) {

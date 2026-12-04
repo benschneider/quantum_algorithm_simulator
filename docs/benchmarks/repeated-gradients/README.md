@@ -2,6 +2,24 @@
 
 Each call takes a new vector of angles and returns the energy and its derivative with respect to every angle. The circuit topology and observable stay fixed. There is no optimizer, sampling or molecular integral generation in the timing.
 
+## Two active rotations, December 4, 2026
+
+With two nonzero Ry rotations and diagonal fixed gates, the ket has at most four occupied bitstrings. A derivative on another wire can be evaluated by also tracking a flip on that wire. The 512-qubit benchmark changes both angles and their locations between calls on the same compiled plan.
+
+| Active rotations | Reused plan, µs | Peak RSS, MiB | Build + first call, ms | Peak RSS, MiB |
+|---|---:|---:|---:|---:|
+| Same wire | 22975.27 → 48.88 | 35.05 → 4.41 | 24.584 → 0.872 | 19.88 → 4.36 |
+| Neighboring wires | 22908.86 → 58.45 | 31.56 → 4.38 | 24.977 → 0.904 | 19.88 → 4.31 |
+| Separated wires | 23068.14 → 59.58 | 34.33 → 4.44 | 25.117 → 0.901 | 19.84 → 4.28 |
+| One nonzero angle | 29.93 → 30.95 | 4.34 → 4.38 | 0.870 → 0.858 | 4.33 → 4.28 |
+| All angles zero | 13.48 → 13.16 | 4.38 → 4.39 | 0.895 → 0.844 | 4.34 → 4.38 |
+
+Each cell compares commit `8c28796` with the two-rotation path. Ten fresh single-threaded processes per method alternated run order. Time is the median and RSS is the highest whole-process reading. Reused-plan trials timed two evaluations after warm-up. The same-wire pair includes an interior wire and the left endpoint. The neighboring cases cross a site boundary or share a paired site, and both encounter a CZ while the two wires can be occupied. The separated cases use the two ends or an interior rotation of 1e−12 paired with a rotation on wire 1. First-call trials build the gate schedule and plan, then evaluate the first point of each group without warm-up. [All 200 trials](two-rotation-trials.csv)
+
+All 9,216 gradient components for the six two-angle points were checked by independently evolving each ±π/2 parameter shift at 60 digits. Each shifted circuit occupies at most eight explicit basis states. Worst component error fell from 4.83e−14 to 4.72e−16. The current energy was the nearest binary64 value to the reference on all six points, compared with three previously. All 3,072 components and both energies at the zero- and one-angle controls matched the earlier engine bit for bit. At eight wires the sparse parameter-shift reference agreed with a 60-digit full-state adjoint to within 2.62e−59 across the eight points. A third nonzero angle of 1e−12 selected the previous fallback in the tested circuit and preserved its complete output. [Per-point energy, maximum and RMS gradient errors](two-rotation-accuracy.csv)
+
+Run `python3 docs/benchmarks/repeated-gradients/one_rotation.py /tmp/qs-two-rotation --two` using the dependencies below.
+
 ## A single active rotation, December 4, 2026
 
 With diagonal fixed gates and exactly one nonzero Ry, the ket occupies at most two bitstrings. Each independent Ry derivative also needs the bitstrings obtained by flipping its own wire. The plan tracks the relative phases on those branches, including the phase from a CZ between two occupied neighbors. The active rotation can move to a different layer or wire between evaluations of the same plan.

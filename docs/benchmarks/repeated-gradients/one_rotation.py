@@ -1,4 +1,4 @@
-"""Benchmark a changing single Ry angle and verify every derivative by sparse parameter shift."""
+"""Benchmark one or two changing Ry angles and check every derivative by sparse parameter shift."""
 
 import argparse
 from functools import lru_cache
@@ -27,6 +27,20 @@ def points(n):
         "middle-center": ((1, n // 2, -1.2),),
         "last-right": ((2, n - 1, 2.1),),
         "small-interior": ((1, n // 2 - 1, 1e-12),),
+    }
+
+
+def two_rotation_points(n):
+    q = n // 2
+    return {
+        "zero": (),
+        "one": ((1, q, -1.2),),
+        "same-center": ((0, q, 0.7), (2, q, -1.2)),
+        "same-left": ((1, 0, -0.9), (2, 0, 0.43)),
+        "neighbors-across-sites": ((0, q - 1, 0.81), (2, q, -1.2)),
+        "neighbors-same-site": ((2, q, 0.4), (2, q + 1, 1.19)),
+        "opposite-ends": ((2, n - 1, 2.1), (0, 0, -0.75)),
+        "separated-tiny": ((1, q - 1, 1e-12), (0, 1, 1.3)),
     }
 
 
@@ -72,7 +86,7 @@ def sparse_energy(n, rotations):
                 bits ^= lsb
             if (b & (b >> 1)).bit_count() % 2:
                 state[b] = -state[b]
-    assert len(state) <= 4
+    assert len(state) <= 1 << len({wire for _, wire in rotations})
     energy = mp.mpf(0)
     for b, z in state.items():
         domain_walls = ((b ^ (b >> 1)) & ((1 << (n - 1)) - 1)).bit_count()
@@ -97,12 +111,12 @@ def reference(n, active):
     return result
 
 
-def check_oracle(folder):
+def check_oracle(folder, cases=points):
     n = 8
     path = folder / "controls"
-    active = list(points(n).values())
-    two_angles = ((0, 2, -0.6), (2, 5, 1e-12))
-    write_points(path, n, [*active, two_angles])
+    active = list(cases(n).values())
+    three_angles = ((0, 2, -0.6), (1, 3, 0.2), (2, 5, 1e-12))
+    write_points(path, n, [*active, three_angles])
     output = subprocess.check_output(
         [
             sys.executable,
@@ -135,35 +149,47 @@ def check_oracle(folder):
         if method == "previous":
             fallback = rows[-1]
         else:
-            assert rows[-1] == fallback, "two-active-rotation control changed"
+            assert rows[-1] == fallback, "three-active-rotation control changed"
 
 
-def build(folder, method):
+def build(folder, method, revision="b075f13"):
     destination = folder / method
     destination.mkdir(exist_ok=True)
     run.ROOT = ROOT
     if method == "previous":
         run.ROOT = folder / "baseline"
         data = subprocess.check_output(
-            ["git", "archive", "b075f13", "crates/quantsim_core"], cwd=ROOT
+            ["git", "archive", revision, "crates/quantsim_core"], cwd=ROOT
         )
         with tarfile.open(fileobj=io.BytesIO(data)) as archive:
             archive.extractall(run.ROOT, filter="data")
     return run.build(destination, HERE / "mps.rs", ("num_complex", "nalgebra"))
 
 
-def run_bench(folder, output, oracle):
+def run_bench(folder, output, oracle, two=False):
     n = 512
-    cases = points(n)
+    cases = two_rotation_points(n) if two else points(n)
     traces = {}
     trials = []
-    mixed = list(cases)[1:]
-    groups = [
-        ("changed", "mps-reverse", mixed),
-        ("changed-first", "mps-first", ["middle-center"]),
-        ("zero", "mps-reverse", ["zero"] * len(mixed)),
-        ("zero-first", "mps-first", ["zero"]),
-    ]
+    groups = []
+    if two:
+        for label, names in [
+            ("same-wire", ["same-center", "same-left"]),
+            ("neighbors", ["neighbors-across-sites", "neighbors-same-site"]),
+            ("separated", ["opposite-ends", "separated-tiny"]),
+            ("one", ["one", "one"]),
+            ("zero", ["zero", "zero"]),
+        ]:
+            groups.append((label, "mps-reverse", names))
+            groups.append((label + "-first", "mps-first", names[:1]))
+    else:
+        mixed = list(cases)[1:]
+        groups = [
+            ("changed", "mps-reverse", mixed),
+            ("changed-first", "mps-first", ["middle-center"]),
+            ("zero", "mps-reverse", ["zero"] * len(mixed)),
+            ("zero-first", "mps-first", ["zero"]),
+        ]
     for label, mode, names in groups:
         path = folder / "angles"
         write_points(path, n, [cases[key] for key in names])
@@ -200,8 +226,10 @@ def run_bench(folder, output, oracle):
         nearest_energy = row[0] == float(reference_row[0])
         if method == "production":
             assert nearest_energy, (name, row[0], reference_row[0])
-        gradient_limit = mp.mpf("1e-15" if method == "production" else "5e-14")
-        assert energy < mp.mpf("5e-14") and peak < gradient_limit, (
+        previous_limit = mp.mpf("2e-13" if two else "5e-14")
+        production_limit = mp.mpf("2e-15" if two else "1e-15")
+        gradient_limit = production_limit if method == "production" else previous_limit
+        assert energy < previous_limit and peak < gradient_limit, (
             name,
             method,
             energy,
@@ -223,24 +251,34 @@ def run_bench(folder, output, oracle):
             )
         )
     assert traces[("previous", "zero")] == traces[("production", "zero")]
+    if two:
+        assert traces[("previous", "one")] == traces[("production", "one")]
     output.mkdir(parents=True, exist_ok=True)
-    save(output / "one-rotation-trials.csv", trials)
-    save(output / "one-rotation-accuracy.csv", accuracy)
+    prefix = "two-rotation" if two else "one-rotation"
+    save(output / f"{prefix}-trials.csv", trials)
+    save(output / f"{prefix}-accuracy.csv", accuracy)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
+    parser.add_argument(
+        "--two",
+        action="store_true",
+        help="compare two active rotations with the archived 8c28796 engine",
+    )
     args = parser.parse_args()
     os.environ.update(run.limits(1))
     mp.mp.dps = 60
+    cases = two_rotation_points if args.two else points
+    revision = "8c28796" if args.two else "b075f13"
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         for method in ("previous", "production"):
-            build(folder, method)
-        check_oracle(folder)
-        oracle = {name: reference(512, active) for name, active in points(512).items()}
-        run_bench(folder, args.output, oracle)
+            build(folder, method, revision)
+        check_oracle(folder, cases)
+        oracle = {name: reference(512, active) for name, active in cases(512).items()}
+        run_bench(folder, args.output, oracle, args.two)
 
 
 if __name__ == "__main__":
