@@ -1,8 +1,8 @@
 //! Amplitude-only planning. A terminal basis permutation moves an output
 //! address to exactly one input address, without changing its complex phase.
 use super::{
-    blocks, Circuit, CliffordDiagonalState, CompactMethod, CompactPlan, CompactState, Gate,
-    ValidationError,
+    blocks, cut_rank, cut_tree, Circuit, CliffordDiagonalState, CompactMethod, CompactPlan,
+    CompactState, Gate, ValidationError,
 };
 use crate::{BasisIndex, ScaledAmplitude};
 use num_complex::{Complex32, Complex64};
@@ -78,6 +78,12 @@ pub struct AmplitudeReadout {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AmplitudeBatchMethod {
     Blocks,
+    /// A quadratic graph phase evaluated by summing over parity patterns across wire cuts.
+    CutRank,
+    /// A graph phase contracted on a join/union tree with parity-resolved local sums.
+    CutRankTree,
+    /// An exact Walsh transform on the free variables of a projected graph phase.
+    GraphPhaseWalsh,
     Compact,
     Dense,
     Empty,
@@ -91,6 +97,10 @@ pub struct AmplitudeBatch {
 }
 
 impl AmplitudeBatch {
+    pub(super) fn new(method: AmplitudeBatchMethod, amplitudes: Vec<Complex64>) -> Self {
+        Self { method, amplitudes }
+    }
+
     pub fn method(&self) -> AmplitudeBatchMethod {
         self.method
     }
@@ -297,27 +307,34 @@ impl Circuit {
             return Err(query_error(index));
         }
         let plan = self.plan_compact_prefix(depth);
-        if self.num_qubits <= 128
-            && addresses.len() <= blocks::MAX_QUERIES
-            && matches!(
-                plan.as_ref().map(|p| p.method()),
-                Ok(CompactMethod::Grouped | CompactMethod::ProductOrGrouped)
-            )
-        {
+        if matches!(
+            plan.as_ref().map(|p| p.method()),
+            Ok(CompactMethod::Grouped | CompactMethod::ProductOrGrouped)
+        ) {
             // A projected key describes the input to the suffix permutation.
             // Keep the caller's order so duplicates share work and retain their positions.
-            let mapped: Vec<_> = addresses
+            let mapped = addresses
                 .iter()
-                .map(|a| {
-                    let index = remap.map_address(a).expect("validated address");
-                    u128::try_from(index.as_ref()).expect("at most 128 wires")
-                })
-                .collect();
-            if let Some(amplitudes) = blocks::try_batch(self, depth, &mapped) {
-                return Ok(AmplitudeBatch {
-                    method: AmplitudeBatchMethod::Blocks,
-                    amplitudes,
-                });
+                .map(|a| remap.map_address(a).expect("validated address"));
+            if self.num_qubits > 128 {
+                if let Some(batch) = cut_tree::try_batch(self, depth, mapped) {
+                    return Ok(batch);
+                }
+            } else {
+                let mapped =
+                    mapped.map(|index| u128::try_from(index.as_ref()).expect("at most 128 wires"));
+                if let Some(batch) = cut_rank::try_batch(self, depth, mapped.clone()) {
+                    return Ok(batch);
+                }
+                if mapped.len() <= blocks::MAX_QUERIES {
+                    let mapped: Vec<_> = mapped.collect();
+                    if let Some(amplitudes) = blocks::try_batch(self, depth, &mapped) {
+                        return Ok(AmplitudeBatch {
+                            method: AmplitudeBatchMethod::Blocks,
+                            amplitudes,
+                        });
+                    }
+                }
             }
         }
         let readout = self.prepare_amplitude_source(remap, plan)?;

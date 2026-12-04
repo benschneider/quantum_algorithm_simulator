@@ -1,0 +1,33 @@
+register,core,family,order,final_H,seed,requested,build,status,route,peak_MiB,shot_digest,oracle_checked
+160,60,grid6,logical,0,137,128,before,ok,CliffordDiagonal,3.766,7c9ab44555e495393af721ff824e5a1582f63329894b51d7e7bc766e4ea605bf,0
+160,60,grid6,logical,0,137,128,after,ok,CliffordDiagonal,3.75,7c9ab44555e495393af721ff824e5a1582f63329894b51d7e7bc766e4ea605bf,0
+160,60,grid6,logical,1,137,128,before,ok,CliffordDiagonal,3.828,5a6d21ba4019c37fa2945b467da18ba183797c927194ae3ab31cd9d95ae2fad7,128
+160,60,grid6,logical,1,137,128,after,ok,CliffordDiagonal,3.797,5a6d21ba4019c37fa2945b467da18ba183797c927194ae3ab31cd9d95ae2fad7,128
+160,60,grid6,logical,160,137,128,before,heap guard,,7.844,,0
+160,60,grid6,logical,160,137,128,after,heap guard,,7.812,,0
+160,60,grid6,shuffled,0,137,128,before,ok,CliffordDiagonal,3.75,7c9ab44555e495393af721ff824e5a1582f63329894b51d7e7bc766e4ea605bf,0
+160,60,grid6,shuffled,0,137,128,after,ok,CliffordDiagonal,3.75,7c9ab44555e495393af721ff824e5a1582f63329894b51d7e7bc766e4ea605bf,0
+160,60,grid6,shuffled,1,137,128,before,ok,CliffordDiagonal,3.844,6fb76108e02e4e70e71b5da613da2dbdb76e5a60d43c600dd4296b0f14e38a1a,128
+160,60,grid6,shuffled,1,137,128,after,ok,CliffordDiagonal,3.797,6fb76108e02e4e70e71b5da613da2dbdb76e5a60d43c600dd4296b0f14e38a1a,128
+160,60,grid6,shuffled,160,137,128,before,heap guard,,7.875,,0
+160,60,grid6,shuffled,160,137,128,after,heap guard,,7.844,,0
+160,60,complement-grid6,logical,0,137,128,before,ok,CliffordDiagonal,3.938,7c9ab44555e495393af721ff824e5a1582f63329894b51d7e7bc766e4ea605bf,0
+160,60,complement-grid6,logical,0,137,128,after,ok,CliffordDiagonal,3.922,7c9ab44555e495393af721ff824e5a1582f63329894b51d7e7bc766e4ea605bf,0
+160,60,complement-grid6,logical,1,137,128,before,ok,CliffordDiagonal,4.0,c772693e96ccb94b4f91a7cc303d6207874dadba77aad6bdfdb45bf4ac1a022f,128
+160,60,complement-grid6,logical,1,137,128,after,ok,CliffordDiagonal,4.078,c772693e96ccb94b4f91a7cc303d6207874dadba77aad6bdfdb45bf4ac1a022f,128
+160,60,complement-grid6,logical,160,137,128,before,RSS guard,,132.016,,0
+160,60,complement-grid6,logical,160,137,128,after,RSS guard,,131.969,,0
+160,60,complement-grid6,shuffled,0,137,128,before,ok,CliffordDiagonal,3.938,7c9ab44555e495393af721ff824e5a1582f63329894b51d7e7bc766e4ea605bf,0
+160,60,complement-grid6,shuffled,0,137,128,after,ok,CliffordDiagonal,3.922,7c9ab44555e495393af721ff824e5a1582f63329894b51d7e7bc766e4ea605bf,0
+160,60,complement-grid6,shuffled,1,137,128,before,ok,CliffordDiagonal,4.016,5c881a539969a0f0cf8f431a8d1939e73cd7230d867b919aad9c770b8a35bf32,128
+160,60,complement-grid6,shuffled,1,137,128,after,ok,CliffordDiagonal,3.984,5c881a539969a0f0cf8f431a8d1939e73cd7230d867b919aad9c770b8a35bf32,128
+160,60,complement-grid6,shuffled,160,137,128,before,RSS guard,,132.016,,0
+160,60,complement-grid6,shuffled,160,137,128,after,RSS guard,,132.047,,0
+19,18,grid6,logical,19,137,128,before,ok,Grouped,15.016,6866dcd77d5f0628a5abebfc182a59530c696b51ef570c46ec24cc870e661b17,128
+19,18,grid6,logical,19,137,128,after,ok,Grouped,15.0,6866dcd77d5f0628a5abebfc182a59530c696b51ef570c46ec24cc870e661b17,128
+19,18,grid6,shuffled,19,137,128,before,ok,Grouped,14.984,8dda3bfae2f113d088b0346c390cfaedcd4b2d150fbd1035c45f94414bfa0b4f,128
+19,18,grid6,shuffled,19,137,128,after,ok,Grouped,15.031,8dda3bfae2f113d088b0346c390cfaedcd4b2d150fbd1035c45f94414bfa0b4f,128
+19,18,complement-grid6,logical,19,137,128,before,ok,Grouped,18.984,4e250fadda148499e8715a6836d3fb5db7b2d9729fb84ad005cb2c752b07e388,128
+19,18,complement-grid6,logical,19,137,128,after,ok,Grouped,19.016,4e250fadda148499e8715a6836d3fb5db7b2d9729fb84ad005cb2c752b07e388,128
+19,18,complement-grid6,shuffled,19,137,128,before,ok,Grouped,19.0,c679337636c8aa660960e01580d7699008e050acae3c18fab925c691d7c19422,128
+19,18,complement-grid6,shuffled,19,137,128,after,ok,Grouped,18.969,c679337636c8aa660960e01580d7699008e050acae3c18fab925c691d7c19422,128

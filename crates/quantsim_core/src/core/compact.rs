@@ -1,5 +1,8 @@
 mod amplitude;
 mod blocks;
+mod cut_rank;
+mod cut_tree;
+mod phase_walsh;
 pub use amplitude::{AmplitudeBatch, AmplitudeBatchMethod, AmplitudeReadout, TerminalBasisRemap};
 
 use super::circuit::{Circuit, ValidationError};
