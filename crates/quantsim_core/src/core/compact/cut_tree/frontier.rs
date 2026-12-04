@@ -6,10 +6,10 @@ use num_bigint::{BigInt, BigUint};
 use num_traits::{One, Zero};
 use std::ops::{AddAssign, SubAssign};
 
-// Use the same 4 MiB working-set scale as the full graph-phase Walsh table.
-// A query evaluates one frontier at a time. Its two rolling vectors can each
-// retain the largest layer encountered, even after the boundary shrinks.
-const FRONTIER_SCRATCH_BYTES: usize = 4 << 20;
+// Allow 8 MiB for the two rolling coefficient tables. One frontier is
+// evaluated at a time; both vectors can retain the largest layer encountered.
+const FRONTIER_SCRATCH_BYTES: usize = 8 << 20;
+const FRONTIER_STARTS: usize = 4;
 
 // One coefficient sums at most 2^wires signed unit contributions, including
 // intermediate accumulations. Use a signed width that can also hold +2^wires.
@@ -131,7 +131,6 @@ impl Frontier {
         queries: u64,
         budget: &mut u64,
     ) -> Option<Self> {
-        let mut remaining = region.clone();
         let mut degree = vec![0usize; rows.len()];
         let width = region.count_ones() as usize;
         let mut sum = 0;
@@ -158,70 +157,100 @@ impl Frontier {
             }
         }
         let first = bits(region).min_by_key(|&q| degree[q])?;
-        let mut candidates = BigUint::one() << first;
-        let mut boundary: Vec<usize> = Vec::new();
-        let mut layers = Vec::new();
-        while !remaining.is_zero() {
-            // Prefer a next wire that closes live slots, then a wire with
-            // fewer future neighbors. The ordering is inferred from edges.
-            let q = bits(&candidates).min_by_key(|&q| {
-                let closing = boundary
-                    .iter()
-                    .filter(|&&r| degree[r] == 1 && (rows[q].bit(r as u64) ^ complement))
-                    .count();
-                (
-                    boundary.len() - closing + usize::from(degree[q] != 0),
-                    degree[q],
-                )
-            })?;
-            let mut adjacent = 0;
-            let mut kept = Vec::new();
-            for (slot, &r) in boundary.iter().enumerate() {
-                if rows[q].bit(r as u64) ^ complement {
-                    adjacent |= 1usize << slot;
+        let try_start = |first: usize, limit: u64| {
+            let mut left = limit;
+            let mut remaining = region.clone();
+            let mut degree = degree.clone();
+            let mut candidates = BigUint::one() << first;
+            let mut boundary: Vec<usize> = Vec::new();
+            let mut layers = Vec::new();
+            while !remaining.is_zero() {
+                // Prefer a next wire that closes live slots, then a wire with
+                // fewer future neighbors. The ordering is inferred from edges.
+                let q = bits(&candidates).min_by_key(|&q| {
+                    let closing = boundary
+                        .iter()
+                        .filter(|&&r| degree[r] == 1 && (rows[q].bit(r as u64) ^ complement))
+                        .count();
+                    (
+                        boundary.len() - closing + usize::from(degree[q] != 0),
+                        degree[q],
+                    )
+                })?;
+                let mut adjacent = 0;
+                let mut kept = Vec::new();
+                for (slot, &r) in boundary.iter().enumerate() {
+                    if rows[q].bit(r as u64) ^ complement {
+                        adjacent |= 1usize << slot;
+                        degree[r] -= 1;
+                    }
+                    if degree[r] != 0 {
+                        kept.push(slot);
+                    }
+                }
+                let live = kept.len() + usize::from(degree[q] != 0);
+                if !rolling_table_fits(live, width) {
+                    return None;
+                }
+                let inputs = 1usize << boundary.len();
+                // Two assignments of q and two parity sectors. Charge wider
+                // accumulators for the worst-case bit growth in the partial sum.
+                let limbs = (layers.len() + 1).div_ceil(64) as u64;
+                let work = (inputs as u64)
+                    .saturating_mul(queries.saturating_mul(4 * limbs).saturating_add(1));
+                left = left.checked_sub(work)?;
+                let one = if degree[q] != 0 { 1 << kept.len() } else { 0 };
+                let retained = kept.iter().fold(0, |mask, &slot| mask | (1usize << slot));
+                layers.push(Layer {
+                    wire: q,
+                    phase: wires[q].phase,
+                    outputs: 1 << live,
+                    one,
+                    retained,
+                    adjacent,
+                });
+                boundary = kept.iter().map(|&slot| boundary[slot]).collect();
+                if one != 0 {
+                    boundary.push(q);
+                }
+                remaining.set_bit(q as u64, false);
+                candidates.set_bit(q as u64, false);
+                let mut neighbors = &rows[q] & &remaining;
+                if complement {
+                    neighbors ^= &remaining;
+                }
+                for r in bits(&neighbors) {
                     degree[r] -= 1;
                 }
-                if degree[r] != 0 {
-                    kept.push(slot);
+                candidates |= neighbors;
+            }
+            Some((Self { layers, complement }, limit - left))
+        };
+
+        let mut best = try_start(first, *budget);
+        // Keep the single scan when the average frontier has at most one
+        // assignment per region vertex. Beyond this scale the transfer work
+        // can pay for comparing a few alternative low-degree starting wires.
+        if FRONTIER_STARTS > 1
+            && best.as_ref().is_none_or(|(plan, _)| {
+                plan.layers.iter().map(|layer| layer.outputs).sum::<usize>() > width * width
+            })
+        {
+            let mut starts: Vec<_> = bits(region).filter(|&q| q != first).collect();
+            starts.sort_unstable_by_key(|&q| (degree[q], q));
+            for q in starts.into_iter().take(FRONTIER_STARTS - 1) {
+                // Stop as soon as this traversal cannot beat the incumbent.
+                // Only the chosen contraction is charged to the caller.
+                let limit = best.as_ref().map_or(*budget, |(_, work)| work - 1);
+                if let Some(candidate) = try_start(q, limit) {
+                    best = Some(candidate);
                 }
             }
-            let live = kept.len() + usize::from(degree[q] != 0);
-            if !rolling_table_fits(live, width) {
-                return None;
-            }
-            let inputs = 1usize << boundary.len();
-            // Two assignments of q and two parity sectors. Charge wider
-            // accumulators for the worst-case bit growth in the partial sum.
-            let limbs = (layers.len() + 1).div_ceil(64) as u64;
-            let work =
-                (inputs as u64).saturating_mul(queries.saturating_mul(4 * limbs).saturating_add(1));
-            *budget = budget.checked_sub(work)?;
-            let one = if degree[q] != 0 { 1 << kept.len() } else { 0 };
-            let retained = kept.iter().fold(0, |mask, &slot| mask | (1usize << slot));
-            layers.push(Layer {
-                wire: q,
-                phase: wires[q].phase,
-                outputs: 1 << live,
-                one,
-                retained,
-                adjacent,
-            });
-            boundary = kept.iter().map(|&slot| boundary[slot]).collect();
-            if one != 0 {
-                boundary.push(q);
-            }
-            remaining.set_bit(q as u64, false);
-            candidates.set_bit(q as u64, false);
-            let mut neighbors = &rows[q] & &remaining;
-            if complement {
-                neighbors ^= &remaining;
-            }
-            for r in bits(&neighbors) {
-                degree[r] -= 1;
-            }
-            candidates |= neighbors;
         }
-        Some(Self { layers, complement })
+        best.map(|(plan, work)| {
+            *budget -= work;
+            plan
+        })
     }
 
     pub(super) fn parity_sums(&self, address: &BasisIndex) -> [Coeff; 2] {
@@ -327,16 +356,69 @@ mod tests {
 
     #[test]
     fn rolling_table_budget_accounts_for_coefficient_precision_and_shift_overflow() {
-        assert!(rolling_table_fits(14, 60));
-        assert!(!rolling_table_fits(15, 60));
-        assert!(rolling_table_fits(14, 126));
-        assert!(!rolling_table_fits(14, 127));
-        assert!(rolling_table_fits(13, 254));
-        assert!(!rolling_table_fits(13, 255));
-        assert!(rolling_table_fits(12, 510));
-        assert!(!rolling_table_fits(12, 511));
-        assert!(!rolling_table_fits(14, 2048));
+        // At 128 bits each assignment occupies 256 bytes across both buffers.
+        let slots = (FRONTIER_SCRATCH_BYTES / 256).ilog2() as usize;
+        assert!(rolling_table_fits(slots, 60));
+        assert!(!rolling_table_fits(slots + 1, 60));
+        assert!(rolling_table_fits(slots, 126));
+        assert!(!rolling_table_fits(slots, 127));
+        assert!(rolling_table_fits(slots - 1, 254));
+        assert!(!rolling_table_fits(slots - 1, 255));
+        assert!(rolling_table_fits(slots - 2, 510));
+        assert!(!rolling_table_fits(slots - 2, 511));
+        assert!(!rolling_table_fits(slots, 2048));
         assert!(!rolling_table_fits(usize::BITS as usize, 60));
+    }
+
+    #[test]
+    fn alternative_start_fits_a_work_budget_that_the_first_start_exceeds() {
+        let n = 12;
+        let edges = [
+            (0, 1),
+            (0, 2),
+            (0, 4),
+            (0, 5),
+            (0, 10),
+            (1, 2),
+            (1, 3),
+            (1, 4),
+            (1, 5),
+            (1, 10),
+            (2, 7),
+            (2, 11),
+            (3, 5),
+            (4, 11),
+            (5, 8),
+            (5, 9),
+            (5, 11),
+            (6, 11),
+            (7, 9),
+            (7, 11),
+            (10, 11),
+        ];
+        let mut rows = vec![BigUint::zero(); n];
+        for (a, b) in edges {
+            rows[a].set_bit(b as u64, true);
+            rows[b].set_bit(a as u64, true);
+        }
+        let wires = vec![Wire::default(); n];
+        let region = (BigUint::one() << n) - 1u8;
+        let mut ample = u64::MAX;
+        let first = Frontier::compile(&rows, &wires, &region, 1, &mut ample).unwrap();
+        // Starting at wire 6 needs 133 visited assignments; wire 8 needs 79.
+        assert_eq!(first.layers[0].wire, 6);
+        assert_eq!(u64::MAX - ample, 5 * 133);
+        let mut available = 5 * 79;
+        let second = Frontier::compile(&rows, &wires, &region, 1, &mut available).unwrap();
+        assert_eq!(second.layers[0].wire, 8);
+        assert_eq!(available, 0);
+        for y in [0, 1, 179, 1025, 4095] {
+            let address = BigUint::from(y as u32);
+            assert_eq!(first.parity_sums(&address), second.parity_sums(&address));
+        }
+        let mut insufficient = 5 * 79 - 1;
+        assert!(Frontier::compile(&rows, &wires, &region, 1, &mut insufficient).is_none());
+        assert_eq!(insufficient, 5 * 79 - 1);
     }
 
     #[test]

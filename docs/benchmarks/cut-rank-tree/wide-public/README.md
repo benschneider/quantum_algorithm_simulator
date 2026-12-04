@@ -1,6 +1,6 @@
 # Public amplitude lookup on wide graph phases
 
-The [narrow-separator follow-up](frontier.md) extends this readout to larger unresolved regions, including shuffled 2,048-wire cycles and dense complements of narrow grids. The [rectangular grid sweep](grid-widths.md) measures the precision and boundary-width crossovers. The [wider seeded measurements](wider-grid-marginals.md) check complete shots through indexed amplitudes.
+The [narrow-separator follow-up](frontier.md) extends this readout to larger unresolved regions, including shuffled 2,048-wire cycles and dense complements of narrow grids. The [rectangular grid sweep](grid-widths.md) measures the precision and boundary-width crossovers. The [four-way comparison](frontier-allowance.md) measures the effect of trying alternative starting wires and allowing 8 MiB of scratch. The [wider seeded measurements](wider-grid-marginals.md) check complete shots through indexed amplitudes.
 
 
 December 4, 2026. These circuits start with one H on every wire, apply CZ couplings and eighth-root phase gates, and finish with H on the measured subset. Six requested amplitudes include the zero address, a single flipped bit, all ones, a seeded random address, a high single bit and a duplicate. Each gate is a separate authored column. The wire permutation moves the whole circuit and every queried address together. The logical state and outputs therefore stay the same across layouts.
