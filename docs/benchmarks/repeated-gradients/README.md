@@ -1,0 +1,64 @@
+# Repeated energy and gradient evaluations
+
+Each call takes a new vector of angles and returns the energy and its derivative with respect to every angle. The circuit topology and observable stay fixed. There is no optimizer, sampling or molecular integral generation in the timing.
+
+## Reusable MPS reverse pass, December 4, 2026
+
+Each cell gives the median time for one energy and its full gradient, followed by the highest process RSS across five fresh single-threaded trials. All four methods ran again on the original angles. [All 60 measurements and error maxima](reverse-trials.csv)
+
+| Circuit | Angles | Points | Quantsim MPS shift | Quantsim MPS reverse | Qulacs dense shift | Qulacs dense backprop |
+|---|---:|---:|---:|---:|---:|---:|
+| H₂ at 0.75 Å, 2 qubits | 1 | 256 | 6.85 µs / 2.25 MiB | 1.13 µs / 2.27 MiB | 5.76 µs / 15.45 MiB | 11.27 µs / 15.50 MiB |
+| Ising, 8 qubits | 24 | 24 | 4.68 ms / 2.56 MiB | 0.371 ms / 2.95 MiB | 1.62 ms / 15.44 MiB | 0.180 ms / 15.53 MiB |
+| Ising, 16 qubits | 48 | 12 | 45.43 ms / 2.61 MiB | 4.79 ms / 3.88 MiB | 1,439 ms / 16.38 MiB | 73.23 ms / 22.47 MiB |
+
+The reverse pass reduced the eight-wire runtime ratio to dense backpropagation from 26.0× to 2.07×. At sixteen wires it used 1.27 MiB more peak RSS than MPS shift and cut evaluation time by 9.48×. It took one forward preparation and one backward sweep for all 48 derivatives. The memory difference includes the saved layer inputs, the backward state, and contraction workspace.
+
+| MPS reverse agreement | Max energy error vs dense backprop | Max component error vs dense backprop | Max energy error vs MPS shift | Max component error vs MPS shift |
+|---|---:|---:|---:|---:|
+| H₂ at 0.75 Å, 2 qubits | 4.44e−16 | 2.22e−16 | 4.44e−16 | 4.44e−16 |
+| Ising, 8 qubits | 3.55e−14 | 1.82e−14 | 1.24e−14 | 9.55e−15 |
+| Ising, 16 qubits | 6.57e−14 | 5.62e−14 | 2.49e−14 | 1.23e−14 |
+
+Checks cover all 292 distinct parameter vectors and 1,408 gradient components per trial. Errors are absolute. H₂ energies use hartree and derivatives use hartree per radian.
+
+## Original parameter-shift baseline
+
+Five trials per case on macOS 27.2.1 arm64, native release Rust 1.99.1 and Qulacs 0.6.14 through Python 3.11.9. Each cell reports the median time per energy and full gradient, followed by the highest process RSS across the five trials. The 256 H₂ points, 24 eight-wire points and 12 sixteen-wire points were repeated across trials. [Raw timings, memory and agreement](trials.csv)
+
+| Circuit | Independent angles | Quantsim MPS shift | Qulacs dense shift | Qulacs dense backprop |
+|---|---:|---:|---:|---:|
+| H₂, 2 wires | 1 | 6.96 µs / 2.13 MiB | 5.89 µs / 15.77 MiB | 11.49 µs / 15.66 MiB |
+| Ising, 8 wires | 24 | 4.734 ms / 2.48 MiB | 1.646 ms / 15.45 MiB | 0.182 ms / 15.59 MiB |
+| Ising, 16 wires | 48 | 45.76 ms / 2.56 MiB | 1,475 ms / 16.52 MiB | 74.66 ms / 25.52 MiB |
+
+| Circuit | Largest Quantsim energy error | Largest Quantsim gradient-component error |
+|---|---:|---:|
+| H₂, 2 wires | 3.33 × 10⁻¹⁶ Eh | 4.44 × 10⁻¹⁶ Eh/rad |
+| Ising, 8 wires | 2.31 × 10⁻¹⁴ | 1.82 × 10⁻¹⁴ |
+| Ising, 16 wires | 4.09 × 10⁻¹⁴ | 5.20 × 10⁻¹⁴ |
+
+At eight wires dense backpropagation was 26.1 times faster than MPS parameter shift. At sixteen wires MPS took 61% of dense backpropagation's time even with 97 state preparations per vector. This reversal applies to the tested shallow chain. Both width and parameter count grew between measurements. These measurements motivated the reverse-pass trial above. The earlier tied-angle timings answer a different gradient request.
+
+## Circuits
+
+* **H₂ at 0.75 Å.** The two-qubit X, Ry, CNOT circuit uses the six published STO-6G coefficients in the [existing benchmark](../chemistry-readout/h2_terms.csv), including the identity contribution. The single free angle changes at every call.
+* **Open Ising chain.** The energy is −0.7 Σ Xᵢ − Σ Zᵢ Zᵢ₊₁. Each of three layers applies an independently parameterized Ry followed by a fixed Z phase on every wire, then CZ on every neighboring pair. The fixed phases and observable follow the [Ising example](../../../crates/quantsim_core/examples/vqe_energy_probe.rs). Independent angles give a 24-component gradient at eight qubits and 48 components at sixteen. The earlier [window benchmark](../vqe-window-cones.md) returns one derivative for a shared angle.
+
+## Methods
+
+For the parameter-shift baseline, the native Rust worker prepares an uncapped paired-site MPS and reuses a public `LocalExpectationPlan` across every point and shift. It uses the exact single-gate parameter-shift identity for each Ry. Each call therefore prepares 1 + 2p states for p independent angles. Qulacs evolves the full complex state vector and reuses a parametric circuit and observable. One dense timing uses the same two shifts per angle. The other uses Qulacs backpropagation. Qulacs and Quantsim use opposite angle sign conventions, accounted for in both the forward circuit and the gradient. The fixed Z rotations differ by a global phase.
+
+For the reverse pass, the caller compiles the wire layout, gate sequence, Pauli terms and weights into an `MpsReversePlan`. Each `evaluate(&angles)` prepares the MPS once and saves its state before each group of commuting Ry rotations. Applying the weighted Pauli sum produces a second MPS for the backward sweep. At each group, left and right partial contractions serve all independent derivatives, returned in circuit order. States and contractions are recomputed for changed angles. Only the gate and observable schedules persist across calls. The plan accepts fixed single-wire unitaries, fixed two-wire unitaries on a rung or neighboring leg, and independent Ry angles. The plan is opt-in. [Library implementation](../../../crates/quantsim_core/src/core/paired_site/reverse.rs)
+
+Each width uses one deterministic set of independent angle vectors sampled uniformly from [−π, π] with Python seed 711 + width. All methods consume the same serialized inputs. Each trial runs each method in a fresh single-threaded process, in shuffled order. A complete untimed call warms each worker. The clock then covers all changed parameter bindings, preparations, observable readouts and derivatives. Plan construction, worker startup, result formatting and comparison are outside the timer. Peak resident set size is the high-water mark of the entire worker process, including startup. The four-method rerun reads each fresh child's peak using wait4. The Rust worker is a native binary and the Qulacs worker uses its Python binding, so absolute RSS includes different runtime overheads.
+
+For every trial, the driver checks each finite energy and gradient component against full-state Qulacs backpropagation at the same point, with an absolute tolerance of 1e−10. The four-method rerun additionally checks all values directly against MPS parameter shift at the same tolerance. The dense shift comparison also exercises an independent gradient calculation on the reference backend.
+
+## Replay
+
+On macOS or Linux with Python 3.11+, Qulacs 0.6.14, and the project's locked Rust dependencies available locally, run from the repository root.
+
+```sh
+python docs/benchmarks/repeated-gradients/bench.py /tmp/repeated-gradient-trials.csv
+```

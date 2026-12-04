@@ -17,11 +17,13 @@ mod batch;
 mod chain;
 mod expectations;
 mod readout;
+mod reverse;
 pub use readout::PairedSiteReadout;
 pub(super) mod linear;
 mod sampling;
 pub use chain::ColumnMps;
-pub use expectations::{LocalExpectationPlan, LocalPauliTerm, Pauli};
+pub use expectations::{LocalExpectationPlan, LocalPauliAction, LocalPauliTerm, Pauli};
+pub use reverse::{MpsReverseGate, MpsReversePlan};
 
 #[derive(Debug)]
 enum BasisReadout {

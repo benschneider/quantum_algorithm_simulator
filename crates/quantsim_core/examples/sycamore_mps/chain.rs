@@ -88,6 +88,13 @@ impl ColumnMps {
         &self.sites
     }
 
+    /// The tensors on either side of the center are isometries.
+    pub(super) fn is_zero(&self) -> bool {
+        self.sites[self.center]
+            .iter()
+            .all(|z| *z == Complex64::ZERO)
+    }
+
     pub fn columns(&self) -> usize {
         self.sites.len()
     }

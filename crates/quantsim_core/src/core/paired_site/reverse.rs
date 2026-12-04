@@ -1,0 +1,230 @@
+//! Reverse-mode differentiation of local unitary circuits on paired MPS sites.
+use super::{ColumnMps, LocalExpectationPlan, LocalPauliAction, LocalPauliTerm};
+use nalgebra::DMatrix;
+use num_complex::Complex64;
+use std::collections::HashSet;
+
+mod overlap;
+
+type Matrix = DMatrix<Complex64>;
+
+/// Wires are logical indices in the supplied layout. Each Ry takes the next
+/// independent angle in circuit order. Two-wire matrices use |first, second⟩.
+#[derive(Clone, Debug)]
+pub enum MpsReverseGate {
+    Ry(usize),
+    One(usize, Matrix),
+    Two(usize, usize, Matrix),
+    Cz(usize, usize),
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Wire {
+    site: usize,
+    bit: usize,
+}
+
+#[derive(Debug)]
+enum Location {
+    One(Wire),
+    Rung(usize),
+    Leg(Wire),
+}
+
+#[derive(Debug)]
+enum Step {
+    Rotations(Vec<(usize, Wire)>),
+    Unitary(Location, Matrix, Matrix),
+    LegCz(Wire),
+}
+
+impl Step {
+    fn apply(
+        &self,
+        state: &mut ColumnMps,
+        params: &[f64],
+        inverse: bool,
+    ) -> Result<(), &'static str> {
+        match self {
+            Self::Rotations(gates) => {
+                // These rotations commute, including repeated Ry on one wire.
+                for &(index, w) in gates {
+                    let angle = params[index];
+                    let (s, c) = ((if inverse { -angle } else { angle }) / 2.).sin_cos();
+                    let ry =
+                        Matrix::from_row_slice(2, 2, &[c.into(), (-s).into(), s.into(), c.into()]);
+                    state.apply_one(w.site, w.bit, &ry);
+                }
+            }
+            Self::Unitary(loc, forward, adjoint) => {
+                let gate = if inverse { adjoint } else { forward };
+                match loc {
+                    Location::One(w) => state.apply_one(w.site, w.bit, gate),
+                    Location::Rung(site) => state.apply_rung(*site, gate),
+                    Location::Leg(w) => state.apply_leg(w.site, w.bit, gate)?,
+                }
+            }
+            Self::LegCz(w) => state.apply_leg_cz_left(w.site, w.bit)?,
+        }
+        Ok(())
+    }
+}
+
+fn unitary(loc: Location, mat: &Matrix, flip: bool) -> Result<Step, &'static str> {
+    let size = if matches!(loc, Location::One(_)) {
+        2
+    } else {
+        4
+    };
+    if mat.shape() != (size, size)
+        || !mat.iter().all(|z| z.norm_sqr() <= 1. + 1e-12)
+        || (mat.adjoint() * mat - Matrix::identity(size, size)).norm() > 1e-12
+    {
+        return Err("expected a finite unitary of the specified gate size");
+    }
+    let mat = if flip {
+        let swap = [0, 2, 1, 3];
+        Matrix::from_fn(4, 4, |i, j| mat[(swap[i], swap[j])])
+    } else {
+        mat.clone()
+    };
+    let adjoint = mat.adjoint();
+    Ok(Step::Unitary(loc, mat, adjoint))
+}
+
+/// A compiled circuit and weighted sum of local Pauli terms. Each evaluation
+/// starts in the all-zero state. The MPS uses uncapped bonds and its usual QR
+/// roundoff tolerance. Gates may act within a site or along a neighboring leg.
+/// The identity coefficient contributes only to the energy.
+#[derive(Debug)]
+pub struct MpsReversePlan {
+    sites: usize,
+    parameters: usize,
+    steps: Vec<Step>,
+    action: LocalPauliAction,
+    constant: f64,
+}
+
+impl MpsReversePlan {
+    pub fn new(
+        layout: &[[usize; 2]],
+        gates: &[MpsReverseGate],
+        terms: &[LocalPauliTerm],
+        weights: &[f64],
+        constant: f64,
+    ) -> Result<Self, &'static str> {
+        if !constant.is_finite() {
+            return Err("expected a finite constant");
+        }
+        let action = LocalExpectationPlan::new(layout, terms)?.weighted_action(weights)?;
+        let mut wires = vec![Wire { site: 0, bit: 0 }; layout.len() * 2];
+        for (site, pair) in layout.iter().enumerate() {
+            for (bit, &q) in pair.iter().enumerate() {
+                wires[q] = Wire { site, bit };
+            }
+        }
+        let wire = |q: usize| wires.get(q).copied().ok_or("invalid gate wire");
+        let mut steps = Vec::new();
+        let mut rotations = Vec::new();
+        let mut fixed = Vec::new();
+        let mut fixed_wires = HashSet::new();
+        let mut parameters = 0;
+        // Delay fixed single-wire gates so independent rotations share one
+        // pair of overlap sweeps. Flush before crossing a dependency.
+        let flush = |steps: &mut Vec<Step>,
+                     rotations: &mut Vec<_>,
+                     fixed: &mut Vec<Step>,
+                     fixed_wires: &mut HashSet<usize>| {
+            if !rotations.is_empty() {
+                steps.push(Step::Rotations(std::mem::take(rotations)));
+            }
+            steps.append(fixed);
+            fixed_wires.clear();
+        };
+        for gate in gates {
+            match gate {
+                MpsReverseGate::Ry(q) => {
+                    if fixed_wires.contains(q) {
+                        flush(&mut steps, &mut rotations, &mut fixed, &mut fixed_wires);
+                    }
+                    rotations.push((parameters, wire(*q)?));
+                    parameters += 1;
+                }
+                MpsReverseGate::One(q, mat) => {
+                    fixed.push(unitary(Location::One(wire(*q)?), mat, false)?);
+                    fixed_wires.insert(*q);
+                }
+                MpsReverseGate::Two(a, b, _) | MpsReverseGate::Cz(a, b) => {
+                    flush(&mut steps, &mut rotations, &mut fixed, &mut fixed_wires);
+                    let (a, b) = (wire(*a)?, wire(*b)?);
+                    let (loc, flip) = if a.site == b.site && a.bit != b.bit {
+                        (Location::Rung(a.site), a.bit == 1)
+                    } else if a.site.abs_diff(b.site) == 1 && a.bit == b.bit {
+                        (
+                            Location::Leg(if a.site < b.site { a } else { b }),
+                            a.site > b.site,
+                        )
+                    } else {
+                        return Err("two-wire gate must act on a rung or neighboring leg");
+                    };
+                    let step = match (gate, loc) {
+                        (MpsReverseGate::Two(_, _, mat), loc) => unitary(loc, mat, flip)?,
+                        (_, Location::Leg(w)) => Step::LegCz(w),
+                        (_, loc) => {
+                            let mut cz = Matrix::identity(4, 4);
+                            cz[(3, 3)] = -Complex64::ONE;
+                            unitary(loc, &cz, false)?
+                        }
+                    };
+                    steps.push(step);
+                }
+            }
+        }
+        flush(&mut steps, &mut rotations, &mut fixed, &mut fixed_wires);
+        Ok(Self {
+            sites: layout.len(),
+            parameters,
+            steps,
+            action,
+            constant,
+        })
+    }
+
+    /// Return the energy and one derivative per authored Ry, in input order.
+    pub fn evaluate(&self, params: &[f64]) -> Result<(f64, Vec<f64>), &'static str> {
+        if params.len() != self.parameters || !params.iter().all(|x| x.is_finite()) {
+            return Err("expected one finite angle per Ry");
+        }
+        let mut ket = ColumnMps::new(self.sites);
+        let mut inputs = Vec::new();
+        for step in &self.steps {
+            if matches!(step, Step::Rotations(_)) {
+                inputs.push(ket.clone());
+            }
+            step.apply(&mut ket, params, false)?;
+        }
+        let mut dual = self.action.apply(&ket)?;
+        let mut gradient = vec![0.; params.len()];
+        // A vanishing dual has zero derivatives and cannot undergo a two-site QR.
+        if dual.is_zero() {
+            return Ok((self.constant, gradient));
+        }
+        let energy = self.constant + overlap::overlap_real(&ket, &dual);
+        for step in self.steps.iter().rev() {
+            if inputs.is_empty() {
+                break;
+            }
+            step.apply(&mut dual, params, true)?;
+            if let Step::Rotations(gates) = step {
+                let derivatives = overlap::ry_derivatives(&inputs.pop().unwrap(), &dual);
+                for &(index, w) in gates {
+                    gradient[index] = derivatives[w.site][w.bit];
+                }
+            }
+        }
+        Ok((energy, gradient))
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -3,6 +3,9 @@ use super::ColumnMps;
 use nalgebra::DMatrix;
 use num_complex::Complex64;
 
+mod action;
+pub use action::LocalPauliAction;
+
 type Matrix = DMatrix<Complex64>;
 
 #[derive(Clone, Copy, Debug)]
@@ -20,7 +23,7 @@ pub enum LocalPauliTerm {
 }
 
 // The local operator maps |p> to i^ys (-1)^popcount(p & sign) |p ^ flip>.
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 struct Mask {
     sign: usize,
     flip: usize,
