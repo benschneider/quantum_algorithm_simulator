@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+from decimal import Decimal, localcontext
 import math
 import os
 from pathlib import Path
@@ -55,6 +56,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("results", type=Path)
     parser.add_argument("--trials", type=int, default=5)
+    parser.add_argument(
+        "--reference-python",
+        help="also verify against the 60-digit reference using this Python with NumPy and mpmath",
+    )
     args = parser.parse_args()
     assert args.trials > 0
     with (HERE.parent / "chemistry-readout/h2_terms.csv").open() as file:
@@ -74,6 +79,23 @@ def main():
             ]
             path = folder / "angles"
             path.write_text("".join(" ".join(map(repr, row)) + "\n" for row in points))
+            if args.reference_python:
+                text = subprocess.check_output(
+                    [
+                        args.reference_python,
+                        HERE / "precision_reference.py",
+                        str(n),
+                        path,
+                        weights if n == 2 else "",
+                        "--digits",
+                        "60",
+                        "--check-shift",
+                    ],
+                    text=True,
+                )
+                reference = [
+                    list(map(Decimal, line.split())) for line in text.splitlines()
+                ]
             for trial in range(args.trials):
                 methods = list(METHODS)
                 random.Random(421 + 11 * n + trial).shuffle(methods)
@@ -98,6 +120,19 @@ def main():
                         for row in rows
                     )
                 for method, (ns, rss, rows) in runs.items():
+                    extra = {}
+                    if args.reference_python:
+                        with localcontext() as ctx:
+                            ctx.prec = 70
+                            exact_values = [
+                                [Decimal.from_float(x) for x in row] for row in rows
+                            ]
+                            e, g = max_errors(exact_values, reference)
+                        assert max(e, g) < Decimal("2e-13"), (method, n, e, g)
+                        extra = dict(
+                            max_energy_error_vs_60_digits=f"{e:.8e}",
+                            max_gradient_error_vs_60_digits=f"{g:.8e}",
+                        )
                     dense_errors = max_errors(rows, runs["dense-adjoint"][2])
                     shift_errors = max_errors(rows, runs["mps-shift"][2])
                     assert max(*dense_errors, *shift_errors) < 1e-10, (
@@ -120,6 +155,7 @@ def main():
                             max_gradient_error=dense_errors[1],
                             max_energy_error_vs_mps_shift=shift_errors[0],
                             max_gradient_error_vs_mps_shift=shift_errors[1],
+                            **extra,
                         )
                     )
             for method in METHODS:

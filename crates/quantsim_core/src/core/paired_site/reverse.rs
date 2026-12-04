@@ -190,7 +190,7 @@ impl MpsReversePlan {
         })
     }
 
-    /// Return the energy and one derivative per authored Ry, in input order.
+    /// Return the normalized energy and one derivative per authored Ry, in input order.
     pub fn evaluate(&self, params: &[f64]) -> Result<(f64, Vec<f64>), &'static str> {
         if params.len() != self.parameters || !params.iter().all(|x| x.is_finite()) {
             return Err("expected one finite angle per Ry");
@@ -209,7 +209,10 @@ impl MpsReversePlan {
         if dual.is_zero() {
             return Ok((self.constant, gradient));
         }
-        let energy = self.constant + overlap::overlap_real(&ket, &dual);
+        // Unitary evolution preserves norm. Correct the common scale of the
+        // contractions for roundoff in the prepared state.
+        let norm_squared = ket.squared_norm();
+        let energy = self.constant + overlap::overlap_real(&ket, &dual) / norm_squared;
         for step in self.steps.iter().rev() {
             if inputs.is_empty() {
                 break;
@@ -218,7 +221,7 @@ impl MpsReversePlan {
             if let Step::Rotations(gates) = step {
                 let derivatives = overlap::ry_derivatives(&inputs.pop().unwrap(), &dual);
                 for &(index, w) in gates {
-                    gradient[index] = derivatives[w.site][w.bit];
+                    gradient[index] = derivatives[w.site][w.bit] / norm_squared;
                 }
             }
         }

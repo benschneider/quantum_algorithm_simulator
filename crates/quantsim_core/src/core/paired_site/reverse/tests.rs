@@ -89,3 +89,28 @@ fn zero_energy_can_have_a_nonzero_derivative() {
     let (e, g) = plan.evaluate(&[0.]).unwrap();
     assert!(e.abs() < 1e-14 && (g[0] - 0.25).abs() < 1e-14);
 }
+
+#[test]
+fn roundoff_scale_cancels_from_energy_and_each_derivative() {
+    // Inject a known scale within the unitary validation tolerance so this
+    // regression is independent of platform-specific QR rounding.
+    let almost_identity = Matrix::identity(2, 2) * Complex64::from(1. + 2e-13);
+    let plan = MpsReversePlan::new(
+        &[[0, 1], [2, 3]],
+        &[
+            MpsReverseGate::Ry(0),
+            MpsReverseGate::Ry(2),
+            MpsReverseGate::Cz(0, 2),
+            MpsReverseGate::One(0, almost_identity),
+        ],
+        &[LocalPauliTerm::Two(0, Pauli::Z, 2, Pauli::Z)],
+        &[1.],
+        2.,
+    )
+    .unwrap();
+    let (a, b) = (0.71_f64, -0.38_f64);
+    let (energy, gradient) = plan.evaluate(&[a, b]).unwrap();
+    assert!((energy - (2. + a.cos() * b.cos())).abs() < 5e-15);
+    assert!((gradient[0] + a.sin() * b.cos()).abs() < 5e-15);
+    assert!((gradient[1] + a.cos() * b.sin()).abs() < 5e-15);
+}

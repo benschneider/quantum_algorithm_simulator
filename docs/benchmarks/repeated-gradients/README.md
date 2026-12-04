@@ -2,7 +2,33 @@
 
 Each call takes a new vector of angles and returns the energy and its derivative with respect to every angle. The circuit topology and observable stay fixed. There is no optimizer, sampling or molecular integral generation in the timing.
 
-## Reusable MPS reverse pass, December 4, 2026
+## Production norm correction, December 4, 2026
+
+The uncapped unitary reverse pass now reads the squared norm from the MPS orthogonality center. It uses that one factor to normalize the observable contraction and every independent Ry derivative. The identity coefficient is added separately. The unitary circuit has a parameter-independent norm in exact arithmetic.
+
+Eight fresh single-threaded trials per method and width compared the previous implementation at `ef9b928` with the production implementation. Each trial repeated the original angles four times. The table reports median time per energy and full gradient, highest process RSS, and maximum absolute errors against the 60-digit reference. All 292 energies and 1,408 gradient components passed for both implementations. [Raw timings](normalized-timings.csv) · [Maximum and RMS errors](normalized-accuracy.csv)
+
+| Circuit | Time per call, previous → corrected | Peak RSS, MiB | Maximum energy error | Maximum gradient error |
+|---|---:|---:|---:|---:|
+| H₂, 2 qubits | 1.080 → 1.044 µs | 2.47 → 2.42 | 4.76e−16 → 4.76e−16 | 2.23e−16 → 2.21e−16 |
+| Ising, 8 qubits | 375.2 → 373.8 µs | 3.14 → 3.11 | 3.23e−14 → 6.13e−15 | 2.00e−14 → 6.64e−15 |
+| Ising, 16 qubits | 4.896 → 4.880 ms | 4.44 → 4.36 | 8.13e−14 → 1.12e−14 | 3.78e−14 → 9.75e−15 |
+
+On H₂ the maximum energy error stayed constant and RMS gradient error changed from 7.50e−17 to 8.05e−17. Both maximum and RMS errors fell on the Ising circuits. Their median runtimes changed by less than 0.4%. A regression test injects a small, known common scale to verify the energy offset and both derivative slots independently.
+
+Run `python3 docs/benchmarks/repeated-gradients/precision_bench.py /tmp/qs-production-norm --production` with Python 3.12+, NumPy, mpmath and the locked Cargo dependencies. The production mode builds the checkout directly and compares it to a clean archive of `ef9b928`.
+
+The separate four-method rerun used five fresh single-threaded trials per method and width. Each cell gives median time per full evaluation and highest process RSS. The dense workers include the Qulacs Python runtime. All four methods passed the 60-digit comparison at every angle. [All 60 method trials and reference errors](normalized-method-trials.csv)
+
+| Circuit | MPS reverse | MPS shift | Qulacs dense shift | Qulacs dense backprop |
+|---|---:|---:|---:|---:|
+| H₂, 2 qubits | 1.15 µs / 2.23 MiB | 6.98 µs / 2.23 MiB | 5.81 µs / 15.44 MiB | 11.36 µs / 15.50 MiB |
+| Ising, 8 qubits | 0.371 ms / 2.95 MiB | 4.69 ms / 2.56 MiB | 1.62 ms / 15.47 MiB | 0.180 ms / 15.52 MiB |
+| Ising, 16 qubits | 4.90 ms / 4.28 MiB | 46.01 ms / 2.66 MiB | 1,460 ms / 16.48 MiB | 74.50 ms / 25.48 MiB |
+
+For this rerun, use `python docs/benchmarks/repeated-gradients/bench.py /tmp/qs-methods.csv --reference-python python3` with Qulacs in the worker interpreter and NumPy and mpmath in the reference interpreter.
+
+## Initial reusable MPS reverse pass, December 4, 2026
 
 Each cell gives the median time for one energy and its full gradient, followed by the highest process RSS across five fresh single-threaded trials. All four methods ran again on the original angles. [All 60 measurements and error maxima](reverse-trials.csv)
 
@@ -21,6 +47,14 @@ The reverse pass reduced the eight-wire runtime ratio to dense backpropagation f
 | Ising, 16 qubits | 6.57e−14 | 5.62e−14 | 2.49e−14 | 1.23e−14 |
 
 Checks cover all 292 distinct parameter vectors and 1,408 gradient components per trial. Errors are absolute. H₂ energies use hartree and derivatives use hartree per radian.
+
+## Earlier precision experiments
+
+Four isolated builds of `ef9b928` tested the source of the Ising errors. Compensating the final contractions cost 1.4–2.0% on Ising with little change in the largest errors. Tightening the QR rank tolerance from dimension × machine epsilon to machine epsilon times the same matrix norm left the maximum errors unchanged at the precision shown. Norm correction gave the largest improvement and led to the production change above. [Error maxima and RMS errors](precision-accuracy.csv) · [All 96 original timing trials](precision-trials.csv)
+
+The independent reference uses the analytic H₂ expectation and decimal state vectors for Ising, with the full eight-qubit register and each observable’s causal cone at sixteen qubits. It evaluates the ideal unitary circuit for the same binary64 input angles and weights. Repeating it at 40 and 60 decimal digits changed every energy and derivative by less than 1.2 × 10⁻³⁸. A parameter shift verified one derivative at the first point of each width. [Reference implementation](precision_reference.py)
+
+To replay the four original candidates, run `python3 docs/benchmarks/repeated-gradients/precision_bench.py /tmp/qs-precision` from the repository. It builds the candidates in temporary copies and compares the full output vectors to the 60-digit reference.
 
 ## Original parameter-shift baseline
 

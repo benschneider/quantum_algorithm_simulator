@@ -95,6 +95,11 @@ impl ColumnMps {
             .all(|z| *z == Complex64::ZERO)
     }
 
+    /// Isometric sites outside the orthogonality center preserve its squared norm.
+    pub(super) fn squared_norm(&self) -> f64 {
+        self.sites[self.center].norm_squared()
+    }
+
     pub fn columns(&self) -> usize {
         self.sites.len()
     }
