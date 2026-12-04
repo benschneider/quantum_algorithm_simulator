@@ -1,4 +1,4 @@
-"""Compare two traversal policies and two scratch allowances on identical lookups."""
+"""Compare frontier traversal policies and scratch allowances on identical lookups."""
 
 import argparse
 import csv
@@ -18,13 +18,14 @@ from grid_perturbations import couplings, fixture, logical_rows, reference, SEED
 from grid_widths import grid_reference
 
 ARMS = ("greedy4", "greedy8", "order4", "order8")
+NEAR_ARMS = ("near4", "near8")
 
 
-def build_workers(greedy_core, ordered_core, out, trace):
-    """Compile the same release worker for each policy. Change only its scratch constant."""
+def build_workers(sources, out, trace):
+    """Compile the same release worker for each traversal and scratch allowance."""
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as folder:
-        for mode, source in (("greedy", greedy_core), ("order", ordered_core)):
+        for mode, source in sources:
             core = Path(folder) / mode
             shutil.copytree(source, core, ignore=shutil.ignore_patterns("target"))
             path = core / "src/core/compact/cut_tree/frontier.rs"
@@ -82,14 +83,15 @@ def expected(seed, family):
     return [values[a] for a in addresses]
 
 
-def run(workers, output, repeats):
+def run(workers, output, repeats, seeds=(0, *SEEDS)):
     if repeats < 1:
         raise ValueError("repeats must be positive")
     rows, outputs, statuses = [], {}, {}
     with tempfile.TemporaryDirectory() as folder:
         gates_file, query_file, dest = [Path(folder) / s for s in ("g", "q", "out")]
         fixture_id = 0
-        for seed in (0, *SEEDS):
+        arms = tuple(workers)
+        for seed in seeds:
             n = 160 if seed else 228
             for family in ("grid", "complement"):
                 for order in ("logical", "shuffled"):
@@ -97,8 +99,8 @@ def run(workers, output, repeats):
                     gates_file.write_text("\n".join(gates))
                     query_file.write_text("\n".join(map(str, addresses)))
                     for trial in range(repeats):
-                        first = (fixture_id + trial) % len(ARMS)
-                        sequence = ARMS[first:] + ARMS[:first]
+                        first = (fixture_id + trial) % len(arms)
+                        sequence = arms[first:] + arms[:first]
                         for i, arm in enumerate(sequence):
                             status, route, ms, wall, rss, raw = run_one(
                                 workers[arm], n, gates_file, query_file, dest
@@ -149,7 +151,7 @@ def run(workers, output, repeats):
                         seed,
                         family,
                         order,
-                        {a: statuses[seed, family, order, a][0] for a in ARMS},
+                        {a: statuses[seed, family, order, a][0] for a in arms},
                         flush=True,
                     )
     for (seed, family), raw in outputs.items():
@@ -189,7 +191,7 @@ def trace_plans(workers, output):
                     gates, addresses = inputs(seed, family, order)
                     g.write_text("\n".join(gates))
                     q.write_text("\n".join(map(str, addresses)))
-                    for arm in ARMS:
+                    for arm in workers:
                         proc = subprocess.run(
                             [workers[arm], str(n), g, q, dest],
                             env={**os.environ, **THREADS},
@@ -242,6 +244,9 @@ if __name__ == "__main__":
     b.add_argument("ordered_core", type=Path)
     b.add_argument("out", type=Path)
     b.add_argument(
+        "--near-core", type=Path, help="also build the narrower near-tie traversal"
+    )
+    b.add_argument(
         "--trace", action="store_true", help="build separate frontier diagnostics"
     )
     d = sub.add_parser("trace")
@@ -251,14 +256,20 @@ if __name__ == "__main__":
     r.add_argument("worker_dir", type=Path)
     r.add_argument("output", type=Path)
     r.add_argument("--repeats", type=int, default=5)
+    r.add_argument(
+        "--seeds", type=int, nargs="+", choices=(0, *SEEDS), default=(0, *SEEDS)
+    )
+    for cmd in (r, d):
+        cmd.add_argument("--arms", nargs="+", choices=(*ARMS, *NEAR_ARMS), default=ARMS)
     args = p.parse_args()
     if args.command == "build":
-        build_workers(
-            args.greedy_core, args.ordered_core, args.out.resolve(), args.trace
-        )
+        sources = [("greedy", args.greedy_core), ("order", args.ordered_core)]
+        if args.near_core:
+            sources.append(("near", args.near_core))
+        build_workers(sources, args.out.resolve(), args.trace)
     else:
-        workers = {a: args.worker_dir.resolve() / a for a in ARMS}
+        workers = {a: args.worker_dir.resolve() / a for a in args.arms}
         if args.command == "trace":
             trace_plans(workers, args.output)
         else:
-            run(workers, args.output, args.repeats)
+            run(workers, args.output, args.repeats, args.seeds)

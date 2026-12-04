@@ -11,6 +11,12 @@ use std::ops::{AddAssign, SubAssign};
 const FRONTIER_SCRATCH_BYTES: usize = 8 << 20;
 const FRONTIER_STARTS: usize = 4;
 
+// One fewer live wire halves the rolling tables. Allow up to 1/32 extra
+// estimated work for that saving, measured against the cheapest eligible start.
+fn close_work_limit(cheapest: u64) -> u64 {
+    cheapest.saturating_add(cheapest / 32)
+}
+
 // One coefficient sums at most 2^wires signed unit contributions, including
 // intermediate accumulations. Use a signed width that can also hold +2^wires.
 enum Precision {
@@ -238,14 +244,23 @@ impl Frontier {
         {
             let mut starts: Vec<_> = bits(region).filter(|&q| q != first).collect();
             starts.sort_unstable_by_key(|&q| (degree[q], q));
+            let mut cheapest = best.as_ref().map_or(*budget, |&(_, work)| work);
+            let mut candidates: Vec<_> = best.into_iter().collect();
             for q in starts.into_iter().take(FRONTIER_STARTS - 1) {
-                // Stop as soon as this traversal cannot beat the incumbent.
-                // Only the chosen contraction is charged to the caller.
-                let limit = best.as_ref().map_or(*budget, |(_, work)| work - 1);
-                if let Some(candidate) = try_start(q, limit) {
-                    best = Some(candidate);
+                let limit = (*budget).min(close_work_limit(cheapest));
+                if let Some((plan, work)) = try_start(q, limit) {
+                    cheapest = cheapest.min(work);
+                    candidates.push((plan, work));
                 }
             }
+            // Rank against the final minimum so a sequence of close pairs
+            // cannot compound the allowed work increase.
+            best = candidates
+                .into_iter()
+                .filter(|(_, work)| *work <= close_work_limit(cheapest))
+                .min_by_key(|(plan, work)| {
+                    (plan.layers.iter().map(|layer| layer.outputs).max(), *work)
+                });
         }
         best.map(|(plan, work)| {
             *budget -= work;
@@ -368,6 +383,41 @@ mod tests {
         assert!(!rolling_table_fits(slots - 2, 511));
         assert!(!rolling_table_fits(slots, 2048));
         assert!(!rolling_table_fits(usize::BITS as usize, 60));
+    }
+
+    #[test]
+    fn later_narrower_order_wins_only_if_its_work_fits_the_budget() {
+        // Undirected adjacency masks for a 16-wire region. The first start
+        // needs 651 assignments at peak width 7. A later start visits 671
+        // (+3.07%) at width 6, halving the size of both rolling tables.
+        let rows: Vec<BigUint> = [
+            388u32, 544, 14929, 1200, 7180, 16394, 59396, 13833, 59393, 49286, 24728, 4436, 18580,
+            1476, 38752, 17216,
+        ]
+        .into_iter()
+        .map(BigUint::from)
+        .collect();
+        let n = rows.len();
+        let wires = vec![Wire::default(); n];
+        let region = (BigUint::one() << n) - 1u8;
+        let choose = |max_work: u64, assignments, width| {
+            let mut budget = max_work;
+            let plan = Frontier::compile(&rows, &wires, &region, 1, &mut budget).unwrap();
+            assert_eq!(max_work - budget, 5 * assignments);
+            assert_eq!(
+                plan.layers.iter().map(|l| l.outputs).max(),
+                Some(1usize << width)
+            );
+            plan
+        };
+        let narrower = choose(5 * 671, 671u64, 6);
+        let cheaper = choose(5 * 671 - 1, 651u64, 7);
+        for y in [0u32, 53, 131, 65535] {
+            assert_eq!(
+                narrower.parity_sums(&y.into()),
+                cheaper.parity_sums(&y.into())
+            );
+        }
     }
 
     #[test]

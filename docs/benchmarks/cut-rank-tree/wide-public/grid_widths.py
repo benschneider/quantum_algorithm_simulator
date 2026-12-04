@@ -40,7 +40,7 @@ def unit(power):
     )
 
 
-def grid_reference(height, width, phase, address, complement):
+def grid_coefficients(height, width, phase, address, complement):
     """Exact column transfer independent of the public graph planner and row order.
 
     A Walsh butterfly sums the horizontal-edge signs across each column cut.
@@ -98,7 +98,13 @@ def grid_reference(height, width, phase, address, complement):
             table = np.take_along_axis(table, source, axis=1) * sign
         result = add(result, multiply(tuple(table.sum(axis=0)), factor))
     assert all(x % 4 == 0 for x in result)
-    return normalized(tuple(x // 4 for x in result), 2 * len(phase))
+    return tuple(x // 4 for x in result)
+
+
+def grid_reference(height, width, phase, address, complement):
+    return normalized(
+        grid_coefficients(height, width, phase, address, complement), 2 * len(phase)
+    )
 
 
 def sweep(before, after, output, repeats):
