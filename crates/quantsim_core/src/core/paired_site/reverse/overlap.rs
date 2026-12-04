@@ -6,16 +6,19 @@ type Matrix = DMatrix<Complex64>;
 
 // Each physical slice is left × right. Flattening the physical and right
 // indices lets us contract one left environment with all four slices.
-fn unfold(site: &Matrix) -> DMatrixView<'_, Complex64> {
+pub(super) fn unfold(site: &Matrix) -> DMatrixView<'_, Complex64> {
     DMatrixView::from_slice(site.as_slice(), site.nrows() / 4, 4 * site.ncols())
 }
 
-fn absorb_left(left: &Matrix, ket: &Matrix) -> Matrix {
+pub(super) fn absorb_left(left: &Matrix, ket: &Matrix) -> Matrix {
     (left * unfold(ket)).reshape_generic(Dyn(4 * left.nrows()), Dyn(ket.ncols()))
 }
 
 pub(super) fn overlap_real(primal: &ColumnMps, dual: &ColumnMps) -> f64 {
     debug_assert_eq!(primal.columns(), dual.columns());
+    if primal.columns() == 1 {
+        return dual.tensors()[0].dotc(&primal.tensors()[0]).re;
+    }
     let mut left = Matrix::identity(1, 1);
     for (ket, bra) in primal.tensors().iter().zip(dual.tensors()) {
         left = bra.ad_mul(&absorb_left(&left, ket));
@@ -29,6 +32,9 @@ pub(super) fn ry_derivatives(primal: &ColumnMps, dual: &ColumnMps) -> Vec<[f64; 
     debug_assert_eq!(primal.columns(), dual.columns());
     let ket_sites = primal.tensors();
     let bra_sites = dual.tensors();
+    if ket_sites.len() == 1 {
+        return vec![[0, 1].map(|bit| site_ry_derivative(&ket_sites[0], &bra_sites[0], bit))];
+    }
     let mut suffixes = Vec::with_capacity(primal.columns());
     suffixes.push(Matrix::identity(1, 1));
     for site in (1..primal.columns()).rev() {
@@ -42,24 +48,28 @@ pub(super) fn ry_derivatives(primal: &ColumnMps, dual: &ColumnMps) -> Vec<[f64; 
     for (site, (ket, bra)) in ket_sites.iter().zip(bra_sites).enumerate() {
         let absorbed = absorb_left(&left, ket);
         let center = &absorbed * suffixes.pop().unwrap();
-        let rows = bra.nrows() / 4;
-        let mut local = [0.; 2];
-        for p in 0..4 {
-            let slice = center.rows(p * rows, rows);
-            for (bit, gradient) in local.iter_mut().enumerate() {
-                let mask = 1 << bit;
-                let flipped = bra.rows((p ^ mask) * rows, rows);
-                // -iY maps |0⟩ to |1⟩ and |1⟩ to -|0⟩.
-                let term = flipped.dotc(&slice).re;
-                *gradient += if p & mask == 0 { term } else { -term };
-            }
-        }
-        gradients.push(local);
+        gradients.push([0, 1].map(|bit| site_ry_derivative(&center, bra, bit)));
         if site + 1 < primal.columns() {
             left = bra.ad_mul(&absorbed);
         }
     }
     gradients
+}
+
+/// Real overlap with the Ry generator inserted on a physical bit.
+pub(super) fn site_ry_derivative(ket: &Matrix, bra: &Matrix, bit: usize) -> f64 {
+    let rows = ket.nrows() / 4;
+    let mask = 1 << bit;
+    let mut sum = 0.;
+    for p in 0..4 {
+        // -iY maps |0⟩ to |1⟩ and |1⟩ to -|0⟩.
+        let term = bra
+            .rows((p ^ mask) * rows, rows)
+            .dotc(&ket.rows(p * rows, rows))
+            .re;
+        sum += if p & mask == 0 { term } else { -term };
+    }
+    sum
 }
 
 #[cfg(test)]

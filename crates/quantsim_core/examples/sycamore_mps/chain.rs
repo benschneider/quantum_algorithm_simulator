@@ -174,9 +174,8 @@ impl ColumnMps {
             .reshape_generic(Dyn(PHYSICAL * q.ncols()), Dyn(sites[i].ncols()));
     }
 
-    fn apply_local(&mut self, column: usize, gate: Matrix4<Complex64>) {
+    fn apply_local(site: &mut DMatrix<Complex64>, gate: Matrix4<Complex64>) {
         // A unitary on the physical index preserves either isometry.
-        let site = &mut self.sites[column];
         let left = site.nrows() / PHYSICAL;
         for r in 0..site.ncols() {
             for l in 0..left {
@@ -191,6 +190,14 @@ impl ColumnMps {
 
     /// Apply a single-qubit unitary on the top (0) or bottom (1) wire.
     pub fn apply_one(&mut self, column: usize, bit: usize, gate: &DMatrix<Complex64>) {
+        Self::apply_one_to(&mut self.sites[column], bit, gate);
+    }
+
+    pub(super) fn apply_one_to(
+        site: &mut DMatrix<Complex64>,
+        bit: usize,
+        gate: &DMatrix<Complex64>,
+    ) {
         assert!(bit < 2 && gate.shape() == (2, 2));
         let local = Matrix4::from_fn(|out, input| {
             if (out ^ input) & (1 << (1 - bit)) == 0 {
@@ -199,15 +206,19 @@ impl ColumnMps {
                 Complex64::ZERO
             }
         });
-        self.apply_local(column, local);
+        Self::apply_local(site, local);
     }
 
     /// The gate on a vertical edge uses |top,bottom⟩ order.
     pub fn apply_rung(&mut self, column: usize, gate: &DMatrix<Complex64>) {
+        Self::apply_rung_to(&mut self.sites[column], gate);
+    }
+
+    pub(super) fn apply_rung_to(site: &mut DMatrix<Complex64>, gate: &DMatrix<Complex64>) {
         assert_eq!(gate.shape(), (4, 4));
         let gate_index = |physical| ((physical & 1) << 1) | (physical >> 1);
-        self.apply_local(
-            column,
+        Self::apply_local(
+            site,
             Matrix4::from_fn(|out, input| gate[(gate_index(out), gate_index(input))]),
         );
     }

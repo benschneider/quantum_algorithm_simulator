@@ -103,11 +103,19 @@ impl LocalPauliAction {
     /// Apply the observable without normalization, preserving the scale of H|ψ⟩.
     /// The state must use the site and leg order supplied to the expectation plan.
     pub fn apply(&self, state: &ColumnMps) -> Result<ColumnMps, &'static str> {
-        if self.sites.len() != state.columns() {
+        ColumnMps::from_tensors(self.apply_to_tensors(state.tensors())?)
+    }
+
+    /// Apply the operator in any MPS gauge. The resulting tensors are unnormalized.
+    pub(in crate::core::paired_site) fn apply_to_tensors(
+        &self,
+        tensors: &[Matrix],
+    ) -> Result<Vec<Matrix>, &'static str> {
+        if self.sites.len() != tensors.len() {
             return Err("state width differs from Pauli action");
         }
         let mut result = Vec::with_capacity(self.sites.len());
-        for (site, ket) in self.sites.iter().zip(state.tensors()) {
+        for (site, ket) in self.sites.iter().zip(tensors) {
             let left = ket.nrows() / 4;
             let right = ket.ncols();
             let rows = left * site.incoming;
@@ -128,7 +136,7 @@ impl LocalPauliAction {
             }
             result.push(tensor);
         }
-        ColumnMps::from_tensors(result)
+        Ok(result)
     }
 }
 

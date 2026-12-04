@@ -2,6 +2,26 @@
 
 Each call takes a new vector of angles and returns the energy and its derivative with respect to every angle. The circuit topology and observable stay fixed. There is no optimizer, sampling or molecular integral generation in the timing.
 
+## Shallow CZ circuits, December 4, 2026
+
+The uncapped MPS reverse plan can carry a CZ across two neighboring sites as two exact terms, one for each value of its control bit. Each such crossing doubles the bond on that cut. When every cut fits in eight entries, the evaluator carries these terms through the forward calculation and differentiates their contractions directly. It measures the full squared norm because these tensors need not be isometric. Only the sites with rotations need checkpoints. [Implementation](../../../crates/quantsim_core/src/core/paired_site/reverse/deferred.rs)
+
+One crossing on each of many cuts can qualify. A fourth crossing on a single cut, or a general two-site unitary across a cut, uses canonical MPS. A plan also uses canonical MPS when its fixed gates permute computational basis states up to phases and every Ry angle is an integer multiple of π. The derivatives are still evaluated. The two-qubit H₂ circuit fits in one site; its overlap uses a direct local dot product.
+
+The table compares release builds against `98437e9` on the original 292 energies and 1,408 independent gradient components. Errors are absolute differences from the 60-digit reference. Times are medians over eight fresh single-threaded trials per method and width. RSS is the highest process peak across trials. [Maximum and RMS errors](deferred-cz-accuracy.csv) · [Timings and peak memory](deferred-cz-trials.csv)
+
+| Circuit | Time per energy and full gradient, previous → current | Peak RSS (MiB) | Maximum energy error | Maximum gradient error |
+|---|---:|---:|---:|---:|
+| H₂, 2 qubits | 1.083 → 0.913 µs | 2.45 → 2.47 | 4.76e−16 → 4.76e−16 | 2.21e−16 → 2.21e−16 |
+| Ising, 8 qubits | 0.377 → 0.221 ms | 3.14 → 2.94 | 6.13e−15 → 1.42e−15 | 6.64e−15 → 1.12e−15 |
+| Ising, 16 qubits | 4.937 → 0.629 ms | 4.36 → 3.38 | 1.12e−14 → 3.62e−15 | 9.75e−15 → 1.39e−15 |
+
+The second sweep used 106 additional parameter vectors and 1,362 derivatives, including all-zero and all-π/2 controls. On sixteen qubits the maximum energy error fell from 6.56e−15 to 1.65e−15 and the maximum gradient error from 1.24e−14 to 5.82e−15. The zero-angle canonical control reproduced the previous output for every component. The rank-eight admission bound applies per cut and was tested at its boundary. Larger allowable ranks have not been benchmarked here.
+
+In a separate single-process spot check at 512 qubits and zero angles, expanding every CZ cost 27.1 ms and 31.3 MiB. The production selector used canonical MPS at 4.25 ms and 5.28 MiB and reproduced the previous energy and every derivative. For this control the exact energy is 1−n. A single-excitation tangent acquires only the remaining local phases, giving each derivative as −0.7 times the cosine of their sum. Against a 60-digit evaluation of this expression the maximum error was 3.03e−13 with canonical MPS and 1.96e−16 with unconditional expansion. This control exposes a real memory–accuracy trade-off. [128- and 512-qubit controls](deferred-cz-basis-controls.csv)
+
+Run `python3 docs/benchmarks/repeated-gradients/precision_bench.py /tmp/qs-deferred --deferred --holdout` for both reference sweeps.
+
 ## Production norm correction, December 4, 2026
 
 The uncapped unitary reverse pass now reads the squared norm from the MPS orthogonality center. It uses that one factor to normalize the observable contraction and every independent Ry derivative. The identity coefficient is added separately. The unitary circuit has a parameter-independent norm in exact arithmetic.

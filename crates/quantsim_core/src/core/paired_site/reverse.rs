@@ -4,6 +4,7 @@ use nalgebra::DMatrix;
 use num_complex::Complex64;
 use std::collections::HashSet;
 
+mod deferred;
 mod overlap;
 
 type Matrix = DMatrix<Complex64>;
@@ -38,6 +39,11 @@ enum Step {
     LegCz(Wire),
 }
 
+fn ry(angle: f64, adjoint: bool) -> Matrix {
+    let (sin, cos) = ((if adjoint { -angle } else { angle }) * 0.5).sin_cos();
+    Matrix::from_row_slice(2, 2, &[cos.into(), (-sin).into(), sin.into(), cos.into()])
+}
+
 impl Step {
     fn apply(
         &self,
@@ -49,11 +55,7 @@ impl Step {
             Self::Rotations(gates) => {
                 // These rotations commute, including repeated Ry on one wire.
                 for &(index, w) in gates {
-                    let angle = params[index];
-                    let (s, c) = ((if inverse { -angle } else { angle }) / 2.).sin_cos();
-                    let ry =
-                        Matrix::from_row_slice(2, 2, &[c.into(), (-s).into(), s.into(), c.into()]);
-                    state.apply_one(w.site, w.bit, &ry);
+                    state.apply_one(w.site, w.bit, &ry(params[index], inverse));
                 }
             }
             Self::Unitary(loc, forward, adjoint) => {
@@ -93,13 +95,16 @@ fn unitary(loc: Location, mat: &Matrix, flip: bool) -> Result<Step, &'static str
 }
 
 /// A compiled circuit and weighted sum of local Pauli terms. Each evaluation
-/// starts in the all-zero state. The MPS uses uncapped bonds and its usual QR
+/// starts in the all-zero state. Bounded CZ expansions carry the two projector
+/// sectors explicitly. Other circuits use uncapped bonds with the usual QR
 /// roundoff tolerance. Gates may act within a site or along a neighboring leg.
 /// The identity coefficient contributes only to the energy.
 #[derive(Debug)]
 pub struct MpsReversePlan {
     sites: usize,
     parameters: usize,
+    defer_cz: bool,
+    fixed_gates_monomial: bool,
     steps: Vec<Step>,
     action: LocalPauliAction,
     constant: f64,
@@ -181,8 +186,21 @@ impl MpsReversePlan {
             }
         }
         flush(&mut steps, &mut rotations, &mut fixed, &mut fixed_wires);
+        let defer_cz = deferred::eligible(&steps, layout.len());
+        let fixed_gates_monomial = defer_cz
+            && steps.iter().all(|step| match step {
+                Step::Unitary(_, gate, _) => gate.column_iter().all(|col| {
+                    col.iter()
+                        .filter(|&&entry| entry != Complex64::ZERO)
+                        .count()
+                        == 1
+                }),
+                _ => true,
+            });
         Ok(Self {
             sites: layout.len(),
+            defer_cz,
+            fixed_gates_monomial,
             parameters,
             steps,
             action,
@@ -190,10 +208,23 @@ impl MpsReversePlan {
         })
     }
 
+    // Basis permutations and Ry(kπ) preserve a product basis state. Canonical
+    // MPS can keep its bonds at one while computing every derivative.
+    fn uses_deferred(&self, params: &[f64]) -> bool {
+        self.defer_cz
+            && !(self.fixed_gates_monomial
+                && params
+                    .iter()
+                    .all(|angle| *angle % std::f64::consts::PI == 0.))
+    }
+
     /// Return the normalized energy and one derivative per authored Ry, in input order.
     pub fn evaluate(&self, params: &[f64]) -> Result<(f64, Vec<f64>), &'static str> {
         if params.len() != self.parameters || !params.iter().all(|x| x.is_finite()) {
             return Err("expected one finite angle per Ry");
+        }
+        if self.uses_deferred(params) {
+            return deferred::evaluate(self, params);
         }
         let mut ket = ColumnMps::new(self.sites);
         let mut inputs = Vec::new();

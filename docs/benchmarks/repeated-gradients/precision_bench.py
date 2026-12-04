@@ -30,9 +30,18 @@ PRODUCTION_LIMITS = {
 }
 
 
-def build_workers(tmp, methods):
+DEFERRED_BASELINE = "98437e9"
+DEFERRED_LIMITS = {
+    2: PRODUCTION_LIMITS[2],
+    8: (Decimal("5e-15"), Decimal("3e-15")),
+    16: (Decimal("8e-15"), Decimal("4e-15")),
+}
+HOLDOUT_CASES = ((2, 66), (8, 26), (16, 14))
+
+
+def build_workers(tmp, methods, revision):
     archived = subprocess.check_output(
-        ["git", "archive", REVISION, "crates/quantsim_core"], cwd=HERE.parents[2]
+        ["git", "archive", revision, "crates/quantsim_core"], cwd=HERE.parents[2]
     )
     with tarfile.open(fileobj=io.BytesIO(archived)) as archive:
         archive.extractall(tmp, filter="data")
@@ -95,7 +104,7 @@ def build_workers(tmp, methods):
         run.build(folder, worker_source, ("num_complex", "nalgebra"))
 
 
-def compare(output, weights, methods):
+def compare(output, weights, methods, cases, limits, holdout):
     with (output / "precision-trials.csv").open() as f:
         timings = list(csv.DictReader(f))
     with (output / "precision-accuracy.csv").open("w") as f, localcontext() as ctx:
@@ -113,7 +122,7 @@ def compare(output, weights, methods):
                 "rms_gradient_error",
             ]
         )
-        for n, count in bench.CASES:
+        for n, count in cases:
             text = subprocess.check_output(
                 [
                     sys.executable,
@@ -143,17 +152,27 @@ def compare(output, weights, methods):
                 gradients = [v for row in errors for v in row[1:]]
                 if "production" in methods:
                     energy_limit, gradient_limit = (
-                        PRODUCTION_LIMITS[n]
+                        limits[n]
                         if method == "production"
                         else (Decimal("2e-13"), Decimal("2e-13"))
                     )
-                    if max(energies) > energy_limit or max(gradients) > gradient_limit:
-                        raise ValueError(
-                            f"{method} at {n} qubits exceeds the 60-digit reference "
-                            f"tolerance: max energy error {max(energies):.4e} "
-                            f"(limit {energy_limit}), max gradient error "
-                            f"{max(gradients):.4e} (limit {gradient_limit})"
-                        )
+                    checked = errors
+                    if holdout and method == "production":
+                        # At all-zero angles this fixture follows the canonical basis-state
+                        # path. Require exact reproduction of the already oracle-checked
+                        # baseline for that control, including its nonzero derivatives.
+                        baseline = (output / f"baseline-{n}.txt").read_text()
+                        assert trace.splitlines()[0] == baseline.splitlines()[0]
+                        checked = errors[1:]
+                    for index, (energy_error, *component_errors) in enumerate(checked):
+                        if (
+                            energy_error > energy_limit
+                            or max(component_errors) > gradient_limit
+                        ):
+                            raise ValueError(
+                                f"{method} at {n} qubits exceeds the 60-digit reference tolerance "
+                                f"on checked row {index}: {energy_error=}, max gradient error {max(component_errors)}"
+                            )
                 trials = [
                     r for r in timings if int(r["wires"]) == n and r["method"] == method
                 ]
@@ -181,6 +200,80 @@ def compare(output, weights, methods):
                 )
 
 
+def measure_set(tmp, output, weights, methods, cases, holdout):
+    with (output / "precision-trials.csv").open("w") as f:
+        writer = csv.writer(f, lineterminator="\n")
+        writer.writerow(
+            [
+                "wires",
+                "trial",
+                "method",
+                "points",
+                "repeats",
+                "us_per_call",
+                "peak_rss_mib",
+            ]
+        )
+        for n, points in cases:
+            parameters = 1 if n == 2 else 3 * n
+            rng = random.Random((9127 if holdout else 711) + n)
+            angles = [
+                [rng.uniform(-math.pi, math.pi) for _ in range(parameters)]
+                for _ in range(points - 2 if holdout else points)
+            ]
+            if holdout:
+                angles = [[0.0] * parameters, [math.pi / 2] * parameters] + angles
+            repeats = 4
+            path = tmp / "angles"
+            angle_text = "".join(" ".join(map(repr, row)) + "\n" for row in angles)
+            (output / f"angles-{n}.txt").write_text(angle_text)
+            path.write_text(angle_text * repeats)
+            # Balance each method across all run positions.
+            order = list(methods)
+            random.Random(911 + n).shuffle(order)
+            for trial in range(TRIALS):
+                for method in order:
+                    ns, rss, rows = bench.measure(
+                        [
+                            tmp / method / "worker",
+                            "mps-reverse",
+                            str(n),
+                            path,
+                            weights if n == 2 else "",
+                        ]
+                    )
+                    assert (
+                        len(rows) == points * repeats
+                        and rows == rows[:points] * repeats
+                    )
+                    assert all(
+                        len(r) == 1 + parameters and all(map(math.isfinite, r))
+                        for r in rows
+                    )
+                    trace = "".join(
+                        " ".join(map(repr, r)) + "\n" for r in rows[:points]
+                    )
+                    saved = output / f"{method}-{n}.txt"
+                    if trial == 0:
+                        saved.write_text(trace)
+                    else:
+                        assert trace == saved.read_text()
+                    writer.writerow(
+                        [
+                            n,
+                            trial + 1,
+                            method,
+                            points,
+                            repeats,
+                            ns / (1000 * len(rows)),
+                            rss,
+                        ]
+                    )
+                order = order[1:] + order[:1]
+            f.flush()
+            print("Completed", n, "qubits", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -193,94 +286,50 @@ def main():
         action="store_true",
         help="reuse completed timings and scalar outputs",
     )
-    parser.add_argument(
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
         "--production",
         action="store_true",
         help="compare the current checkout's engine with the archived uncorrected engine",
     )
+    modes.add_argument(
+        "--deferred",
+        action="store_true",
+        help="compare the current engine with the normalized 98437e9 engine",
+    )
+    parser.add_argument(
+        "--holdout",
+        action="store_true",
+        help="also run a second seed and uniform-angle controls into output/holdout",
+    )
     args = parser.parse_args()
-    methods = ("baseline", "production") if args.production else EXPERIMENTS
+    if args.holdout and not args.deferred:
+        parser.error("--holdout requires --deferred")
+    revision = DEFERRED_BASELINE if args.deferred else REVISION
+    limits = DEFERRED_LIMITS if args.deferred else PRODUCTION_LIMITS
+    datasets = [(args.output, bench.CASES, False)]
+    if args.holdout:
+        datasets.append((args.output / "holdout", HOLDOUT_CASES, True))
+    methods = (
+        ("baseline", "production") if args.production or args.deferred else EXPERIMENTS
+    )
     args.output.mkdir(parents=True, exist_ok=True)
     os.environ.update(run.limits(1))
     with (HERE.parent / "chemistry-readout/h2_terms.csv").open() as f:
         row = next(r for r in csv.DictReader(f) if r["distance_angstrom"] == "0.75")
     weights = " ".join(row[k] for k in ("I", "Z0", "Z1", "Z0Z1", "X0X1", "Y0Y1"))
     if args.compare_only:
-        compare(args.output, weights, methods)
+        for output, cases, holdout in datasets:
+            compare(output, weights, methods, cases, limits, holdout)
         return
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder)
-        build_workers(tmp, methods)
-        with (args.output / "precision-trials.csv").open("w") as f:
-            writer = csv.writer(f, lineterminator="\n")
-            writer.writerow(
-                [
-                    "wires",
-                    "trial",
-                    "method",
-                    "points",
-                    "repeats",
-                    "us_per_call",
-                    "peak_rss_mib",
-                ]
-            )
-            for n, points in bench.CASES:
-                parameters = 1 if n == 2 else 3 * n
-                rng = random.Random(711 + n)
-                angles = [
-                    [rng.uniform(-math.pi, math.pi) for _ in range(parameters)]
-                    for _ in range(points)
-                ]
-                repeats = 4
-                path = tmp / "angles"
-                angle_text = "".join(" ".join(map(repr, row)) + "\n" for row in angles)
-                (args.output / f"angles-{n}.txt").write_text(angle_text)
-                path.write_text(angle_text * repeats)
-                # Balance each method across all run positions.
-                order = list(methods)
-                random.Random(911 + n).shuffle(order)
-                for trial in range(TRIALS):
-                    for method in order:
-                        ns, rss, rows = bench.measure(
-                            [
-                                tmp / method / "worker",
-                                "mps-reverse",
-                                str(n),
-                                path,
-                                weights if n == 2 else "",
-                            ]
-                        )
-                        assert (
-                            len(rows) == points * repeats
-                            and rows == rows[:points] * repeats
-                        )
-                        assert all(
-                            len(r) == 1 + parameters and all(map(math.isfinite, r))
-                            for r in rows
-                        )
-                        trace = "".join(
-                            " ".join(map(repr, r)) + "\n" for r in rows[:points]
-                        )
-                        saved = args.output / f"{method}-{n}.txt"
-                        if trial == 0:
-                            saved.write_text(trace)
-                        else:
-                            assert trace == saved.read_text()
-                        writer.writerow(
-                            [
-                                n,
-                                trial + 1,
-                                method,
-                                points,
-                                repeats,
-                                ns / (1000 * len(rows)),
-                                rss,
-                            ]
-                        )
-                    order = order[1:] + order[:1]
-                f.flush()
-                print("Completed", n, "qubits", flush=True)
-    compare(args.output, weights, methods)
+        build_workers(tmp, methods, revision)
+        for output, cases, holdout in datasets:
+            output.mkdir(parents=True, exist_ok=True)
+            measure_set(tmp, output, weights, methods, cases, holdout)
+    for output, cases, holdout in datasets:
+        compare(output, weights, methods, cases, limits, holdout)
 
 
 if __name__ == "__main__":

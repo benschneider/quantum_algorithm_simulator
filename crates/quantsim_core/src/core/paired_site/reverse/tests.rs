@@ -86,6 +86,9 @@ fn zero_energy_can_have_a_nonzero_derivative() {
         0.,
     )
     .unwrap();
+    assert!(!plan.uses_deferred(&[0.]));
+    assert!(!plan.uses_deferred(&[-std::f64::consts::PI]));
+    assert!(plan.uses_deferred(&[0.1]));
     let (e, g) = plan.evaluate(&[0.]).unwrap();
     assert!(e.abs() < 1e-14 && (g[0] - 0.25).abs() < 1e-14);
 }
@@ -113,4 +116,81 @@ fn roundoff_scale_cancels_from_energy_and_each_derivative() {
     assert!((energy - (2. + a.cos() * b.cos())).abs() < 5e-15);
     assert!((gradient[0] + a.sin() * b.cos()).abs() < 5e-15);
     assert!((gradient[1] + a.cos() * b.sin()).abs() < 5e-15);
+}
+
+#[test]
+fn bounded_cz_expansion_matches_canonical_reverse_at_its_boundary() {
+    use MpsReverseGate::{Cz, One, Ry};
+    let layout = [[2, 0], [5, 3], [1, 4]];
+    let phase = Matrix::from_diagonal(&nalgebra::DVector::from_vec(vec![
+        Complex64::ONE,
+        Complex64::I,
+    ]));
+    // Two independently supplied angles rotate wire 0 in the same group.
+    let mut gates = vec![Ry(0)];
+    for _ in 0..3 {
+        gates.extend((0..6).map(Ry));
+        gates.extend([
+            One(0, phase.clone()),
+            One(1, phase.clone()),
+            Cz(3, 0),
+            Cz(1, 5),
+            Cz(1, 4),
+        ]);
+    }
+    let terms = [
+        LocalPauliTerm::One(5, Pauli::X),
+        LocalPauliTerm::Two(4, Pauli::Y, 3, Pauli::Z),
+        LocalPauliTerm::Two(2, Pauli::X, 0, Pauli::Y),
+    ];
+    let weights = [0.71, -0.89, 0.37];
+    let make =
+        |ops: &[MpsReverseGate]| MpsReversePlan::new(&layout, ops, &terms, &weights, 0.29).unwrap();
+    let params: Vec<_> = (0..19).map(|i| i as f64 * 0.25).collect();
+    let mut plan = make(&gates);
+    assert!(plan.defer_cz);
+    let (e, g) = plan.evaluate(&params).unwrap();
+    plan.defer_cz = false;
+    let (expected, dg) = plan.evaluate(&params).unwrap();
+    assert!((e - expected).abs() < 1e-12);
+    for (x, y) in g.iter().zip(dg) {
+        assert!((x - y).abs() < 1e-12);
+    }
+    for (i, &actual) in g.iter().enumerate() {
+        let mut shifted = params.clone();
+        shifted[i] += std::f64::consts::FRAC_PI_2;
+        let plus = plan.evaluate(&shifted).unwrap().0;
+        shifted[i] = params[i] - std::f64::consts::FRAC_PI_2;
+        let minus = plan.evaluate(&shifted).unwrap().0;
+        assert!((actual - (plus - minus) * 0.5).abs() < 1e-12);
+    }
+    gates.push(Cz(0, 3));
+    assert!(!make(&gates).defer_cz);
+    gates.pop();
+    gates.push(MpsReverseGate::Two(5, 1, Matrix::identity(4, 4)));
+    assert!(!make(&gates).defer_cz);
+}
+
+#[test]
+fn mixing_fixed_gate_keeps_zero_angle_deferred_route_available() {
+    let h = DMatrix::<f64>::from_row_slice(2, 2, &[1., 1., 1., -1.])
+        .map(|v| Complex64::from(v * std::f64::consts::FRAC_1_SQRT_2));
+    let plan = MpsReversePlan::new(
+        &[[0, 1], [2, 3]],
+        &[
+            MpsReverseGate::One(0, h.clone()),
+            MpsReverseGate::One(2, h),
+            MpsReverseGate::Cz(0, 2),
+            MpsReverseGate::Ry(0),
+        ],
+        &[LocalPauliTerm::Two(0, Pauli::Z, 2, Pauli::Z)],
+        &[1.],
+        0.,
+    )
+    .unwrap();
+    assert!(plan.uses_deferred(&[0.]));
+    let (energy, gradient) = plan.evaluate(&[0.]).unwrap();
+    // The two-node graph state has <ZZ> = 0 and <XZ> = 1.
+    assert!(energy.abs() < 1e-14);
+    assert!((gradient[0] + 1.).abs() < 1e-14);
 }
