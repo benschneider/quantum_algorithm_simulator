@@ -11,6 +11,7 @@ use rand::{rngs::StdRng, Rng, SeedableRng};
 use std::collections::HashMap;
 
 mod alternating;
+mod batch;
 #[allow(dead_code)]
 #[path = "../../examples/sycamore_mps/chain.rs"]
 mod chain;

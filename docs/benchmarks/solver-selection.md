@@ -29,6 +29,8 @@ The 24-qubit Ising adaptation took 0.180 ms and 2.31 MiB peak process RSS throug
 
 **Dense QFT shortcut.** A complete canonical full-register forward QFT, including output swaps, uses an FFT when per-step snapshots are off. Partial or edited blocks run gate by gate. [Matcher](../../crates/quantsim_core/src/core/circuit/fourier.rs)
 
+For general paired-site MPS, circuit and prepared amplitude batches share contractions from either end of the chain. The selector samples remapped addresses within lookup windows, estimates distinct contractions weighted by local bond dimensions, and uses one direction throughout the batch. This preserves duplicate values across windows. Reversing the contraction can change floating-point rounding. [Direction selection, timings and accuracy](mixed-boundary/mps-direction/README.md)
+
 ## Stabilizer indexing
 
 *n* = wires, *r* = X-generator rank, *d* = *n − r*. Support contains 2ʳ basis states.

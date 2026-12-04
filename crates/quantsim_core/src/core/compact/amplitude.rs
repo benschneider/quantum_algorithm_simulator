@@ -125,6 +125,52 @@ impl AmplitudeReadout {
         }
     }
 
+    /// Physical amplitudes in request order, sharing MPS prefixes or suffixes within the batch.
+    /// Right-to-left contraction can round differently from individual lookups.
+    pub fn amplitudes_wide(&self, addresses: &[BasisIndex]) -> Option<Vec<Complex64>> {
+        self.batch_values(addresses).ok()
+    }
+
+    fn batch_values(&self, addresses: &[BasisIndex]) -> Result<Vec<Complex64>, usize> {
+        if let AmplitudeSource::Paired(state) = &self.source {
+            if addresses.len() > 1 && state.has_general_basis_readout() {
+                // Bound the number of remapped indices and branch rows live at once.
+                const WINDOW: usize = crate::core::paired_site::PairedSiteState::BATCH_WINDOW;
+                let suffix = state
+                    .prefers_suffix(addresses.len(), |i| self.remap.map_address(&addresses[i]));
+                let mut values = vec![Complex64::ZERO; addresses.len()];
+                for (window, (source, output)) in addresses
+                    .chunks(WINDOW)
+                    .zip(values.chunks_mut(WINDOW))
+                    .enumerate()
+                {
+                    if self.remap.inverse.is_empty() {
+                        if let Some(i) = source
+                            .iter()
+                            .position(|a| a.bits() > self.remap.wires as u64)
+                        {
+                            return Err(window * WINDOW + i);
+                        }
+                        state.contract_batch(source, output, suffix);
+                    } else {
+                        let mapped = source
+                            .iter()
+                            .enumerate()
+                            .map(|(i, a)| self.remap.source_index(a).ok_or(window * WINDOW + i))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        state.contract_batch(&mapped, output, suffix);
+                    }
+                }
+                return Ok(values);
+            }
+        }
+        addresses
+            .iter()
+            .enumerate()
+            .map(|(i, a)| self.amplitude_wide(a).ok_or(i))
+            .collect()
+    }
+
     /// Preserve the solver's extended exponent where available. Paired-site and
     /// dense states use their original floating-point amplitudes.
     pub fn scaled_amplitude_wide(&self, address: &BasisIndex) -> Option<ScaledAmplitude> {
@@ -280,11 +326,7 @@ impl Circuit {
         } else {
             AmplitudeBatchMethod::Compact
         };
-        let amplitudes = addresses
-            .iter()
-            .enumerate()
-            .map(|(i, a)| readout.amplitude_wide(a).ok_or_else(|| query_error(i)))
-            .collect::<Result<_, _>>()?;
+        let amplitudes = readout.batch_values(addresses).map_err(query_error)?;
         Ok(AmplitudeBatch { method, amplitudes })
     }
 
@@ -334,6 +376,66 @@ mod tests {
 
     fn op(gate: Gate, wires: &[u32]) -> Operation {
         Operation::new(gate, wires.to_vec(), vec![])
+    }
+
+    #[test]
+    fn mps_batch_preserves_duplicates_odd_padding_and_terminal_permutations() {
+        let width = 129;
+        let mut circuit = Circuit::new(width);
+        for q in 0..width as u32 {
+            circuit
+                .steps
+                .push(vec![Operation::new(Gate::Ry, vec![q], vec![0.87])]);
+        }
+        for parity in [0, 1] {
+            for q in (parity..width as u32 - 1).step_by(2) {
+                circuit.steps.push(vec![op(Gate::CX, &[q, q + 1])]);
+            }
+        }
+        circuit
+            .steps
+            .push(vec![Operation::new(Gate::Rz, vec![0], vec![0.31])]);
+        let depth = circuit.steps.len();
+        circuit.steps.push(vec![op(Gate::SWAP, &[128, 0])]);
+        circuit.steps.push(vec![op(Gate::CX, &[2, 127])]);
+        circuit.steps.push(vec![op(Gate::X, &[1])]);
+        let high = BasisIndex::from(1u8) << 128usize;
+        let mut addresses: Vec<BasisIndex> = (0..370u32)
+            .map(|i| {
+                (&high | BasisIndex::from((113 * i) % 79)) ^ (BasisIndex::from(i % 7) << 63usize)
+            })
+            .collect();
+        addresses[256] = addresses[0].clone();
+        for end in [depth, circuit.steps.len()] {
+            let readout = circuit.prepare_amplitude_prefix(end).unwrap();
+            assert!(
+                matches!(&readout.source, AmplitudeSource::Paired(s) if s.has_general_basis_readout())
+            );
+            let expected: Vec<_> = addresses
+                .iter()
+                .map(|a| readout.amplitude_wide(a).unwrap())
+                .collect();
+            let physical = circuit.amplitudes_prefix(end, &addresses).unwrap();
+            let prepared = readout.amplitudes_wide(&addresses).unwrap();
+            let bits = |z: Complex64| (z.re.to_bits(), z.im.to_bits());
+            assert_eq!(bits(prepared[0]), bits(prepared[256]));
+            for ((&batch, &prepared), scalar) in
+                physical.amplitudes().iter().zip(&prepared).zip(&expected)
+            {
+                assert_eq!(bits(batch), bits(prepared));
+                assert!((prepared - scalar).norm() <= 1e-12 * scalar.norm());
+            }
+            assert_eq!(readout.amplitudes_wide(&[]), Some(Vec::new()));
+            let mut invalid = addresses.clone();
+            invalid[300].set_bit(129, true);
+            invalid[369].set_bit(129, true);
+            assert!(readout.amplitudes_wide(&invalid).is_none());
+            assert!(circuit
+                .amplitudes_prefix(end, &invalid)
+                .unwrap_err()
+                .message
+                .contains("query 300"));
+        }
     }
 
     #[test]

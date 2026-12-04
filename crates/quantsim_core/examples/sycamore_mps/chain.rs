@@ -334,12 +334,7 @@ impl ColumnMps {
         // Reuse both contraction rows across sites with the same bond width.
         let mut next = nalgebra::RowDVector::zeros(0);
         for (site, digit) in self.sites.iter().zip(physical) {
-            assert!(digit < PHYSICAL);
-            let left = site.nrows() / PHYSICAL;
-            if next.len() != site.ncols() {
-                next.resize_horizontally_mut(site.ncols(), Complex64::ZERO);
-            }
-            boundary.mul_to(&site.rows(digit * left, left), &mut next);
+            contract_basis_row(site, digit, &boundary, &mut next);
             std::mem::swap(&mut boundary, &mut next);
         }
         boundary[0]
@@ -367,6 +362,21 @@ impl ColumnMps {
         }
         dense
     }
+}
+
+/// One left-to-right basis contraction, shared by scalar and batched lookup.
+pub(super) fn contract_basis_row(
+    site: &DMatrix<Complex64>,
+    digit: usize,
+    boundary: &nalgebra::RowDVector<Complex64>,
+    next: &mut nalgebra::RowDVector<Complex64>,
+) {
+    assert!(digit < PHYSICAL);
+    let left = site.nrows() / PHYSICAL;
+    if next.len() != site.ncols() {
+        next.resize_horizontally_mut(site.ncols(), Complex64::ZERO);
+    }
+    boundary.mul_to(&site.rows(digit * left, left), next);
 }
 
 struct RetainedQr {
