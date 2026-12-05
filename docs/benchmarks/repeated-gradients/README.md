@@ -2,6 +2,8 @@
 
 Each call takes a new vector of angles and returns the energy and its derivative with respect to every angle. The circuit topology and observable stay fixed. There is no optimizer, sampling or molecular integral generation in the timing.
 
+The [observable-window experiment](observable-windows.md) compares local gradient contractions with automatic selection at 512 qubits, from one active wire to all 1,536 rotations active.
+
 ## Active-wire crossover, December 4, 2026
 
 For diagonal fixed gates, only wires with a nonzero Ry angle enter the active state vector. With *k* distinct active wires it has *D* = 2ᵏ amplitudes. All nonzero rotations on the same wire share that dimension. A derivative on a spectator wire uses a separate row of *D* coefficients. The selector admits extensions beyond two nonzero angles when *k* ≤ 10, *D* × (number of nonzero Ry angles) ≤ 16,384, and the spectator rows fit in 8 MiB. At 512 wires and *k* = 10 the spectator rows alone take exactly 8 MiB. The one- and two-angle paths retain their prior eligibility.
