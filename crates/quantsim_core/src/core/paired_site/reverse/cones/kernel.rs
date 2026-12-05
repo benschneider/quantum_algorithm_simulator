@@ -5,10 +5,28 @@ use num_complex::Complex64 as C;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Op {
-    Ry { bit: usize, slot: usize },
-    One { bit: usize, matrix: usize },
-    Two { a: usize, b: usize, matrix: usize },
-    Cz { a: usize, b: usize },
+    Ry {
+        bit: usize,
+        slot: usize,
+    },
+    One {
+        bit: usize,
+        matrix: usize,
+    },
+    Two {
+        a: usize,
+        b: usize,
+        matrix: usize,
+    },
+    Cz {
+        a: usize,
+        b: usize,
+    },
+    Exchange {
+        mask: usize,
+        first: usize,
+        toggle: usize,
+    },
 }
 
 #[derive(Debug)]
@@ -133,6 +151,17 @@ fn apply_fixed(state: &mut [C], op: Op, steps: &[Step], inverse: bool) {
                 }
             }
         }
+        Op::Exchange {
+            mask,
+            first,
+            toggle,
+        } => {
+            for i in 0..state.len() {
+                if i & mask == first {
+                    state.swap(i, i ^ toggle);
+                }
+            }
+        }
         Op::Two { a, b, matrix } => {
             let high = 1 << a.max(b);
             let low = 1 << a.min(b);
@@ -204,71 +233,154 @@ fn accumulate(total: &mut f64, correction: &mut f64, addend: f64) {
     *total = result;
 }
 
+#[derive(Default)]
+struct Workspace {
+    ket: Vec<C>,
+    dual: Vec<C>,
+}
+
+fn evaluate_window(
+    window: &Window,
+    steps: &[Step],
+    rotations: &[(f64, f64)],
+    scratch: &mut Workspace,
+    mut add_derivative: impl FnMut(usize, f64),
+) -> f64 {
+    let Workspace { ket, dual } = scratch;
+    let n = 1 << window.width;
+    ket.resize(n, C::ZERO);
+    ket.fill(C::ZERO);
+    ket[0] = C::ONE;
+    dual.resize(n, C::ZERO);
+    let mut ops = window.ops.iter().peekable();
+    while let Some(&op) = ops.next() {
+        if let Op::Ry { bit, slot } = op {
+            let phase = following_diagonal(ops.peek().copied(), bit, steps);
+            if phase.is_some() {
+                ops.next();
+            }
+            forward_ry(ket, bit, rotations[slot], phase);
+        } else {
+            apply_fixed(ket, op, steps, false);
+        }
+    }
+    pauli_action(window.term, ket, dual);
+    let norm = ket.iter().map(C::norm_sqr).sum::<f64>();
+    let mean = ket
+        .iter()
+        .zip(dual.iter())
+        .map(|(&k, &d)| real_overlap(k, d))
+        .sum::<f64>()
+        / norm;
+    let scale = window.weight / norm;
+    for (d, k) in dual.iter_mut().zip(ket.iter()) {
+        *d = (*d - mean * k) * scale;
+    }
+    let mut ops = window.ops.iter().rev().peekable();
+    while let Some(&op) = ops.next() {
+        // Fuse an immediately following one-wire diagonal into the same
+        // Ry sweep in both directions; the original slot remains intact.
+        let rotation = match op {
+            Op::Ry { bit, slot } => Some((bit, slot, None)),
+            _ => match ops.peek() {
+                Some(&&Op::Ry { bit, slot }) => {
+                    following_diagonal(Some(&op), bit, steps).map(|phase| (bit, slot, Some(phase)))
+                }
+                _ => None,
+            },
+        };
+        if let Some((bit, slot, phase)) = rotation {
+            if phase.is_some() {
+                ops.next();
+            }
+            let derivative = reverse_ry(ket, dual, bit, rotations[slot], phase);
+            add_derivative(slot, derivative);
+        } else {
+            apply_fixed(ket, op, steps, true);
+            apply_fixed(dual, op, steps, true);
+        }
+    }
+    window.weight * mean
+}
+
+// Each task buffers only the derivatives present in its own windows. Replaying
+// them in authored term order preserves the serial compensated sums exactly.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct Contributions {
+    energies: Vec<f64>,
+    derivatives: Vec<(usize, f64)>,
+}
+
 pub(super) fn evaluate(
     windows: &[Window],
     steps: &[Step],
     params: &[f64],
     constant: f64,
+    work: usize,
 ) -> (f64, Vec<f64>) {
     let rotations: Vec<_> = params.iter().map(|v| (0.5 * v).sin_cos()).collect();
     let mut energy = constant;
     let mut correction = 0.;
     let mut gradient = vec![0.; params.len()];
     let mut grad_correction = vec![0.; params.len()];
-    let mut ket = Vec::new();
-    let mut dual = Vec::new();
-    for window in windows {
-        let n = 1 << window.width;
-        ket.resize(n, C::ZERO);
-        ket.fill(C::ZERO);
-        ket[0] = C::ONE;
-        dual.resize(n, C::ZERO);
-        let mut ops = window.ops.iter().peekable();
-        while let Some(&op) = ops.next() {
-            if let Op::Ry { bit, slot } = op {
-                let phase = following_diagonal(ops.peek().copied(), bit, steps);
-                if phase.is_some() {
-                    ops.next();
-                }
-                forward_ry(&mut ket, bit, rotations[slot], phase);
-            } else {
-                apply_fixed(&mut ket, op, steps, false);
-            }
+    let mut add_derivative = |slot: usize, value| {
+        accumulate(&mut gradient[slot], &mut grad_correction[slot], value);
+    };
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let workers = if windows.len() > 1 && work >= 32 * 1024 {
+        rayon::current_num_threads().min(windows.len())
+    } else {
+        1
+    };
+    #[cfg(target_arch = "wasm32")]
+    let workers = {
+        let _ = work;
+        1
+    };
+
+    if workers == 1 {
+        let mut scratch = Workspace::default();
+        for window in windows {
+            let value =
+                evaluate_window(window, steps, &rotations, &mut scratch, &mut add_derivative);
+            accumulate(&mut energy, &mut correction, value);
         }
-        pauli_action(window.term, &ket, &mut dual);
-        let norm = ket.iter().map(C::norm_sqr).sum::<f64>();
-        let mean = ket
-            .iter()
-            .zip(&dual)
-            .map(|(&k, &d)| real_overlap(k, d))
-            .sum::<f64>()
-            / norm;
-        accumulate(&mut energy, &mut correction, window.weight * mean);
-        let scale = window.weight / norm;
-        for (d, k) in dual.iter_mut().zip(&ket) {
-            *d = (*d - mean * k) * scale;
-        }
-        let mut ops = window.ops.iter().rev().peekable();
-        while let Some(&op) = ops.next() {
-            // Fuse an immediately following one-wire diagonal into the same
-            // Ry sweep in both directions; the original slot remains intact.
-            let rotation = match op {
-                Op::Ry { bit, slot } => Some((bit, slot, None)),
-                _ => match ops.peek() {
-                    Some(&&Op::Ry { bit, slot }) => following_diagonal(Some(&op), bit, steps)
-                        .map(|phase| (bit, slot, Some(phase))),
-                    _ => None,
-                },
-            };
-            if let Some((bit, slot, phase)) = rotation {
-                if phase.is_some() {
-                    ops.next();
+    } else {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use rayon::prelude::*;
+
+            // Keep the buffers bounded even when a plan has thousands of terms.
+            let tasks = 4 * workers;
+            let per_task = windows.len().div_ceil(tasks).min(32);
+            let mut results: Vec<_> = (0..tasks.min(windows.len().div_ceil(per_task)))
+                .map(|_| Contributions::default())
+                .collect();
+            for batch in windows.chunks(per_task * results.len()) {
+                let used = batch.len().div_ceil(per_task);
+                let results = &mut results[..used];
+                results
+                    .par_iter_mut()
+                    .zip(batch.par_chunks(per_task))
+                    .for_each_init(Workspace::default, |scratch, (out, chunk)| {
+                        for window in chunk {
+                            let value =
+                                evaluate_window(window, steps, &rotations, scratch, |slot, g| {
+                                    out.derivatives.push((slot, g));
+                                });
+                            out.energies.push(value);
+                        }
+                    });
+                for out in results {
+                    for value in out.energies.drain(..) {
+                        accumulate(&mut energy, &mut correction, value);
+                    }
+                    for (slot, g) in out.derivatives.drain(..) {
+                        add_derivative(slot, g);
+                    }
                 }
-                let derivative = reverse_ry(&mut ket, &mut dual, bit, rotations[slot], phase);
-                accumulate(&mut gradient[slot], &mut grad_correction[slot], derivative);
-            } else {
-                apply_fixed(&mut ket, op, steps, true);
-                apply_fixed(&mut dual, op, steps, true);
             }
         }
     }

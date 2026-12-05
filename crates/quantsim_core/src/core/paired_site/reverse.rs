@@ -153,6 +153,7 @@ pub struct MpsReversePlan {
     cone_terms: Vec<(LocalPauliTerm, f64)>,
     cones: OnceLock<Option<cones::ConePlan>>,
     gate_count: usize,
+    cone_work_budget: usize,
     constant: f64,
 }
 
@@ -234,6 +235,19 @@ impl MpsReversePlan {
         }
         flush(&mut steps, &mut rotations, &mut fixed, &mut fixed_wires);
         let defer_cz = deferred::eligible(&steps, layout.len());
+        // The canonical adjoint checkpoints the entire MPS and contracts every
+        // site for each rotation group. Charge this work even when the group
+        // contains a single rotation. These weights are in estimated local
+        // amplitude visits, calibrated against the chain and ladder sweep.
+        let mut cone_work_budget = gates.len().saturating_mul(1024);
+        if !defer_cz {
+            let groups = steps
+                .iter()
+                .filter(|s| matches!(s, Step::Rotations(_)))
+                .count();
+            let site_visits = groups.saturating_mul(layout.len());
+            cone_work_budget = cone_work_budget.saturating_add(site_visits.saturating_mul(256));
+        }
         let vacuum_elements = vacuum::eligible(&steps).then(|| observable.vacuum_elements(weights));
         let diagonal_terms = (vacuum_elements.is_some() && diagonal::eligible(&steps))
             .then(|| observable.vacuum_terms(weights));
@@ -264,6 +278,7 @@ impl MpsReversePlan {
             cone_terms,
             cones: OnceLock::new(),
             gate_count: gates.len(),
+            cone_work_budget,
             sites: layout.len(),
             defer_cz,
             fixed_gates_monomial,
@@ -322,7 +337,7 @@ impl MpsReversePlan {
                 }
             }
         }
-        if let Some(plan) = self.cone_plan(self.gate_count.saturating_mul(1024)) {
+        if let Some(plan) = self.cone_plan(self.cone_work_budget) {
             return Ok(Method::Cones(plan));
         }
         Ok(if self.uses_deferred(params) {

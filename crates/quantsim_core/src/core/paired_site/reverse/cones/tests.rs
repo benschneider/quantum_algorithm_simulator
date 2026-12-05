@@ -235,3 +235,107 @@ fn near_unitary_fixed_gates_remain_on_the_existing_fallback() {
     let plan = MpsReversePlan::new(&[[0, 1]], &gates, &[term], &[1.], 0.).unwrap();
     assert!(ConePlan::compile(2, &plan.steps, &[(term, 1.)]).is_none());
 }
+
+#[test]
+fn many_rotation_checkpoints_favor_one_plan_for_the_whole_observable() {
+    use MpsReverseGate::{One, Ry, Two};
+    let n = 128;
+    let layout = zigzag_layout(n);
+    let mut cx = Matrix::identity(4, 4);
+    cx.swap_rows(2, 3);
+    let h =
+        Matrix::from_row_slice(2, 2, &[C::ONE, C::ONE, C::ONE, -C::ONE]) * C::from(FRAC_1_SQRT_2);
+    let mut gates = Vec::new();
+    for layer in 0..4 {
+        for q in 0..n {
+            gates.extend([One(q, h.clone()), Ry(q)]);
+        }
+        for q in (layer % 2..n - 1).step_by(2) {
+            gates.push(Two(q, q + 1, cx.clone()));
+        }
+    }
+    let terms: Vec<_> = (0..n)
+        .map(|q| LocalPauliTerm::One(q, Pauli::Y))
+        .chain(
+            (0..n)
+                .step_by(2)
+                .map(|q| LocalPauliTerm::Two(q, Pauli::X, q + 1, Pauli::Y)),
+        )
+        .collect();
+    let plan = MpsReversePlan::new(&layout, &gates, &terms, &vec![1.; terms.len()], 0.).unwrap();
+    assert_eq!(
+        plan.evaluation_method(&vec![0.3; 4 * n]),
+        Ok("observable-cones")
+    );
+    let cones = plan.cones.get().unwrap().as_ref().unwrap();
+    assert_eq!(cones.windows.len(), terms.len());
+    assert!(cones.work() > 1024 * gates.len());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn parallel_cones_replay_all_energy_and_gradient_addends_in_order() {
+    use rayon::ThreadPoolBuilder;
+
+    // Cross multiple result batches, including an incomplete final batch.
+    // Large cancelling terms and shared derivative slots expose regrouping.
+    let layout = zigzag_layout(8);
+    let gates: Vec<_> = (0..32).map(|i| MpsReverseGate::Ry(i % 8)).collect();
+    let params: Vec<_> = (0..32).map(|i| (i as f64 + 0.5).sin()).collect();
+    let terms: Vec<_> = (0..1539)
+        .map(|i| {
+            let a = i / 3 % 6;
+            let term = LocalPauliTerm::Two(a, Pauli::X, a + 1, Pauli::Z);
+            (term, [1e14, 0.137, -1e14][i % 3])
+        })
+        .collect();
+    let (ops, weights): (Vec<_>, Vec<_>) = terms.iter().copied().unzip();
+    let plan = MpsReversePlan::new(&layout, &gates, &ops, &weights, 0.123).unwrap();
+    let cones = ConePlan::compile(8, &plan.steps, &terms).unwrap();
+    assert!(cones.work() >= 32 * 1024);
+    let run = |workers| {
+        ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .unwrap()
+            .install(|| {
+                let (e, g) = cones.evaluate(&plan.steps, &params, 0.123);
+                (
+                    e.to_bits(),
+                    g.into_iter().map(f64::to_bits).collect::<Vec<_>>(),
+                )
+            })
+    };
+    let serial = run(1);
+    assert_eq!(serial.1.len(), params.len());
+    assert!(serial.1.iter().any(|&bits| f64::from_bits(bits).abs() > 1.));
+    for workers in [2, 4, 8] {
+        assert_eq!(run(workers), serial, "{workers} workers");
+    }
+}
+
+#[test]
+fn basis_exchanges_keep_both_wire_orders_and_all_derivatives() {
+    let layout = [[0, 1], [2, 3]];
+    let params = [0.13, -0.71, 1.38, 0.46];
+    for a in 0..4 {
+        for b in a + 1..4 {
+            let mut swap = Matrix::identity(4, 4);
+            swap.swap_rows(a, b);
+            assert_eq!(super::basis_exchange(&swap), Some((a, b)));
+            for (first, second) in [(0, 2), (2, 0)] {
+                let mut gates: Vec<_> = (0..4).map(MpsReverseGate::Ry).collect();
+                gates.push(MpsReverseGate::Two(first, second, swap.clone()));
+                let terms = [LocalPauliTerm::Two(0, Pauli::X, 2, Pauli::Z)];
+                let plan = MpsReversePlan::new(&layout, &gates, &terms, &[1.], 0.37).unwrap();
+                let cone = ConePlan::compile(4, &plan.steps, &plan.cone_terms).unwrap();
+                let (e, g) = cone.evaluate(&plan.steps, &params, 0.37);
+                let (expected, grad) = plan.evaluate_canonical(&params).unwrap();
+                assert!((e - expected).abs() < 2e-14);
+                assert!(g.iter().zip(grad).all(|(x, y)| (x - y).abs() < 2e-14));
+            }
+            swap[(a, b)] = C::from_polar(1., 1e-15);
+            assert_eq!(super::basis_exchange(&swap), None);
+        }
+    }
+}

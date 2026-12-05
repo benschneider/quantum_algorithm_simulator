@@ -19,6 +19,7 @@ enum Gate {
     Ry(usize),
     One(usize),
     Two(usize),
+    Exchange(usize, usize),
     Cz,
 }
 
@@ -48,6 +49,31 @@ fn commutes_z(g: &Matrix, bit: usize) -> bool {
 fn is_cz(g: &Matrix) -> bool {
     // Caller has established diagonality.
     (0..3).all(|i| g[(i, i)] == Complex64::ONE) && g[(3, 3)] == -Complex64::ONE
+}
+
+// A two-qubit permutation exchanging exactly two basis states is its own
+// adjoint. Require exact matrix entries so small amplitudes and phases survive.
+fn basis_exchange(g: &Matrix) -> Option<(usize, usize)> {
+    let mut moved = (0..4).filter(|&i| g[(i, i)] != Complex64::ONE);
+    let (a, b) = (moved.next()?, moved.next()?);
+    if moved.next().is_some() {
+        return None;
+    }
+    let mut rows = [0, 1, 2, 3];
+    rows.swap(a, b);
+    g.column_iter()
+        .zip(rows)
+        .all(|(col, row)| {
+            col.iter().enumerate().all(|(i, &value)| {
+                value
+                    == if i == row {
+                        Complex64::ONE
+                    } else {
+                        Complex64::ZERO
+                    }
+            })
+        })
+        .then_some((a, b))
 }
 
 // Pruning uses U† I U = I. The public API also accepts matrices with a
@@ -107,6 +133,8 @@ impl Circuit {
                     let commutes = [commutes_z(g, 2), commutes_z(g, 1)];
                     let gate = if commutes == [true, true] && is_cz(g) {
                         Gate::Cz
+                    } else if let Some((x, y)) = basis_exchange(g) {
+                        Gate::Exchange(x, y)
                     } else {
                         Gate::Two(id)
                     };
@@ -202,6 +230,15 @@ impl Circuit {
                 Gate::Ry(slot) => Op::Ry { bit: a, slot },
                 Gate::One(matrix) => Op::One { bit: a, matrix },
                 Gate::Two(matrix) => Op::Two { a, b, matrix },
+                Gate::Exchange(x, y) => {
+                    // Matrix index |first,second> uses first as its high bit.
+                    let local_index = |i: usize| ((i >> 1) << a) | ((i & 1) << b);
+                    Op::Exchange {
+                        mask: (1 << a) | (1 << b),
+                        first: local_index(x),
+                        toggle: local_index(x ^ y),
+                    }
+                }
                 Gate::Cz => Op::Cz { a, b },
             });
         }
@@ -270,7 +307,7 @@ impl ConePlan {
         params: &[f64],
         constant: f64,
     ) -> (f64, Vec<f64>) {
-        kernel::evaluate(&self.windows, steps, params, constant)
+        kernel::evaluate(&self.windows, steps, params, constant, self.work)
     }
 }
 

@@ -2,7 +2,7 @@
 
 Each call takes a new vector of angles and returns the energy and its derivative with respect to every angle. The circuit topology and observable stay fixed. There is no optimizer, sampling or molecular integral generation in the timing.
 
-The reverse plan now discovers [observable cones on mixed and shuffled circuits](mixed-cones.md) from the gates and local Pauli terms. The [original window experiment](observable-windows.md) provides the fixed-schedule Ising comparison.
+The reverse plan now discovers [observable cones on mixed and shuffled circuits](mixed-cones.md) from the gates and local Pauli terms. The [chain and ladder sweep](tuned-gradients.md) measures single-plan selection, native worker scaling and numerical accuracy. The [original window experiment](observable-windows.md) provides the fixed-schedule Ising comparison.
 
 ## Active-wire crossover, December 4, 2026
 

@@ -73,6 +73,42 @@ fn main() {
         .lines()
         .map(|l| l.split_whitespace().map(|v| v.parse().unwrap()).collect())
         .collect();
+    if let Some(groups) = args.get(4) {
+        let count = groups.parse::<usize>().unwrap();
+        assert!(count > 0 && count <= terms.len());
+        let plans: Vec<_> = (0..count)
+            .map(|i| {
+                let batch: Vec<_> = terms.iter().copied().skip(i).step_by(count).collect();
+                let coeffs: Vec<_> = weights.iter().copied().skip(i).step_by(count).collect();
+                let offset = if i == 0 { constant } else { 0.0 };
+                MpsReversePlan::new(&layout, &gates, &batch, &coeffs, offset).unwrap()
+            })
+            .collect();
+        #[cfg(current)]
+        if args[1] == "method" {
+            for plan in plans {
+                println!("{}", plan.evaluation_method(&points[0]).unwrap());
+            }
+            return;
+        }
+        assert_eq!(args[1], "reused");
+        let evaluate = |p: &[f64]| {
+            let (mut energy, mut gradient) = plans[0].evaluate(p).unwrap();
+            for plan in &plans[1..] {
+                let (term, partial) = plan.evaluate(p).unwrap();
+                energy += term;
+                for (sum, part) in gradient.iter_mut().zip(partial) {
+                    *sum += part;
+                }
+            }
+            (energy, gradient)
+        };
+        std::hint::black_box(evaluate(&points[0]));
+        let start = Instant::now();
+        let rows = points.iter().map(|p| evaluate(p)).collect();
+        print_rows(start, rows);
+        return;
+    }
     let start = Instant::now();
     let plan = MpsReversePlan::new(&layout, &gates, &terms, &weights, constant).unwrap();
     // Route inspection runs in a separate, untimed process.
@@ -92,6 +128,10 @@ fn main() {
         _ => panic!("unknown mode"),
     };
     let rows: Vec<_> = points.iter().map(|p| plan.evaluate(p).unwrap()).collect();
+    print_rows(start, rows);
+}
+
+fn print_rows(start: Instant, rows: Vec<(f64, Vec<f64>)>) {
     println!("{}", start.elapsed().as_nanos());
     for (e, g) in rows {
         print!("{e}");
