@@ -2,6 +2,32 @@
 
 Each call takes a new vector of angles and returns the energy and its derivative with respect to every angle. The circuit topology and observable stay fixed. There is no optimizer, sampling or molecular integral generation in the timing.
 
+## Active-wire crossover, December 4, 2026
+
+For diagonal fixed gates, only wires with a nonzero Ry angle enter the active state vector. With *k* distinct active wires it has *D* = 2ᵏ amplitudes. All nonzero rotations on the same wire share that dimension. A derivative on a spectator wire uses a separate row of *D* coefficients. The selector admits extensions beyond two nonzero angles when *k* ≤ 10, *D* × (number of nonzero Ry angles) ≤ 16,384, and the spectator rows fit in 8 MiB. At 512 wires and *k* = 10 the spectator rows alone take exactly 8 MiB. The one- and two-angle paths retain their prior eligibility.
+
+| Nonzero Ry | Distinct wires | Previous, ms | Selected, ms | Peak RSS, MiB, previous / selected |
+|---:|---:|---:|---:|---:|
+| 3 | 1 | 22.54–23.07 | 0.047–0.049 | 31.59 / 4.41–4.48 |
+| 6 | 2 | 22.67–23.11 | 0.066 | 31.55–31.58 / 4.38 |
+| 6 | 4 | 22.43–22.47 | 0.165–0.170 | 31.52–31.58 / 4.39 |
+| 6 | 6 | 22.30–22.48 | 0.619–0.639 | 31.53–31.55 / 4.97–5.08 |
+| 12 | 4 | 22.19–22.69 | 0.226–0.232 | 31.58–31.59 / 4.39 |
+| 8 | 8 | 22.16–22.29 | 3.384–3.412 | 29.53–31.55 / 6.42–6.52 |
+| 27 | 9 | 22.20–22.21 | 13.17 | 31.44–31.53 / 8.42–8.45 |
+| 10 | 10 | 22.30–22.70 | 13.54–13.65 | 31.58–31.59 / 12.50–12.56 |
+| 16 | 10 | 22.06–22.15 | 17.90–17.94 | 26.69–31.50 / 12.52–12.56 |
+| 17 | 10 | 22.01–22.02 | 22.08–22.12 (fallback) | 31.53–31.55 / 28.88–31.53 |
+| 11 | 11 | 21.95–22.09 | 21.95–22.04 (fallback) | 31.50–31.55 / 23.12 |
+
+Each row shows the range across two placements, one on contiguous central wires and one spread to the ends of the open 512-wire chain, with different finite angles. The 12-rotation, six-wire spread case includes a 1e−12 angle. Each measurement uses ten interleaved fresh processes per engine. Runtime is median per energy and all 1,536 gradients after a warm-up. RSS is the largest whole-process reading per placement. A separate replay changed all 43 points on one plan. Including plan construction and the first evaluation, three rotations on one wire took 0.882 ms versus 24.15 ms previously, twelve rotations on four wires took 1.067 ms versus 24.19 ms, and eight rotations on eight wires took 4.378 ms versus 23.98 ms. The twelve-wire fallback took 23.90 ms versus 23.92 ms previously. [All 940 final measurements](active-wire-trials.csv)
+
+Every energy and all 66,048 gradient components per engine were checked against a 60-digit dense adjoint evaluated in each observable term's causal cone. The reference also agreed with full-state dense evaluation at eight wires within 5e−59 for all 29 small inputs. Across the 37 points within the selector budgets, maximum gradient error fell from 1.45e−13 to 2.72e−15 and maximum energy error from 2.85e−13 to 2.65e−14. All 37 energies rounded to the nearest binary64 reference value, compared with ten previously. Compensated summation of the norm and energy also kept the 50 original and holdout eight-wire parameter vectors within their existing tolerances. Their worst energy errors were 1.31e−15 and 1.84e−15 respectively, with worst gradient errors of 1.47e−15 and 2.01e−15. For all six out-of-budget points every output matched the previous engine bit for bit, including both 17-rotation ten-wire cases. [Per-point accuracy and fallback agreement](active-wire-accuracy.csv)
+
+The earlier three-trial crossover pilot forced the active representation up to ten wires. On ten adjacent wires, 10, 20 and 30 nonzero rotations took 15.64, 21.55 and 30.84 ms respectively, against 22.85, 22.57 and 22.26 ms on the previous engine. At nine wires and 27 rotations, the active representation still took 13.65 ms versus 22.60 ms. Those measurements motivated the conservative work budget. On these 30 pilot angle vectors the maximum error across 46,080 derivatives was 6.23e−15 for the experimental kernel and 9.40e−14 previously. These crossovers were measured for this circuit family on the native benchmark machine. [90 exploratory pilot measurements](active-wire-pilot.csv)
+
+Run `python3 docs/benchmarks/repeated-gradients/active_wire_bench.py /tmp/qs-active-wires` for the final comparison against `923dabf`. Add `--pilot` to rebuild the original pre-selector kernel from that commit and replay the calibration.
+
 ## Two active rotations, December 4, 2026
 
 With two nonzero Ry rotations and diagonal fixed gates, the ket has at most four occupied bitstrings. A derivative on another wire can be evaluated by also tracking a flip on that wire. The 512-qubit benchmark changes both angles and their locations between calls on the same compiled plan.

@@ -74,7 +74,7 @@ fn dense_energy(
 }
 
 #[test]
-fn one_and_two_angles_match_dense_shifts_at_every_parameter_slot() {
+fn active_wire_gradients_match_dense_shifts_at_every_parameter_slot() {
     use LocalPauliTerm::{One, Two};
     use MpsReverseGate::{Cz, One as Gate, Ry, Two as Pair};
     use Pauli::{X, Y, Z};
@@ -100,6 +100,8 @@ fn one_and_two_angles_match_dense_shifts_at_every_parameter_slot() {
         Ry(1),
         Ry(4),
         Ry(0),
+        Ry(3),
+        Cz(3, 1),
     ];
     let observable = [
         (One(5, X), 0.47),
@@ -112,6 +114,8 @@ fn one_and_two_angles_match_dense_shifts_at_every_parameter_slot() {
         (Two(1, Y, 4, Y), 0.3),
         (Two(1, X, 4, X), 0.27),
         (Two(0, Z, 4, Z), 0.82),
+        (Two(3, X, 0, Y), -0.57),
+        (One(3, Y), 0.39),
     ];
     let (terms, weights): (Vec<_>, Vec<_>) = observable.iter().copied().unzip();
     let constant = -0.73;
@@ -128,9 +132,10 @@ fn one_and_two_angles_match_dense_shifts_at_every_parameter_slot() {
         1.7,
         0.001,
         -0.93,
+        0.44,
     ];
     for (i, angle) in angles.iter().copied().enumerate() {
-        let mut point = [0.; 9];
+        let mut point = [0.; 10];
         point[i] = angle;
         cases.push(point);
         // Every pair of slots, including repeated rotations on one wire and
@@ -141,8 +146,14 @@ fn one_and_two_angles_match_dense_shifts_at_every_parameter_slot() {
             cases.push(pair);
         }
     }
-    // Exercise the general path with three distinct active wires.
-    cases.push([0., 0.75, -0.35, 0., 0., 0.8, 0., 0., 0.]);
+    // Sweep active width while returning to wire 4 on both sides of CZ.
+    // The first four nonzero rotations all address that same wire.
+    let mut growing = [0.; 10];
+    for i in [1, 3, 4, 7, 5, 2, 6, 9, 0] {
+        growing[i] = angles[i];
+        cases.push(growing);
+    }
+    cases.push(angles);
     for p in cases {
         let (actual_energy, gradient) = plan.evaluate(&p).unwrap();
         assert!(
@@ -228,5 +239,77 @@ fn two_active_rotations_keep_small_gradients_with_a_large_spectator_term() {
             (actual - target).abs() < 1e-14,
             "got {actual}, expected {target}"
         );
+    }
+}
+
+#[test]
+fn a_tiny_angle_contributes_to_another_active_wires_gradient() {
+    use MpsReverseGate::Ry;
+    let plan = MpsReversePlan::new(
+        &[[0, 1], [2, 3]],
+        &[Ry(0), Ry(1), Ry(2)],
+        &[LocalPauliTerm::Two(0, Pauli::X, 1, Pauli::Z)],
+        &[1.],
+        0.,
+    )
+    .unwrap();
+    let (a, b) = (1e-16_f64, 0.51_f64);
+    let (energy, g) = plan.evaluate(&[a, b, -0.29]).unwrap();
+    assert!((energy - a.sin() * b.cos()).abs() < 1e-29);
+    assert!((g[0] - a.cos() * b.cos()).abs() < 1e-14);
+    assert!((g[1] + a.sin() * b.sin()).abs() < 1e-29);
+    assert!(g[2].abs() < 1e-29);
+}
+
+#[test]
+fn active_wire_budget_preserves_every_gradient_across_fallback() {
+    // At ten active wires the spectator rows hold 1,024 entries each.
+    assert!(active_wires::fits(512, 10, 16));
+    assert!(!active_wires::fits(514, 10, 16));
+    // Two Ry slots retain their existing route even past the row limit.
+    assert!(active_wires::fits(131_074, 2, 2));
+    assert!(!active_wires::fits(131_074, 2, 3));
+
+    let layout: Vec<_> = (0..6).map(|i| [2 * i, 2 * i + 1]).collect();
+    let order: Vec<_> = (0..10).chain(0..6).chain([9, 10]).collect();
+    let gates: Vec<_> = order.iter().copied().map(MpsReverseGate::Ry).collect();
+    let terms: Vec<_> = (0..12).map(|q| LocalPauliTerm::One(q, Pauli::Z)).collect();
+    let weights: Vec<_> = (0..12).map(|q| (q as f64 + 1.) / 8.).collect();
+    let plan = MpsReversePlan::new(&layout, &gates, &terms, &weights, 0.).unwrap();
+    let mut point = [0.; 18];
+    for (i, x) in point[..16].iter_mut().enumerate() {
+        *x = 0.03 * (i + 1) as f64;
+    }
+    let at_limit = point;
+    point[16] = -0.31;
+    let one_more_rotation = point;
+    point[10..17].fill(0.);
+    point[17] = 0.22;
+    let one_more_wire = point;
+    for (p, fits) in [
+        (at_limit, true),
+        (one_more_rotation, false),
+        (one_more_wire, false),
+    ] {
+        let compact = active_wires::try_evaluate(
+            &plan,
+            plan.diagonal_terms.as_ref().unwrap(),
+            plan.vacuum_elements.as_ref().unwrap().0,
+            &p,
+        );
+        assert_eq!(compact.is_some(), fits);
+
+        // Independent product-state result, including the derivatives at zero slots.
+        let mut sums = [0_f64; 12];
+        for (&q, angle) in order.iter().zip(p) {
+            sums[q] += angle;
+        }
+        let expected: f64 = weights.iter().zip(sums).map(|(w, a)| w * a.cos()).sum();
+        let (energy, grad) = plan.evaluate(&p).unwrap();
+        assert!((energy - expected).abs() < 1e-13);
+        assert_eq!(grad.len(), p.len());
+        for (&q, actual) in order.iter().zip(grad) {
+            assert!((actual + weights[q] * sums[q].sin()).abs() < 1e-13);
+        }
     }
 }

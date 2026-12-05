@@ -108,9 +108,10 @@ fn unitary(loc: Location, mat: &Matrix, flip: bool) -> Result<Step, &'static str
 /// starts in the all-zero state. Bounded CZ expansions carry the two projector
 /// sectors explicitly. Other circuits use uncapped bonds with the usual QR
 /// roundoff tolerance. At zero rotation, number-preserving fixed gates allow
-/// the reverse pass to contract just the single-excitation sector. With one or two
-/// nonzero rotations and diagonal fixed gates, each derivative needs only
-/// the active wires and at most one extra wire.
+/// the reverse pass to contract just the single-excitation sector. With diagonal fixed gates,
+/// a bounded active-wire space can represent each derivative using only the
+/// rotated wires and at most one extra wire. Admission accounts for both the
+/// spectator-row storage and the number of rotations mixing those rows.
 /// Gates may act within a site or along a neighboring leg.
 /// The identity coefficient contributes only to the energy.
 #[derive(Debug)]
@@ -260,16 +261,13 @@ impl MpsReversePlan {
                             self, terms, *diagonal, singles, index, angle,
                         ))
                     }
-                    Some((second, _)) if active.next().is_none() => {
-                        return Ok(active_wires::evaluate(
-                            self,
-                            terms,
-                            *diagonal,
-                            params,
-                            [index, second],
-                        ));
+                    Some(_) => {
+                        if let Some(result) =
+                            active_wires::try_evaluate(self, terms, *diagonal, params)
+                        {
+                            return Ok(result);
+                        }
                     }
-                    _ => {}
                 }
             }
         }

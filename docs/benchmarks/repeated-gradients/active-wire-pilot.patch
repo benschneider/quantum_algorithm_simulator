@@ -1,0 +1,65 @@
+--- a/crates/quantsim_core/src/core/paired_site/reverse.rs
++++ b/crates/quantsim_core/src/core/paired_site/reverse.rs
+@@ -263,8 +263,6 @@
+-                    Some((second, _)) if active.next().is_none() => {
+-                        return Ok(active_wires::evaluate(
+-                            self,
+-                            terms,
+-                            *diagonal,
+-                            params,
+-                            [index, second],
+-                        ));
++                    Some(_) => {
++                        if let Some(result) =
++                            active_wires::try_evaluate(self, terms, *diagonal, params)
++                        {
++                            return Ok(result);
++                        }
+@@ -272 +269,0 @@
+-                    _ => {}
+--- a/crates/quantsim_core/src/core/paired_site/reverse/active_wires.rs
++++ b/crates/quantsim_core/src/core/paired_site/reverse/active_wires.rs
+@@ -7 +7,4 @@
+-pub(super) fn evaluate(
++// Pilot ceiling; the measured crossover determines the production bound.
++const MAX_ACTIVE_WIRES: usize = 10;
++
++pub(super) fn try_evaluate(
+@@ -12,2 +15 @@
+-    slots: [usize; 2],
+-) -> (f64, Vec<f64>) {
++) -> Option<(f64, Vec<f64>)> {
+@@ -19 +21,4 @@
+-                if slots.contains(&index) && masks[wire.index()] == 0 {
++                if params[index] != 0. && masks[wire.index()] == 0 {
++                    if count == MAX_ACTIVE_WIRES {
++                        return None;
++                    }
+@@ -26,5 +31,13 @@
+-    if count == 1 {
+-        contract::<2>(plan, terms, vacuum_energy, params, &masks)
+-    } else {
+-        contract::<4>(plan, terms, vacuum_energy, params, &masks)
+-    }
++    Some(match count {
++        1 => contract::<2>(plan, terms, vacuum_energy, params, &masks),
++        2 => contract::<4>(plan, terms, vacuum_energy, params, &masks),
++        3 => contract::<8>(plan, terms, vacuum_energy, params, &masks),
++        4 => contract::<16>(plan, terms, vacuum_energy, params, &masks),
++        5 => contract::<32>(plan, terms, vacuum_energy, params, &masks),
++        6 => contract::<64>(plan, terms, vacuum_energy, params, &masks),
++        7 => contract::<128>(plan, terms, vacuum_energy, params, &masks),
++        8 => contract::<256>(plan, terms, vacuum_energy, params, &masks),
++        9 => contract::<512>(plan, terms, vacuum_energy, params, &masks),
++        10 => contract::<1024>(plan, terms, vacuum_energy, params, &masks),
++        _ => unreachable!("at least two nonzero rotations were selected"),
++    })
+@@ -146 +159 @@
+-        .zip(ket)
++        .zip(&ket)
+@@ -150 +163 @@
+-    for (b, k) in rows[base].iter_mut().zip(ket) {
++    for (b, k) in rows[base].iter_mut().zip(&ket) {
+@@ -166 +179 @@
+-                    for (r, k) in rows[wire].iter().zip(ket) {
++                    for (r, k) in rows[wire].iter().zip(&ket) {

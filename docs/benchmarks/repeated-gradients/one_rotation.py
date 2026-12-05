@@ -146,10 +146,6 @@ def check_oracle(folder, cases=points):
             for a, b in zip(row, ref, strict=True)
         ]
         assert max(errors) < mp.mpf("4e-14"), (method, max(errors))
-        if method == "previous":
-            fallback = rows[-1]
-        else:
-            assert rows[-1] == fallback, "three-active-rotation control changed"
 
 
 def build(folder, method, revision="b075f13"):
