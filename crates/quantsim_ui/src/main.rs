@@ -52,7 +52,8 @@ fn main() {
             .dyn_into::<web_sys::HtmlCanvasElement>()
             .expect("the_canvas_id was not a HtmlCanvasElement");
 
-        let start_result = eframe::WebRunner::new()
+        let runner = eframe::WebRunner::new();
+        let start_result = runner
             .start(
                 canvas,
                 web_options,
@@ -64,6 +65,9 @@ fn main() {
         if let Some(loading_text) = document.get_element_by_id("loading_text") {
             match start_result {
                 Ok(_) => {
+                    if let Err(error) = quantsim_ui::keyboard_editor::install(&runner, &document) {
+                        log::warn!("Keyboard editor unavailable: {error:?}");
+                    }
                     loading_text.remove();
                 }
                 Err(e) => {

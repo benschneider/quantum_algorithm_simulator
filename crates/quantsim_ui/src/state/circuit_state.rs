@@ -17,6 +17,9 @@ pub struct CircuitState {
     pub num_timesteps: usize,
     /// Copied into each new Custom operation so its circuit JSON is self-contained.
     pub(crate) palette_custom_matrix: DMatrix<Complex<f32>>,
+    /// Reused while painting the editor between messages. Retained readout
+    /// storage is counted separately because playback can replace it.
+    pub(crate) wide_buffer_estimate: Option<super::memory_estimate::WideBufferEstimate>,
 }
 
 impl CircuitState {
@@ -210,6 +213,7 @@ impl Default for CircuitState {
             num_qubits,
             num_timesteps,
             palette_custom_matrix: DMatrix::identity(2, 2),
+            wide_buffer_estimate: None,
         }
     }
 }

@@ -9,17 +9,22 @@ impl GroupedState {
         mut pivot: Option<usize>,
     ) -> Result<(), String> {
         loop {
-            if let Some(remaining) = self.remaining_retry_entries() {
-                let factor = &self.factors[index];
-                // Splitting a factor wider than two wires needs a temporary
-                // half-size remainder. Keeping it joined is still exact.
-                if factor.wires.len() > 2 && factor.amplitudes().len() / 2 > remaining {
-                    break;
-                }
+            let factor = &mut self.factors[index];
+            let tight = self.dense_budget.is_some_and(|budget| {
+                factor.wires.len() > 2
+                    && (factor.amplitudes().len() / 2 * size_of::<Complex64>()) as u64
+                        > budget.limit - budget.live
+            });
+            if tight && self.dense_budget.is_some_and(|b| b.retry) {
+                break;
             }
+            let before = self.dense_budget.map(|_| factor.state.dense_bytes());
             // A successful split changes the remaining factor's indices and amplitudes.
-            match self.factors[index].split_singleton(pivot.take(), self.next_order)? {
+            match factor.split_singleton(pivot.take(), self.next_order, tight)? {
                 Some(single) => {
+                    if let (Some(budget), Some(before)) = (&mut self.dense_budget, before) {
+                        budget.live = budget.live - before + factor.state.dense_bytes();
+                    }
                     self.wire_locations[single.wires[0] as usize] = self.factors.len() as u32;
                     self.next_order += 1;
                     self.factors.push(single);
@@ -36,8 +41,9 @@ impl Factor {
         &mut self,
         pivot: Option<usize>,
         order: usize,
+        in_place: bool,
     ) -> Result<Option<Factor>, String> {
-        let FactorState::Group(values) = &self.state else {
+        let FactorState::Group(values) = &mut self.state else {
             return Ok(None);
         };
         // Each wire defines a 2 x N matrix, with one row for each bit value.
@@ -61,17 +67,26 @@ impl Factor {
             }
             // The pivot branch of the detached wire is real and positive.
             // Its original phase stays in the remaining amplitudes.
-            let mut rest = row.map(|i| values[i] * scale);
-            self.state = if self.wires.len() == 2 {
-                FactorState::Single(Wire::from_factor([
-                    rest.next().expect("two-entry row"),
-                    rest.next().expect("two-entry row"),
-                ]))
+            if in_place {
+                // Each source index is >= its destination. Preserve factor
+                // order, arithmetic and the sampler without another allocation.
+                for (dest, source) in row.enumerate() {
+                    values[dest] = values[source] * scale;
+                }
+                values.truncate(values.len() / 2);
             } else {
-                let (_, mut remainder) = reserve_group(self.wires.len() - 1)?;
-                remainder.extend(rest);
-                FactorState::Group(remainder)
-            };
+                let mut rest = row.map(|i| values[i] * scale);
+                self.state = if self.wires.len() == 2 {
+                    FactorState::Single(Wire::from_factor([
+                        rest.next().expect("two-entry row"),
+                        rest.next().expect("two-entry row"),
+                    ]))
+                } else {
+                    let (_, mut remainder) = reserve_group(self.wires.len() - 1)?;
+                    remainder.extend(rest);
+                    FactorState::Group(remainder)
+                };
+            }
             return Ok(Some(Factor {
                 order,
                 wires: SmallVec::from_buf([self.wires.remove(bit)]),

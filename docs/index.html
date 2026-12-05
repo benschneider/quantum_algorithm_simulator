@@ -1,9 +1,8 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
 
-<!-- Disable zooming: -->
-<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
 
 <head>
     <!-- change this to your project name -->
@@ -12,8 +11,8 @@
     <!-- config for our rust wasm binary. go to https://trunkrs.dev/assets/#rust for more customization -->
     
 <script type="module">
-import init, * as bindings from './quantsim_ui-11f6fa56233d00d1.js';
-const wasm = await init({ module_or_path: './quantsim_ui-11f6fa56233d00d1_bg.wasm' });
+import init, * as bindings from './quantsim_ui-dc201307ff3031c4.js';
+const wasm = await init({ module_or_path: './quantsim_ui-dc201307ff3031c4_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -82,6 +81,26 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
             height: 100%;
         }
 
+        #keyboard-open {
+            position: fixed;
+            right: .5rem;
+            bottom: .5rem;
+            z-index: 1;
+        }
+        #keyboard-editor {
+            max-width: min(30rem, 85vw);
+            max-height: 85vh;
+            overflow: auto;
+            font: 1rem/1.45 system-ui, sans-serif;
+            color-scheme: light dark;
+        }
+        #keyboard-editor label { display: block; margin-block: .5rem; }
+        #keyboard-editor :is(button, input, select, textarea), #keyboard-open { font: inherit; }
+        #keyboard-editor [hidden] { display: none; }
+        #keyboard-editor input { width: 7em; }
+        #keyboard-editor textarea { box-sizing: border-box; display: block; width: 100%; }
+        #keyboard-editor button { margin-block: .25rem; }
+
         .centered {
             margin-right: auto;
             margin-left: auto;
@@ -126,12 +145,44 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
             }
         }
     </style>
-<link rel="modulepreload" href="./quantsim_ui-11f6fa56233d00d1.js" crossorigin="anonymous" integrity="sha384-cdq+s0wmdFNkuzzafsLNFGUA1UdPccT1AP2jHeWA6/J4xnBfQ9XNW8TK+BdbvDpW"><link rel="preload" href="./quantsim_ui-11f6fa56233d00d1_bg.wasm" crossorigin="anonymous" integrity="sha384-a2hh8IXfoKK66DP5yfRH3kyAV2oeQSo+d0fo2SnRqyil28SLLb4JnkVRQp1MbRLc" as="fetch" type="application/wasm"></head>
+<link rel="modulepreload" href="./quantsim_ui-dc201307ff3031c4.js" crossorigin="anonymous" integrity="sha384-eQb9v3xbdyk3VoTXzm/rAnR7Hsvm4bWWMgjbVVykEM1O0Co+UnLHVNqKRJVinkfZ"><link rel="preload" href="./quantsim_ui-dc201307ff3031c4_bg.wasm" crossorigin="anonymous" integrity="sha384-WhyjPaHL3gx1T2dPwjqowaZQHX+lGuBDofBs1xHzLOSo3a88hqE7VHc1/3uzsPdY" as="fetch" type="application/wasm"></head>
 
 <body>
     <!-- The WASM code will resize the canvas dynamically -->
     <!-- the id is hardcoded in main.rs . so, make sure both match. -->
-    <canvas id="the_canvas_id"></canvas>
+    <button id="keyboard-open" type="button" aria-keyshortcuts="Alt+Shift+E" title="Open keyboard editor (Alt+Shift+E)" disabled>Keyboard editor</button>
+    <dialog id="keyboard-editor" aria-labelledby="editor-heading">
+        <h2 id="editor-heading">Keyboard editor</h2>
+        <p id="keyboard-size"></p>
+        <label>Gate <select id="keyboard-gate"></select></label>
+        <label>Wires in gate order, starting at 0
+            <input id="keyboard-wires" value="0" aria-describedby="wire-hint">
+        </label>
+        <small id="wire-hint">For a controlled gate, enter control then target, separated by a comma.</small>
+        <label id="keyboard-parameter-label" hidden>Gate parameter (radians for rotations, exponent for powers)
+            <input id="keyboard-parameter" type="number" step="any" value="0">
+        </label>
+        <label>Placement step <input id="keyboard-step" type="number" min="1" value="1"></label>
+        <button type="button" id="keyboard-place">Place gate</button>
+        <details>
+            <summary id="keyboard-import-open">Import circuit JSON</summary>
+            <label>New circuit JSON <textarea id="keyboard-json" rows="4" spellcheck="false"></textarea></label>
+            <button type="button" id="keyboard-import">Replace circuit</button>
+        </details>
+        <h3>Inspect the circuit</h3>
+        <label>Wire to measure <input id="keyboard-wire" type="number" min="0" value="0"></label>
+        <label>Grouped amplitude buffer limit (MiB, optional)
+            <input id="keyboard-limit" type="text" inputmode="numeric" aria-describedby="keyboard-limit-hint">
+        </label>
+        <small id="keyboard-limit-hint">Leave blank to use the solver default.</small>
+        <button type="button" id="keyboard-previous">Previous step</button>
+        <button type="button" id="keyboard-read">Read current step</button>
+        <button type="button" id="keyboard-next">Next step</button>
+        <button type="button" id="keyboard-run">Run full circuit</button>
+        <p id="keyboard-result" role="status" aria-live="polite" aria-atomic="true"></p>
+        <form method="dialog"><button>Return to circuit</button></form>
+    </dialog>
+    <canvas id="the_canvas_id" aria-label="Visual circuit editor"></canvas>
 
     <!-- the loading spinner will be removed in main.rs -->
     <div class="centered" id="loading_text">
@@ -143,6 +194,22 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
 
     <!-- The service worker keeps a complete release available offline. -->
     <script>
+        const gateMenu = document.getElementById('keyboard-gate');
+        gateMenu.addEventListener('change', () => {
+            const parametric = gateMenu.selectedOptions[0]?.hasAttribute('data-parameter');
+            document.getElementById('keyboard-parameter-label').hidden = !parametric;
+        });
+        // The canvas handles Tab internally. This also works while it has focus.
+        document.addEventListener('keydown', event => {
+            if (event.code === 'KeyE' && event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey) {
+                const open = document.getElementById('keyboard-open');
+                if (open.disabled || document.getElementById('keyboard-editor').open) return;
+                event.preventDefault();
+                event.stopPropagation();
+                open.focus();
+                open.click();
+            }
+        }, true);
         if ('serviceWorker' in navigator && window.location.hash !== "#dev") {
             window.addEventListener('load', function () {
                 navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' });

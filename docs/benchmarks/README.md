@@ -2,6 +2,8 @@
 
 [Solver selection and measured crossovers](solver-selection.md) lists the active dispatch rules, their source files, and the QDD, MPS and VQE benchmark results.
 
+The algebraic-compression experiments include a runnable 128-spin interference measurement and a molecular calculation that tests how many electronic configurations recover a hydrogen chain's ground energy. [Research decisions](solver-research.md) · [Interacting-spin example](cut-rank/README.md#application-demo--interacting-spin-return-probability) · [Hydrogen-chain energies and memory](chemistry-active-space/README.md#generating-only-connected-configurations--december-3-2026)
+
 [Loading sparse custom gates](sparse-custom-gates/README.md) compares direct sparse-row construction with dense matrix reordering, including JSON decode, first-run time and peak memory.
 
 [Seeded random-circuit sweep](random-wide.md) compares runtime, peak process memory, and readout accuracy from 24 to 30,000 qubits on scrambled Clifford circuits and local non-Clifford circuits. It also includes the 24-qubit Ising rerun.
@@ -1240,7 +1242,7 @@ target/audit/release/examples/mps_echo_control
 
 ### Choosing a bond cap
 
-**Auto derives a sufficient cap from the gates.** For the open circuit, expand **Est. peak RAM → Estimate MPS cap**. The estimator starts each cut at rank one for product preparations. A gate inside one side of a cut leaves its rank unchanged. A crossing gate can multiply it by its operator Schmidt rank, with further limits from the ranks on either side of the two-site update. The ordering groups the corresponding wires of the top and bottom rows into one four-dimensional site. The result is a per-cut upper bound. A gate can use less rank on a particular input: a CX leaves `|00⟩` unchanged but can entangle a superposition with a second wire. [Estimator source](../../crates/quantsim_core/src/core/mps_bound.rs) · [Operator Schmidt decomposition](https://doi.org/10.1103/PhysRevA.67.052301)
+**Auto derives a sufficient cap from the gates.** For the open circuit, expand **Est. simulation RAM → Estimate MPS cap**. The estimator starts each cut at rank one for product preparations. A gate inside one side of a cut leaves its rank unchanged. A crossing gate can multiply it by its operator Schmidt rank, with further limits from the ranks on either side of the two-site update. The ordering groups the corresponding wires of the top and bottom rows into one four-dimensional site. The result is a per-cut upper bound. A gate can use less rank on a particular input: a CX leaves `|00⟩` unchanged but can entangle a superposition with a second wire. [Estimator source](../../crates/quantsim_core/src/core/mps_bound.rs) · [Operator Schmidt decomposition](https://doi.org/10.1103/PhysRevA.67.052301)
 
 In **Settings → MPS ladder experiment**, the default **Auto** mode applies this analysis to the eight-round forward circuit. The exact adjoint retraces its states. The first four rounds give a sufficient uniform cap of **16**. All eight give **256**, with a retained-payload bound of **122.13 MiB**. The normal editor estimate analyzes the actual authored schedule, including any reversal gates written into it.
 

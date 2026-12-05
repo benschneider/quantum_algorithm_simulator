@@ -1,5 +1,7 @@
-use quantsim_core::core::compact::CliffordDiagonalState;
-use quantsim_core::core::engine::QuantumState;
+use quantsim_core::core::{
+    compact::{CliffordDiagonalState, CompactMethod},
+    engine::QuantumState,
+};
 use quantsim_core::grouped::GroupedState;
 use quantsim_core::product_state::ProductState;
 use quantsim_core::stabilizer::{StabilizerAmplitudes, StabilizerState};
@@ -73,6 +75,7 @@ pub struct SimulationState {
     pub(crate) cut: Option<cut::CutInspection>,
     pub(crate) compact_samples: Option<CompactSamples>,
     compact_amplitudes: Option<CompactAmplitudes>,
+    pub(crate) planned_method: Option<CompactMethod>,
     waveform: Option<Waveform>,
     auto_window: (BasisIndex, BasisIndex),
     manual_window: Option<(BasisIndex, BasisIndex)>,
@@ -95,6 +98,7 @@ impl Default for SimulationState {
             cut: None,
             compact_samples: None,
             compact_amplitudes: None,
+            planned_method: None,
             waveform: None,
             auto_window: (BasisIndex::ZERO, 1u8.into()),
             manual_window: None,
@@ -109,6 +113,26 @@ impl Default for SimulationState {
 }
 
 impl SimulationState {
+    pub(crate) fn solver_label(&self) -> Option<&'static str> {
+        Some(match self.compact_amplitudes.as_ref() {
+            Some(CompactAmplitudes::Stabilizer(_)) => "Stabilizer tableau",
+            Some(CompactAmplitudes::CliffordDiagonal(s)) if s.has_terminal_basis_change() => {
+                "Clifford prefix with a final one-wire basis change"
+            }
+            Some(CompactAmplitudes::CliffordDiagonal(_)) => "Clifford prefix with diagonal phases",
+            Some(CompactAmplitudes::Product(_)) => "Product state",
+            Some(CompactAmplitudes::PairedSite(..)) => "Paired-site MPS · uncapped",
+            Some(CompactAmplitudes::Grouped(_))
+                if self.planned_method == Some(CompactMethod::PairedSite) =>
+            {
+                "Grouped state · replayed after MPS trial"
+            }
+            Some(CompactAmplitudes::Grouped(_)) => "Grouped state",
+            None if self.quantum_state.is_some() => "Full statevector readout",
+            None => return None,
+        })
+    }
+
     pub(crate) fn probability_bins(&self) -> &[f64] {
         if !self.has_readout() {
             return &[];
@@ -141,11 +165,12 @@ impl SimulationState {
         }
     }
 
-    pub(crate) fn retained_stabilizer(&self) -> bool {
-        matches!(
-            self.compact_amplitudes,
-            Some(CompactAmplitudes::Stabilizer(_))
-        )
+    pub(crate) fn retained_tableau_phase_bytes(&self) -> Option<usize> {
+        match self.compact_amplitudes.as_ref()? {
+            CompactAmplitudes::Stabilizer(_) => Some(0),
+            CompactAmplitudes::CliffordDiagonal(state) => Some(state.diagonal_phase_bytes()),
+            _ => None,
+        }
     }
 
     pub(crate) fn has_readout(&self) -> bool {
@@ -273,6 +298,7 @@ impl SimulationState {
         reset_page: bool,
     ) {
         self.cut = None;
+        self.planned_method = None;
         self.compact_samples = None;
         self.compact_amplitudes = None;
         self.wire_one_probabilities = vec![0.0; quantum_state.num_qubits];

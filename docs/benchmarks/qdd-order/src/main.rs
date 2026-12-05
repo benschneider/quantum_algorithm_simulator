@@ -307,6 +307,7 @@ impl Fixture {
             CompactState::Grouped(s) => s.sample(256, seed),
             CompactState::Product(s) => s.sample(256, seed),
             CompactState::Stabilizer(s) => s.sample(256, seed),
+            CompactState::CliffordDiagonal(s) => s.sample(256, seed),
             CompactState::PairedSite(s) => s
                 .sample_wide(256, seed)
                 .into_iter()
@@ -377,6 +378,7 @@ fn main() {
         let ns = started.elapsed().as_nanos();
         let route = match s {
             CompactState::Stabilizer(_) => "tableau",
+            CompactState::CliffordDiagonal(_) => "clifford-diagonal",
             CompactState::Product(_) => "product",
             CompactState::PairedSite(_) => "mps",
             CompactState::Grouped(_) => "grouped",

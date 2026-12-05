@@ -110,6 +110,7 @@ struct Batch<const L: usize> {
     start: [usize; L],
     x_terms: Vec<(usize, [f64; L])>,
     diagonal: Vec<[f64; L]>,
+    active: [std::ops::Range<usize>; LAYERS],
 }
 
 impl<const L: usize> Batch<L> {
@@ -136,13 +137,24 @@ impl<const L: usize> Batch<L> {
                 }
             }
             if coeff.iter().any(|&x| x != 0.) {
-                x_terms.push((1 << bit, coeff));
+                x_terms.push((1usize << bit, coeff));
             }
         }
+        // Each owned X(q) reaches its two neighbors through the last CZ
+        // layer. Its paired ZZ(q,q+1) commutes through that layer. Earlier
+        // CZ layers each add at most one wire per side. Use the union across
+        // lanes so the same rotations appear in the primal and the adjoint.
+        let first_bit = x_terms.first().unwrap().0.trailing_zeros() as usize;
+        let last_bit = x_terms.last().unwrap().0.trailing_zeros() as usize;
+        let active = std::array::from_fn(|layer| {
+            let radius = LAYERS - layer;
+            first_bit.saturating_sub(radius)..(last_bit + radius + 1).min(WIDTH)
+        });
         Self {
             start,
             x_terms,
             diagonal,
+            active,
         }
     }
 
@@ -239,20 +251,20 @@ impl<const L: usize> Evaluator<L> {
             apply_cz(&mut self.state, &self.negatives);
             for (layer, gates) in rotations.iter().enumerate().skip(1) {
                 self.inputs[(layer - 1) * DIM..layer * DIM].copy_from_slice(&self.state);
-                for (bit, gate) in gates.iter().enumerate() {
-                    rotate::<L, false>(&mut self.state, bit, gate);
+                for bit in batch.active[layer].clone() {
+                    rotate::<L, false>(&mut self.state, bit, &gates[bit]);
                 }
                 apply_cz(&mut self.state, &self.negatives);
             }
             energy += batch.seed_adjoint(&self.state, &mut self.dual);
             for (layer, gates) in rotations.iter().enumerate().skip(1).rev() {
                 apply_cz(&mut self.dual, &self.negatives);
-                for (bit, gate) in gates.iter().enumerate() {
-                    rotate::<L, true>(&mut self.dual, bit, gate);
+                for bit in batch.active[layer].clone() {
+                    rotate::<L, true>(&mut self.dual, bit, &gates[bit]);
                 }
                 // 2 Re <dual | R† dR | input>, summed over the tied gates.
                 let input = &self.inputs[(layer - 1) * DIM..layer * DIM];
-                for bit in 0..WIDTH {
+                for bit in batch.active[layer].clone() {
                     let stride = 1 << bit;
                     for (d, p) in self
                         .dual
@@ -311,8 +323,17 @@ mod tests {
     use crate::{dense_terms, energy, hamiltonian};
 
     #[test]
+    fn batched_cones_cover_both_lanes() {
+        assert_eq!(Batch::<2>::new(8, 0).active, [0..7, 0..7, 0..7]);
+        assert_eq!(Batch::<2>::new(64, 2).active, [0..7, 1..6, 2..5]);
+        // The final batch on nine wires has one live right-boundary lane.
+        assert_eq!(Batch::<2>::new(9, 2).active, [0..7, 1..7, 2..7]);
+    }
+
+    #[test]
     fn windows_match_full_dense_energy_and_gradient() {
-        for n in [7, 8, 9] {
+        // Twelve wires includes a two-lane batch with two interior cones.
+        for n in [7, 8, 9, 12] {
             let terms = hamiltonian(n);
             let objective = |angle| energy(&terms, &dense_terms(n, angle));
             for batched in [false, true] {

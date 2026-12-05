@@ -58,7 +58,7 @@ If you measure all three qubits in a circuit, you get three bits. Eight differen
 
 Try **Scale experiments → bell 256** under **File → Load Template**. Only the first and last qubits form a Bell pair. The other 254 stay at zero. The simulator can store that pattern compactly. A much smaller circuit can need more memory if its gates create a state that requires a long list of amplitudes to describe.
 
-**Est. peak RAM** beside **Run** estimates the memory the simulation will use. Click it to set your own warning threshold. You can still run above it. [What the qubit counts mean, with measured examples](docs/benchmarks/README.md#what-the-qubit-counts-mean)
+**Est. simulation RAM** beside **Run** estimates the major simulation buffers. Process memory also includes the application and allocator. Click it to set your own warning threshold. You can still run above it. [What the qubit counts mean, with measured examples](docs/benchmarks/README.md#what-the-qubit-counts-mean)
 
 ## Benchmark evolution on a 64-qubit VQE circuit
 
@@ -78,7 +78,7 @@ We also ran the same Clifford circuits in Quantsim and Stim to see where Quantsi
 ## Explore further
 
 - **Try another experiment.** Open **Help → Tutorial** for guided exercises. The template guide covers Fourier waves, teleportation, and error correction, with steps to inspect and changes to try. [Template guide](crates/quantsim_ui/assets/docs/tutorials/template_guide.md)
-- **Build your own.** Select a gate from **Gates**, then click an empty cell in **Circuit**. For a CX, click the control wire first and the target wire second in the same column. The **JSON** tab lets you copy a circuit or paste one to share. [Editor guide](crates/quantsim_ui/README.md#usage)
+- **Build your own.** Select a gate from **Gates**, then click an empty cell in **Circuit**. For a CX, click the control wire first and the target wire second in the same column. In the browser, **Alt+Shift+E** opens the keyboard editor for gate placement, stepping, and reading probabilities. The **JSON** tab lets you copy a circuit or paste one to share. [Keyboard controls](crates/quantsim_ui/README.md#keyboard-and-screen-reader-controls) · [Editor guide](crates/quantsim_ui/README.md#usage)
 - **Measure entanglement.** In **Results → Entanglement cut**, split the wires into two groups to see how strongly the groups are entangled. Try the Bell pair first, then follow the same measurement on the 16-qubit Sycamore patch. [Cut inspector walkthrough and results](crates/quantsim_ui/assets/docs/tutorials/template_guide.md#measure-entanglement-across-a-cut)
 - **Run locally or use Rust.** The desktop app runs offline. Developers can also use the simulation library directly. [Desktop installation](crates/quantsim/README.md#quick-start) · [Rust library](crates/quantsim_core/README.md) · [Web build](crates/quantsim_ui/README.md#building-for-production) · [Release notes](RELEASES.md)
 
@@ -89,8 +89,7 @@ If you use this simulator in research, cite the version you ran. On GitHub, sele
 
 The archived source for **v0.4.3** has its own DOI: [10.5281/zenodo.24518850](https://doi.org/10.5281/zenodo.24518850).
 
-For benchmark results, also report which simulation backend you used and any
-approximation settings, such as the bond dimension cap for a matrix product state.
+For benchmark results, report the backend and requested readout. The editor’s automatic MPS route uses floating-point arithmetic and can replay the circuit with grouped statevectors if its storage budget is exceeded. The separate ladder experiment allows a deliberate bond cap. Report that cap alongside its measured echo return.
 
 ## License
 

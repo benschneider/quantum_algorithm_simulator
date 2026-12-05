@@ -1,5 +1,4 @@
 use crate::messages::Message;
-use crate::state::memory_estimate::estimated_peak_bytes;
 use crate::state::ui_state::{CentralPanelTab, SectionDraft};
 use crate::state::AppState;
 use egui::widgets::DragValue;
@@ -18,7 +17,7 @@ pub fn circuit_controls(ui: &mut egui::Ui, state: &mut AppState, messages: &mut 
         if ui.button("Run ▶").clicked() {
             messages.push(Message::RunSimulation);
         }
-        show_memory_estimate(ui, state);
+        show_memory_estimate(ui, state, messages);
 
         ui.separator();
 
@@ -104,19 +103,19 @@ const DEFAULT_WARNING_MIB: u64 = if cfg!(target_arch = "wasm32") {
 
 fn ram_label(bytes: Option<u64>, warning_mib: u64) -> (String, bool) {
     let Some(bytes) = bytes else {
-        return ("Peak RAM estimate unavailable".into(), false);
+        return ("Simulation RAM estimate unavailable".into(), false);
     };
     let mut label = if bytes == u64::MAX {
-        "RAM upper bound ≥ 16 EiB".into()
+        "Est. simulation RAM ≥ 16 EiB".into()
     } else if bytes < MIB {
-        format!("Est. peak RAM ≤ {} KiB", bytes.div_ceil(1024))
+        format!("Est. simulation RAM {} KiB", bytes.div_ceil(1024))
     } else if bytes < 1 << 30 {
-        format!("Est. peak RAM ≤ {} MiB", bytes.div_ceil(MIB))
+        format!("Est. simulation RAM {} MiB", bytes.div_ceil(MIB))
     } else {
         let order = bytes.ilog2() / 10;
         let unit = ["GiB", "TiB", "PiB", "EiB"][(order - 3) as usize];
         let tenths = (10 * u128::from(bytes)).div_ceil(1u128 << (10 * order));
-        format!("Est. peak RAM ≤ {}.{} {unit}", tenths / 10, tenths % 10)
+        format!("Est. simulation RAM {}.{} {unit}", tenths / 10, tenths % 10)
     };
     let above = u128::from(bytes) > u128::from(warning_mib) * u128::from(MIB);
     if above {
@@ -125,13 +124,19 @@ fn ram_label(bytes: Option<u64>, warning_mib: u64) -> (String, bool) {
     (label, above)
 }
 
-fn show_memory_estimate(ui: &mut egui::Ui, state: &AppState) {
+fn show_memory_estimate(ui: &mut egui::Ui, state: &mut AppState, messages: &mut Vec<Message>) {
     // eframe saves egui's persisted data on both web and native.
     let id = egui::Id::new("ram_warning_mib");
     let mut warning_mib = ui
         .data_mut(|data| data.get_persisted(id))
         .unwrap_or(DEFAULT_WARNING_MIB);
-    let (label, above) = ram_label(estimated_peak_bytes(state), warning_mib);
+    let (mut label, above) = ram_label(
+        crate::state::memory_estimate::displayed_peak_bytes(state),
+        warning_mib,
+    );
+    if let Some(mib) = state.ui_state.grouped_buffer_limit_mib {
+        label.push_str(&format!(" · grouped limit {mib} MiB"));
+    }
     let mut text = egui::RichText::new(label);
     if above {
         text = text.color(ui.visuals().warn_fg_color).strong();
@@ -140,6 +145,8 @@ fn show_memory_estimate(ui: &mut egui::Ui, state: &AppState) {
         .selected_text(text)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show_ui(ui, |ui| {
+            ui.set_width((ui.ctx().screen_rect().width() - 40.0).clamp(1.0, 300.0));
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
             ui.horizontal(|ui| {
                 ui.label("Warn above");
                 if ui
@@ -153,11 +160,28 @@ fn show_memory_estimate(ui: &mut egui::Ui, state: &AppState) {
                     ui.data_mut(|data| data.insert_persisted(id, warning_mib));
                 }
             });
-            ui.label("You can run circuits above this level.");
+            ui.label("This warning estimates major simulation buffers. Peak process memory also includes the app, allocator and runtime. You can run above this level.");
+            let mut limit = state.ui_state.grouped_buffer_limit_mib;
+            let mut enabled = limit.is_some();
+            if ui.checkbox(&mut enabled, "Limit grouped buffers").changed() {
+                limit = enabled.then_some(DEFAULT_WARNING_MIB);
+            }
+            if let Some(mib) = &mut limit {
+                ui.horizontal(|ui| {
+                    ui.label("Grouped buffer limit");
+                    ui.add(DragValue::new(mib).range(0..=u64::MAX / MIB).suffix(" MiB"));
+                });
+                ui.label("A run stops at the gate that would exceed this limit. It covers dense factors held together during grouped evolution. The RAM estimate includes other buffers.");
+            }
+            if limit != state.ui_state.grouped_buffer_limit_mib {
+                messages.push(Message::SetGroupedBufferLimit(limit));
+            }
+            if let Some(limit) = state.circuit_state.wide_buffer_estimate.and_then(|e| e.replay_factor_limit_mib) {
+                let effective = state.ui_state.grouped_buffer_limit_mib.map_or(limit, |user| limit.min(user));
+                ui.label(format!("Run may discard the MPS trial and replay this circuit. The estimate allows for the larger stage. Replay can use up to {effective} MiB of grouped factor buffers."));
+            }
             ui.separator();
             ui.collapsing("Estimate MPS cap", |ui| {
-                ui.set_width((ui.ctx().screen_rect().width() - 40.0).clamp(1.0, 300.0));
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                 let circuit = &state.circuit_state.circuit;
                 match quantsim_core::mps_ladder::circuit_bound(circuit) {
                     Ok(bound) => {
@@ -187,12 +211,12 @@ fn show_memory_estimate(ui: &mut egui::Ui, state: &AppState) {
                         ui.label(reason);
                     }
                 }
-                ui.weak("Editor Run uses dense, stabilizer, product, or grouped simulation.");
+                ui.weak("The ladder experiment sets a bond cap. Ordinary editor runs use uncapped evolution to numerical precision.");
             });
         })
         .response
         .on_hover_text(
-            "Estimated upper bound for the full run’s simulation buffers. Total app memory can be higher. Click for the RAM warning and MPS cap estimate.",
+            "Estimated major buffers for a full run. Click for memory settings and the ladder bond-cap estimate.",
         );
 }
 
@@ -207,7 +231,7 @@ mod tests {
         assert!(!ram_label(Some(4 * MIB + 1), 5).1);
         assert!(ram_label(Some(u64::MAX), u64::MAX / MIB).1);
         assert!(ram_label(Some(u64::MAX), 64).0.contains("≥ 16 EiB"));
-        assert!(ram_label(Some((3 << 30) + 1), 64).0.contains("≤ 3.1 GiB"));
+        assert!(ram_label(Some((3 << 30) + 1), 64).0.contains("3.1 GiB"));
         assert!(ram_label(None, 64).0.contains("unavailable"));
     }
 }

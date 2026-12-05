@@ -154,6 +154,12 @@ pub fn circuit_grid(
                     tooltip.push_str("\nCrosses the selected cut");
                 }
                 let response = ui.place(gate.rect, button).on_hover_text(tooltip);
+                ui.ctx().accesskit_node_builder(response.id, |node| {
+                    node.set_label(format!(
+                        "{} on wire {}, step {}",
+                        gate.full_name, gate.row, gate.col + 1
+                    ));
+                });
 
                 if response.drag_started() {
                     let payload = DraggedItem::GridGate(gate.row, gate.col);
@@ -172,6 +178,9 @@ pub fn circuit_grid(
             GridCell::Empty { rect, row, col } => {
                 let is_placing = matches!(state.ui_state.placement_mode, PlacementMode::Placing);
                 let response = ui.place(*rect, egui::Button::new("").sense(egui::Sense::click()));
+                ui.ctx().accesskit_node_builder(response.id, |node| {
+                    node.set_label(format!("Empty cell, wire {row}, step {}", col + 1));
+                });
 
                 if is_placing && response.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

@@ -27,6 +27,13 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// Estimate the major simulation buffers for a full editor run, including
+    /// any previous readout held during replacement. Process RSS also includes
+    /// the UI, allocator and runtime. Saturates at `u64::MAX`.
+    pub fn estimated_run_buffer_bytes(&self) -> Option<u64> {
+        super::memory_estimate::estimated_peak_bytes(self)
+    }
+
     pub(crate) fn cut_crosses_gate(&self, step: usize, operation_index: usize) -> bool {
         let ui = &self.ui_state;
         ui.show_results_window

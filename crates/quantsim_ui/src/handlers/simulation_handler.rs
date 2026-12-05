@@ -2,7 +2,7 @@ use crate::{
     messages::Message,
     state::{AppState, CircuitState, SimulationState},
 };
-use quantsim_core::core::circuit::Circuit;
+use quantsim_core::core::circuit::{Circuit, ValidationError};
 use quantsim_core::core::engine::QuantumState;
 
 pub(super) fn invalidate_edited_gate(state: &mut AppState, column: usize) {
@@ -58,6 +58,10 @@ pub fn handle_simulation_message(
         step_count,
         &mut state.simulation_state,
         timestep.is_none(),
+        state
+            .ui_state
+            .grouped_buffer_limit_mib
+            .map(|mib| mib.saturating_mul(1 << 20)),
     ) {
         Ok(()) => state.ui_state.error_message = None,
         Err(error) => {
@@ -72,17 +76,24 @@ fn simulate(
     step_count: usize,
     readout: &mut SimulationState,
     reset_page: bool,
+    grouped_bytes: Option<u64>,
 ) -> Result<(), String> {
     if circuit.num_qubits > CircuitState::MAX_DENSE_QUBITS {
-        readout.replace_compact_readout(compact_readout(circuit, step_count)?);
+        readout.replace_compact_readout(compact_readout(circuit, step_count, grouped_bytes)?);
         return Ok(());
     }
     #[cfg(not(target_arch = "wasm32"))]
     if prefer_grouped_editor_prefix(circuit, step_count) {
-        if let Some(state) = grouped_editor_state(circuit, step_count) {
-            let probabilities = state.probabilities();
-            readout.set_readout(state, &probabilities, reset_page);
-            return Ok(());
+        match grouped_editor_state(circuit, step_count, grouped_bytes) {
+            Ok(state) => {
+                let probabilities = state.probabilities();
+                readout.set_readout(state, &probabilities, reset_page);
+                return Ok(());
+            }
+            // Preserve the default dense retry. When the user has set a
+            // grouped limit, show the failure before attempting another allocation.
+            Err(error) if grouped_bytes.is_some() => return Err(error),
+            Err(_) => {}
         }
     }
     let result = circuit.run_readout_prefix(step_count);
@@ -99,10 +110,16 @@ fn simulate(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn grouped_editor_state(circuit: &Circuit, step_count: usize) -> Option<QuantumState> {
+fn grouped_editor_state(
+    circuit: &Circuit,
+    step_count: usize,
+    grouped_bytes: Option<u64>,
+) -> Result<QuantumState, String> {
     use rayon::prelude::*;
 
-    let grouped = circuit.run_grouped_prefix(step_count).ok()?;
+    let grouped = circuit
+        .run_grouped_prefix_with_budget(step_count, grouped_bytes)
+        .map_err(|error| authored_gate_error(circuit, error))?;
     let indices = 0..1usize << circuit.num_qubits;
     let amplitude = |index: usize| {
         let z = grouped.amplitude(index as u128)?;
@@ -111,7 +128,10 @@ fn grouped_editor_state(circuit: &Circuit, step_count: usize) -> Option<QuantumS
     // Each basis address has its own factor product. Indexed collection keeps
     // basis order, and each product retains its original multiplication order.
     let amplitudes = if rayon::current_num_threads() == 1 {
-        indices.map(amplitude).collect::<Option<Vec<_>>>()?
+        indices
+            .map(amplitude)
+            .collect::<Option<Vec<_>>>()
+            .ok_or("Grouped amplitude index outside register")?
     } else {
         indices
             .into_par_iter()
@@ -119,7 +139,7 @@ fn grouped_editor_state(circuit: &Circuit, step_count: usize) -> Option<QuantumS
             .map(|index| amplitude(index).expect("basis index within register"))
             .collect()
     };
-    QuantumState::from_evolved_vector(circuit.num_qubits, amplitudes).ok()
+    QuantumState::from_evolved_vector(circuit.num_qubits, amplitudes).map_err(str::to_owned)
 }
 
 // Calibrated on native 20- and 21-wire rotation/CX circuits with full editor readout.
@@ -158,29 +178,38 @@ fn prefer_grouped_editor_prefix(circuit: &Circuit, step_count: usize) -> bool {
     gates >= n as u64 && grouped_entries * 16 < (gates << n)
 }
 
-fn compact_readout(circuit: &Circuit, step_count: usize) -> Result<SimulationState, String> {
-    use quantsim_core::core::compact::CompactState;
-    let wires = circuit.num_qubits;
-    let error = match circuit.run_compact_prefix(step_count) {
-        Ok(CompactState::Stabilizer(s)) => return Ok(SimulationState::from_stabilizer(s, wires)),
-        Ok(CompactState::CliffordDiagonal(s)) => {
-            return Ok(SimulationState::from_clifford_diagonal(s, wires))
-        }
-        Ok(CompactState::Product(s)) => return Ok(SimulationState::from_product(s, wires)),
-        Ok(CompactState::PairedSite(s)) => return Ok(SimulationState::from_paired_site(s, wires)),
-        Ok(CompactState::Grouped(s)) => return Ok(SimulationState::from_grouped(s, wires)),
-        Err(error) => error,
-    };
+fn authored_gate_error(circuit: &Circuit, error: ValidationError) -> String {
     // Input diagnostics share (0, 0) with the first authored gate.
     if error.step == 0 && error.op_index == 0 && circuit.validate_stabilizer_prefix(0).is_err() {
-        return Err(error.message);
+        return error.message;
     }
-    Err(format!(
+    format!(
         "Step {}, gate {}: {}",
         error.step + 1,
         error.op_index + 1,
         error.message
-    ))
+    )
+}
+
+fn compact_readout(
+    circuit: &Circuit,
+    step_count: usize,
+    grouped_bytes: Option<u64>,
+) -> Result<SimulationState, String> {
+    use quantsim_core::core::compact::CompactState;
+    let wires = circuit.num_qubits;
+    let (method, state) = circuit
+        .run_compact_prefix_with_budget(step_count, grouped_bytes)
+        .map_err(|error| authored_gate_error(circuit, error))?;
+    let mut readout = match state {
+        CompactState::Stabilizer(s) => SimulationState::from_stabilizer(s, wires),
+        CompactState::CliffordDiagonal(s) => SimulationState::from_clifford_diagonal(s, wires),
+        CompactState::Product(s) => SimulationState::from_product(s, wires),
+        CompactState::PairedSite(s) => SimulationState::from_paired_site(s, wires),
+        CompactState::Grouped(s) => SimulationState::from_grouped(s, wires),
+    };
+    readout.planned_method = Some(method);
+    Ok(readout)
 }
 
 #[cfg(test)]
@@ -192,6 +221,71 @@ mod tests {
     use crate::{app::QCSimApp, messages::Message};
     use quantsim_core::{circuit::QubitRole, core::types::Gate, BasisIndex};
     use serde_json::json;
+
+    #[test]
+    fn grouped_limit_applies_to_run_and_repeated_prefix_selections() {
+        let mut app = QCSimApp::default();
+        let steps = json!([
+            [{"id":"H", "qubits":[0]}],
+            [{"id":"CX", "qubits":[0,21]}],
+            [{"id":"ZPow", "qubits":[0], "params":[0.25]}],
+            [{"id":"H", "qubits":[0]}],
+            [{"id":"CX", "qubits":[0,21]}]
+        ]);
+        app.handle_message(Message::UpdateCircuitFromJson(
+            json!({"num_qubits":22,"steps":steps}).to_string(),
+        ));
+        app.handle_message(Message::RunSimulation);
+        assert!(app.state.ui_state.error_message.is_none());
+        let probabilities = app.state.simulation_state.wire_one_probabilities.clone();
+        assert_eq!(probabilities.len(), 22);
+        app.handle_message(Message::SetGroupedBufferLimit(Some(0)));
+        for message in [Message::SelectTimestep(5), Message::RunSimulation] {
+            app.handle_message(message);
+            let error = app.state.ui_state.error_message.as_deref().unwrap();
+            assert!(error.contains("Step 2, gate 1"), "{error}");
+            assert!(error.contains("bytes"), "{error}");
+            assert!(!app.state.simulation_state.has_readout());
+        }
+        // The earlier Clifford prefix needs no grouped factor buffers.
+        app.handle_message(Message::SelectTimestep(2));
+        assert!(app.state.ui_state.error_message.is_none());
+        app.handle_message(Message::SetGroupedBufferLimit(Some(1)));
+        app.handle_message(Message::RunSimulation);
+        assert!(app.state.ui_state.error_message.is_none());
+        assert_eq!(
+            app.state.simulation_state.wire_one_probabilities,
+            probabilities
+        );
+        app.handle_message(Message::NewCircuit);
+        assert_eq!(app.state.ui_state.grouped_buffer_limit_mib, Some(1));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn native_grouped_export_reports_the_limit_instead_of_retrying_dense() {
+        let mut app = QCSimApp::default();
+        let prep: Vec<_> = (0..20)
+            .map(|q| json!({"id":"Ry", "qubits":[q], "params":[0.4]}))
+            .collect();
+        let steps = json!([prep, [
+            {"id":"Rx", "qubits":[1], "params":[0.3]},
+            {"id":"CX", "qubits":[0,19]}
+        ]]);
+        app.handle_message(Message::UpdateCircuitFromJson(
+            json!({"num_qubits":20,"steps":steps}).to_string(),
+        ));
+        assert!(super::prefer_grouped_editor_prefix(
+            &app.state.circuit_state.circuit,
+            2
+        ));
+        app.handle_message(Message::SetGroupedBufferLimit(Some(0)));
+        app.handle_message(Message::RunSimulation);
+        let error = app.state.ui_state.error_message.as_deref().unwrap();
+        assert!(error.contains("Step 2, gate 2"), "{error}");
+        assert!(error.contains("bytes"), "{error}");
+        assert!(!app.state.simulation_state.has_readout());
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
@@ -212,7 +306,8 @@ mod tests {
                 .num_threads(workers)
                 .build()
                 .unwrap();
-            let state = pool.install(|| super::grouped_editor_state(&circuit, depth).unwrap());
+            let state =
+                pool.install(|| super::grouped_editor_state(&circuit, depth, None).unwrap());
             assert_eq!(state.state_vector.len(), 1 << 15);
             for (i, actual) in state.state_vector.iter().enumerate() {
                 let expected = grouped.amplitude(i as u128).unwrap();
@@ -233,7 +328,9 @@ mod tests {
             .collect();
         circuit.steps = vec![rotations; 8];
         for q in 1..20 {
-            circuit.steps.push(vec![Operation::new(Gate::CX, vec![0, q], vec![])]);
+            circuit
+                .steps
+                .push(vec![Operation::new(Gate::CX, vec![0, q], vec![])]);
         }
         let depth = circuit.steps.len();
         assert!(super::prefer_grouped_editor_prefix(&circuit, depth));
@@ -242,7 +339,9 @@ mod tests {
         circuit.steps.rotate_left(2);
         assert!(!super::prefer_grouped_editor_prefix(&circuit, depth));
         circuit.steps.rotate_right(2);
-        circuit.steps.push(vec![Operation::new(Gate::H, vec![0], vec![])]);
+        circuit
+            .steps
+            .push(vec![Operation::new(Gate::H, vec![0], vec![])]);
         assert!(super::prefer_grouped_editor_prefix(&circuit, depth));
         assert!(!super::prefer_grouped_editor_prefix(&circuit, depth + 1));
     }
@@ -267,7 +366,7 @@ mod tests {
             )]);
         }
         let mut readout = crate::state::SimulationState::default();
-        super::simulate(&circuit, circuit.steps.len(), &mut readout, true).unwrap();
+        super::simulate(&circuit, circuit.steps.len(), &mut readout, true, None).unwrap();
         assert_eq!(readout.retained_paired_site_bytes(), Some(2816));
         assert_eq!(readout.wire_one_probabilities, vec![0.5; 24]);
         for (bits, _) in &readout.compact_samples.as_ref().unwrap().rows {
@@ -463,6 +562,81 @@ mod tests {
         app.handle_message(Message::SelectTimestep(end + 1));
         assert_eq!(app.state.ui_state.error_message, None);
         assert!((app.state.simulation_state.wire_one_probabilities[0] - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn run_and_stepping_show_interference_after_a_terminal_basis_change() {
+        // The last wire starts in |+>. CZ makes its relative sign depend on
+        // the fanout bit. T and H turn that sign into a conditional bias.
+        let mut steps = vec![vec![
+            json!({"id":"H","qubits":[0]}),
+            json!({"id":"H","qubits":[21]}),
+        ]];
+        for wire in 1..16 {
+            steps.push(vec![json!({"id":"CX","qubits":[0,wire]})]);
+        }
+        steps.push(vec![json!({"id":"CZ","qubits":[0,21]})]);
+        steps.push(vec![json!({"id":"ZPow","qubits":[21],"params":[0.25]})]);
+        let diagonal = steps.len();
+        steps.push(vec![json!({"id":"H","qubits":[21]})]);
+        steps.push(vec![json!({"id":"SqrtZ","qubits":[21]})]);
+        steps.push(vec![json!({"id":"Rx","qubits":[21],"params":[0.5]})]);
+        steps.push(vec![json!({"id":"CX","qubits":[0,21]})]);
+
+        let mut app = QCSimApp::default();
+        app.handle_message(Message::UpdateCircuitFromJson(
+            json!({"num_qubits":22,"steps":steps}).to_string(),
+        ));
+        app.handle_message(Message::RunSimulation);
+        assert_eq!(app.state.ui_state.error_message, None);
+        let k = std::f64::consts::FRAC_1_SQRT_2;
+        let expected_target_probability = (1.0 - 0.5_f64.cos() * k) / 2.0;
+        assert!(
+            (app.state.simulation_state.wire_one_probabilities[21] - expected_target_probability)
+                .abs()
+                < 1e-6
+        );
+
+        app.handle_message(Message::SelectTimestep(diagonal + 1));
+        assert_eq!(app.state.ui_state.error_message, None);
+        let readout = &app.state.simulation_state;
+        assert_eq!(
+            readout.solver_label(),
+            Some("Clifford prefix with a final one-wire basis change")
+        );
+        assert!((readout.wire_one_probabilities[21] - 0.5).abs() < 1e-6);
+        let samples = readout.compact_samples.as_ref().unwrap();
+        let low = (1u32 << 16) - 1;
+        let high = 1u32 << 21;
+        for address in [0, low, high, high | low] {
+            assert!(samples
+                .rows
+                .iter()
+                .any(|(bits, _)| bits == &BasisIndex::from(address)));
+        }
+        assert_eq!(samples.distinct, 4);
+
+        app.handle_message(Message::SelectTimestep(diagonal + 3));
+        let readout = &mut app.state.simulation_state;
+        assert_eq!(
+            readout.solver_label(),
+            Some("Clifford prefix with a final one-wire basis change")
+        );
+        readout.set_waveform_window(BasisIndex::ZERO, BasisIndex::from(high));
+        let points = &readout.waveform().unwrap().points;
+        let t = nalgebra::Complex::new(k, k);
+        let h0 = (1.0 + t) * (0.5 * k);
+        let h1 = (1.0 - t) * (0.5 * k);
+        let (sin, cos) = 0.25_f64.sin_cos();
+        let a0 = h0 * cos + h1 * sin;
+        let a1 = nalgebra::Complex::<f64>::i() * (h1 * cos - h0 * sin);
+        assert!((points[0].re - a0.norm()).abs() < 1e-6);
+        assert!((points[1] - a1 * a0.conj() / a0.norm()).norm() < 1e-6);
+        app.handle_message(Message::SelectTimestep(diagonal));
+        assert_eq!(
+            app.state.simulation_state.solver_label(),
+            Some("Clifford prefix with diagonal phases")
+        );
     }
 
     #[test]

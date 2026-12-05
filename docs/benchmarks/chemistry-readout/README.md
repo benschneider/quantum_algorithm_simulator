@@ -35,6 +35,8 @@ For the energy to stretch H₂ from 0.75 to 1.50 Å, the choice of orbital basis
 
 PySCF 2.10.0 included both electrons and every orbital in each basis. Direct application of the integral Hamiltonian to its returned eigenvector gave a residual below 5.5 × 10⁻¹² Eh across both bases. Regenerating the minimal-basis integrals changed this energy difference by 0.00023445 Eh. Enlarging the orbital basis changed it by 0.03305 Eh, about 21 times the paper's illustrative chemical-accuracy target of 0.0016 Eh. This second calculation measures sensitivity to basis choice. A physical prediction at that tolerance would need evidence of basis convergence and a model appropriate to the intended observable. [O’Malley et al., corrected Hamiltonian and target](https://arxiv.org/abs/1512.06860v2) · [PySCF full CI](https://pyscf.org/user/ci.html)
 
+The [orbital-basis sweep](basis-sweep.md) compares the same stretch with a published fixed-nuclei reference. The [orbital-pair experiment](pair-orbitals.md) measures how much of the larger-basis accuracy survives in a Quantsim circuit.
+
 ## Replay
 
 Run from the repository root with NumPy and the pinned Cargo dependencies installed. For the plot, add `--plot /tmp/h2-stretch.png` in an environment with Matplotlib.

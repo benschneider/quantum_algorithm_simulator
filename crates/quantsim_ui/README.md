@@ -54,6 +54,20 @@ To update the GitHub Pages build, run `./deploy-web.sh` from the repository root
 
 ## Usage
 
+### Keyboard and screen-reader controls
+
+On the web, choose **Keyboard editor** or press **Alt+Shift+E** from the canvas. The dialog edits the same circuit as the grid. Choose a gate, enter its wires in gate order (starting at 0), and enter the placement step (starting at 1). For a Bell circuit on two empty wires, place H on wire 0 at step 1, then CX on wires `0,1` at step 2.
+
+**Previous step**, **Read current step**, **Next step**, and **Run full circuit** announce the selected wire’s probability of measuring one and the solver that produced it. Use **Import circuit JSON** to replace the circuit with a wider example. Dense circuits up to five wires also report the nonzero joint probabilities, written with wire 0 on the right. **Escape** returns focus to **Keyboard editor**. Three-dimensional layouts and waveform graphics remain available on the canvas.
+
+The RAM menu and the keyboard editor share an optional grouped amplitude-buffer limit in MiB. A blank keyboard limit uses the solver default. Zero allows readouts that need no dense grouped buffers. If a grouped gate would exceed the limit, the editor reports the gate and required space. Whole-process memory also includes the circuit, other solvers and readout buffers.
+
+The [solver and editor checks](../../.github/workflows/solver-contracts.yml) run the browser regression with Node 22 and a fresh local Chromium profile. Serve the built site on loopback, start Chromium with `--remote-debugging-port=9222` and a temporary `--user-data-dir`, then run the following from this crate. The test opens its own tab and checks keyboard-produced Bell probabilities, wide solver transitions, budget errors, and their availability in the accessibility tree.
+
+```sh
+node tests/browser/keyboard.mjs http://127.0.0.1:8000/ http://127.0.0.1:9222
+```
+
 ### Interface Overview
 
 The application consists of several key panels:
@@ -86,6 +100,7 @@ The application consists of several key panels:
 - Step-by-step execution with time scrubbing
 - Up to 21 wires, **Joint state** lists the populated basis states above the display threshold. For wider circuits, **Joint samples** summarizes 1,024 shots and **Wire readout** gives each wire’s probability directly from the simulated state.
 - Open the estimated peak RAM beside **Run** to set **Warn above** in MiB. The estimate covers simulation buffers. A warning still lets you run the circuit.
+- Enable **Limit grouped buffers** in the same menu to bound concurrent dense factor buffers during grouped evolution. Run and step report the gate that would exceed the limit. Other solver storage, exported results and the app can use additional memory.
 
 <details>
 <summary>Memory estimates for three 30-wire circuits</summary>

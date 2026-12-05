@@ -25,6 +25,9 @@ pub fn results_panel(ui: &mut egui::Ui, state: &mut AppState) -> Option<Message>
         ui.heading(format!("After step {step}"));
     }
 
+    if let Some(solver) = simulation.solver_label() {
+        ui.small(solver);
+    }
     let mode = &mut state.ui_state.results_view;
     ui.horizontal_wrapped(|ui| {
         ui.selectable_value(mode, ResultsView::Waveform, "Amplitude waveform");

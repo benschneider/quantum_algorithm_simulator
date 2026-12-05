@@ -7,11 +7,16 @@ pub enum Message {
     SaveCircuit,
     NewCircuit,
     RunSimulation,
+    /// Maximum live grouped dense-factor buffers in MiB for subsequent runs.
+    SetGroupedBufferLimit(Option<u64>),
     TogglePlayback(f64),
 
     // Circuit Control Messages
     ChangeQubits(usize),
-    SetQubitRole { row: usize, role: Option<QubitRole> },
+    SetQubitRole {
+        row: usize,
+        role: Option<QubitRole>,
+    },
     ChangeTimesteps(usize),
     SaveSection,
     SaveLayout,
@@ -62,7 +67,10 @@ pub enum Message {
     ToggleAboutWindow,
     ToggleTutorialWindow,
     SelectTimestep(usize),
-    InspectLayoutSite { wire: usize, step: usize },
+    InspectLayoutSite {
+        wire: usize,
+        step: usize,
+    },
 
     // Initial State Editor Messages
     ToggleInitialStateEditor,

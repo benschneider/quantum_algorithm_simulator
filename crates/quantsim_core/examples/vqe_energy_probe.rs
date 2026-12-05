@@ -4,6 +4,7 @@
 //! Pass `windows` to compare serial and batched local circuits with full-chain adjoints.
 //! Use `auto` for the energy and gradient, or `auto-state` to retain the final MPS as well.
 //! Use `check-window-shifts` to verify every accepted angle against full-MPS parameter shifts.
+//! Use `shot-batches` to compare sampled Ising energies with exact contractions.
 //! H = -0.7 sum_i X_i - sum_i Z_i Z_(i+1), with open boundaries.
 use nalgebra::DMatrix;
 use num_complex::Complex64 as C;
@@ -17,6 +18,8 @@ mod adjoint;
 mod optimize;
 #[path = "vqe_energy_probe/plan.rs"]
 mod plan;
+#[path = "vqe_energy_probe/shot_batches.rs"]
+mod shot_batches;
 #[path = "vqe_energy_probe/windows.rs"]
 mod windows;
 
@@ -230,6 +233,7 @@ fn layout_and_terms(n: usize) -> (Vec<[usize; 2]>, Vec<LocalPauliTerm>) {
 fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("optimize") => return optimize::run(false),
+        Some("shot-batches") => return shot_batches::run(),
         Some("auto") => return optimize::run_auto(plan::Outputs::EnergyGradient),
         Some("auto-state") => return optimize::run_auto(plan::Outputs::EnergyGradientAndState),
         Some("check-window-shifts") => return optimize::check_window_shifts(),

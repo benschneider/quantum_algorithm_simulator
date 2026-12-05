@@ -19,6 +19,8 @@
 //!
 #![warn(clippy::all, rust_2018_idioms)]
 
+#[cfg(target_arch = "wasm32")]
+pub mod keyboard_editor;
 pub mod app;
 pub mod components;
 pub mod handlers;

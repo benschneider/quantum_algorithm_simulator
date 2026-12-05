@@ -1,0 +1,16 @@
+circuit,qubits,seed,before_route,after_route,max_amplitude_error,shot_count,same_ordered_shots,same_as_clifford_prefix,before_max_amplitude_error,matching_shots_each_selection
+fanout-t,24,42,clifford-diagonal,clifford-diagonal,1.1102e-16,128,128,128,1.1102e-16,128
+fanout-h,24,42,grouped,clifford-diagonal,5.5511e-17,128,31,,5.5511e-17,31
+steps,22,42,tableau>clifford-diagonal>grouped>clifford-diagonal>tableau>grouped,tableau>clifford-diagonal>clifford-diagonal>clifford-diagonal>tableau>clifford-diagonal,1.1102e-16,768,574,,1.1102e-16,128>128>31>128>128>31
+random-h,22,53,grouped,clifford-diagonal,3.6305e-9,128,0,,3.6126e-9,0
+random-ry,22,53,grouped,clifford-diagonal,2.3426e-9,128,0,,2.3386e-9,0
+random-h-cx,22,53,grouped,grouped,3.6126e-9,128,128,,3.6126e-9,128
+random-h,16,53,grouped,clifford-diagonal,1.0292e-8,128,0,,1.0308e-8,0
+random-h,16,103,grouped,clifford-diagonal,1.2196e-8,128,1,,1.2216e-8,1
+random-h,16,197,grouped,clifford-diagonal,9.1001e-9,128,0,,9.1596e-9,0
+random-ry,16,53,grouped,clifford-diagonal,8.8668e-9,128,0,,8.8915e-9,0
+random-ry,16,103,grouped,clifford-diagonal,1.0724e-8,128,0,,1.0744e-8,0
+random-ry,16,197,grouped,clifford-diagonal,9.5045e-9,128,1,,9.5552e-9,1
+random-h-cx,16,53,grouped,grouped,1.0308e-8,128,128,,1.0308e-8,128
+random-h-cx,16,103,grouped,grouped,1.2216e-8,128,128,,1.2216e-8,128
+random-h-cx,16,197,grouped,grouped,9.1596e-9,128,128,,9.1596e-9,128

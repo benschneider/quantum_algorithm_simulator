@@ -185,6 +185,7 @@ fn main() {
     let route = match state {
         Ok(ref s) => match s {
             CompactState::Stabilizer(_) => "tableau",
+            CompactState::CliffordDiagonal(_) => "clifford-diagonal",
             CompactState::Grouped(_) => "grouped",
             CompactState::PairedSite(_) => "mps",
             CompactState::Product(_) => "product",
@@ -207,6 +208,7 @@ fn main() {
                     match &s {
                         CompactState::Stabilizer(_) => view.as_ref().unwrap().amplitude(i),
                         CompactState::Product(p) => p.amplitude(i),
+                        CompactState::CliffordDiagonal(s) => s.amplitude(i),
                         CompactState::Grouped(g) => g.amplitude(i),
                         CompactState::PairedSite(m) => m.amplitude_wide(&i.into()),
                     }

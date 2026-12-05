@@ -1,0 +1,7 @@
+version,seed,route,leaves,attempted,within_limits,rank_or_height_rejected,live_bytes_rejected,compact_cost_budget,cheapest_order_score,cheapest_tree_peak_bytes
+before,701,Compact,98,96,12,83,1,862426335.5999999,29924877370,42598400
+before,809,Compact,98,96,14,79,3,687773873.6999999,25102624360,26279936
+before,997,Compact,98,44,19,25,0,219213786.6,7023618024,7573504
+auto,701,Compact,95,96,38,55,3,862426335.5999999,3693410010,12763136
+auto,809,Blocks,90,44,44,0,0,687773873.6999999,182023210,4769280
+auto,997,Blocks,83,47,47,0,0,219213786.6,198912740,5300240

@@ -26,18 +26,8 @@ pub(super) fn sample_chain(
             prefix.push(Complex64::ONE);
             for (tensor, wires) in canonical_prefix.iter().chain(suffix).zip(sites) {
                 let right_dim = tensor.ncols();
-                let left_dim = prefix.len();
-                candidates.resize(4 * right_dim, Complex64::ZERO);
-                let mut weights = [0.; 4];
-                for (digit, candidate) in candidates.chunks_exact_mut(right_dim).enumerate() {
-                    for (right, value) in candidate.iter_mut().enumerate() {
-                        let column = tensor.column(right);
-                        let coefficients =
-                            &column.as_slice()[digit * left_dim..(digit + 1) * left_dim];
-                        *value = prefix.iter().zip(coefficients).map(|(p, a)| p * a).sum();
-                        weights[digit] += value.norm_sqr();
-                    }
-                }
+                candidates.resize(right_dim, [Complex64::ZERO; 4]);
+                let weights = contract_site(tensor, &prefix, &mut candidates);
                 let total: f64 = weights.iter().sum();
                 let mut draw = rng.gen::<f64>() * total;
                 let digit = weights
@@ -61,21 +51,67 @@ pub(super) fn sample_chain(
                 // whose full basis probabilities could underflow.
                 let norm = weights[digit].sqrt();
                 prefix.clear();
-                prefix.extend(
-                    candidates[digit * right_dim..(digit + 1) * right_dim]
-                        .iter()
-                        .map(|v| v / norm),
-                );
+                prefix.extend(candidates.iter().map(|values| values[digit] / norm));
             }
             index
         })
         .collect()
 }
 
+// Columns contain one contiguous left-bond slice for each of the four outcomes.
+// Accumulate them together in the original left-bond order using one prefix load.
+fn contract_site(
+    tensor: &DMatrix<Complex64>,
+    prefix: &[Complex64],
+    candidates: &mut [[Complex64; 4]],
+) -> [f64; 4] {
+    let mut weights = [0.; 4];
+    for (candidate, column) in candidates.iter_mut().zip(tensor.column_iter()) {
+        let mut values = [Complex64::ZERO; 4];
+        let mut chunks = column.as_slice().chunks_exact(prefix.len());
+        let [a, b, c, d] = std::array::from_fn(|_| chunks.next().unwrap());
+        for (i, &p) in prefix.iter().enumerate() {
+            values[0] += p * a[i];
+            values[1] += p * b[i];
+            values[2] += p * c[i];
+            values[3] += p * d[i];
+        }
+        *candidate = values;
+        for (weight, value) in weights.iter_mut().zip(values) {
+            *weight += value.norm_sqr();
+        }
+    }
+    weights
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::ColumnMps;
     use super::*;
+
+    #[test]
+    fn joint_contraction_matches_each_scalar_candidate_and_weight() {
+        let mut rng = StdRng::seed_from_u64(207);
+        let mut complex = || Complex64::new(rng.gen_range(-1.0..1.0), rng.gen_range(-1.0..1.0));
+        for (left, right) in [(1, 4), (4, 9), (13, 5), (16, 16), (7, 1)] {
+            let prefix: Vec<_> = (0..left).map(|_| complex()).collect();
+            let tensor = DMatrix::from_fn(4 * left, right, |_, _| complex());
+            let mut candidates = vec![[Complex64::ZERO; 4]; right];
+            let weights = contract_site(&tensor, &prefix, &mut candidates);
+            for digit in 0..4 {
+                let mut weight = 0.0;
+                for r in 0..right {
+                    let value: Complex64 = (0..left)
+                        .map(|l| prefix[l] * tensor[(digit * left + l, r)])
+                        .sum();
+                    assert_eq!(candidates[r][digit].re.to_bits(), value.re.to_bits());
+                    assert_eq!(candidates[r][digit].im.to_bits(), value.im.to_bits());
+                    weight += value.norm_sqr();
+                }
+                assert_eq!(weights[digit].to_bits(), weight.to_bits());
+            }
+        }
+    }
 
     #[test]
     fn prepared_prefix_reuses_the_unchanged_suffix_and_restarts_each_seed() {

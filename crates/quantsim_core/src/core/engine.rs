@@ -131,7 +131,7 @@ impl QuantumState {
         num_qubits: usize,
         state_vector: &[Complex<f32>],
     ) -> Result<Self, &'static str> {
-        Self::validate_vector(num_qubits, state_vector, INPUT_NORM_TOLERANCE)?;
+        Self::validate_input_vector(num_qubits, state_vector)?;
         Ok(Self {
             num_qubits,
             state_vector: DVector::from_vec(state_vector.to_vec()),
@@ -165,6 +165,13 @@ impl QuantumState {
             num_qubits,
             state_vector: DVector::from_vec(state_vector),
         })
+    }
+
+    pub(in crate::core) fn validate_input_vector(
+        num_qubits: usize,
+        state_vector: &[Complex<f32>],
+    ) -> Result<(), &'static str> {
+        Self::validate_vector(num_qubits, state_vector, INPUT_NORM_TOLERANCE)
     }
 
     fn validate_vector(

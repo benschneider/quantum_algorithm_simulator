@@ -79,6 +79,16 @@ impl Factor {
                         (left + right, left - right)
                     });
                 })
+            } else if op.id == Gate::Rz {
+                let low = Complex64::new(c, f64::from(matrix[(0, 0)].im));
+                let high =
+                    Complex64::new(f64::from(matrix[(1, 1)].re), f64::from(matrix[(1, 1)].im));
+                ordered_norm::update_pairs_and_sum(values, stride, tiles, |_, lo, hi| {
+                    rotate_pairs(lo, hi, input_norm, |a, b| {
+                        // The matrix accumulator starts at +0; retain its signed zeros.
+                        (Complex64::ZERO + low * a, Complex64::ZERO + high * b)
+                    });
+                })
             } else if op.id == Gate::Rx {
                 let s = f64::from(matrix[(0, 1)].im);
                 ordered_norm::update_pairs_and_sum(values, stride, tiles, |_, lo, hi| {
@@ -185,6 +195,61 @@ mod tests {
     }
 
     #[test]
+    fn single_worker_defers_division_only_until_the_next_compatible_gate() {
+        use super::super::EvolutionScratch;
+        use crate::circuit::Circuit;
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            let mut circuit = Circuit::new(17);
+            circuit
+                .steps
+                .push(vec![Operation::new(Gate::H, vec![0], vec![])]);
+            for q in 1..16 {
+                circuit
+                    .steps
+                    .push(vec![Operation::new(Gate::CX, vec![0, q], vec![])]);
+            }
+            let mut eager = circuit.run_grouped_prefix(circuit.steps.len()).unwrap();
+            let mut deferred = eager.clone();
+            let mut scratch = EvolutionScratch::default();
+            let mut eager_scratch = EvolutionScratch::default();
+            for op in [
+                Operation::new(Gate::Ry, vec![0], vec![0.625]),
+                Operation::new(Gate::Rz, vec![3], vec![0.375]),
+                Operation::new(Gate::X, vec![16], vec![]),
+                Operation::new(Gate::Ry, vec![15], vec![-0.625]),
+            ] {
+                eager
+                    .apply(&op, &circuit.registry, &mut eager_scratch)
+                    .unwrap();
+                eager.take_input_norm(&mut eager_scratch.division, None);
+                deferred
+                    .apply(&op, &circuit.registry, &mut scratch)
+                    .unwrap();
+                if op.id == Gate::Ry {
+                    assert!(scratch.division.is_some());
+                }
+                if op.id == Gate::X {
+                    assert!(scratch.division.is_none());
+                }
+            }
+            deferred.take_input_norm(&mut scratch.division, None);
+            for i in 0..(1 << 17) {
+                let z = deferred.amplitude(i).unwrap();
+                let expected = eager.amplitude(i).unwrap();
+                assert_eq!(
+                    (z.re.to_bits(), z.im.to_bits()),
+                    (expected.re.to_bits(), expected.im.to_bits())
+                );
+            }
+            assert_eq!(deferred.sample(256, 53), eager.sample(256, 53));
+        });
+    }
+
+    #[test]
     fn large_factor_pairs_match_matrix_execution_in_permuted_wire_order() {
         let n = super::super::DENSE_FACTOR_WIRES;
         let mut factor = Factor {
@@ -199,7 +264,7 @@ mod tests {
             ),
         };
         // Exercise signed zeros and the smallest subnormals in both
-        // halves of the first Hadamard pair.
+        // halves of the first rotation pair.
         let FactorState::Group(values) = &mut factor.state else {
             unreachable!()
         };
@@ -210,6 +275,7 @@ mod tests {
         let mut reference = factor.clone();
         let registry = GateRegistry::new_with_standard_gates();
         for op in [
+            Operation::new(Gate::Rz, vec![7], vec![-0.37]),
             Operation::new(Gate::H, vec![7], vec![]),
             Operation::new(Gate::Rx, vec![0], vec![-1.1]),
             Operation::new(Gate::Ry, vec![15], vec![0.25]),
@@ -224,10 +290,17 @@ mod tests {
             };
             reference.apply_matrix_entries(&op, &matrix);
             reference.normalize_group(&op).unwrap();
-            factor
+            let update = factor
                 .apply_matrix(&op, &registry, 1.0, &mut Default::default())
                 .unwrap();
-            if op.id == Gate::H {
+            // A public prefix materializes its last pending division.
+            if let super::super::FactorUpdate::DivideLater(norm) = update {
+                let FactorState::Group(values) = &mut factor.state else {
+                    unreachable!()
+                };
+                Factor::divide_large_group(values, norm);
+            }
+            if matches!(op.id, Gate::H | Gate::Rz) {
                 for (a, b) in factor.amplitudes().iter().zip(reference.amplitudes()) {
                     assert_eq!(
                         (a.re.to_bits(), a.im.to_bits()),

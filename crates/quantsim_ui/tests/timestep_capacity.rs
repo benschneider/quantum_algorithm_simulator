@@ -57,7 +57,7 @@ fn ram_button(ctx: &Context, app: &mut QCSimApp) -> String {
         .shapes
         .iter()
         .find_map(|shape| match &shape.shape {
-            Shape::Text(text) if text.galley.text().starts_with("Est. peak RAM") => {
+            Shape::Text(text) if text.galley.text().starts_with("Est. simulation RAM") => {
                 Some(text.galley.text().to_owned())
             }
             _ => None,

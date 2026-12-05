@@ -67,6 +67,60 @@ enum FactorState {
     Group(Vec<Complex64>),
 }
 
+impl FactorState {
+    fn dense_bytes(&self) -> u64 {
+        match self {
+            Self::Single(_) => 0,
+            Self::Group(values) => (values.capacity() * size_of::<Complex64>()) as u64,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct DenseBudget {
+    limit: u64,
+    live: u64,
+    // The legacy MPS retry may leave a factor intact instead of splitting it.
+    retry: bool,
+}
+
+impl DenseBudget {
+    pub(super) fn caller(bytes: u64) -> Self {
+        Self {
+            limit: bytes,
+            live: 0,
+            retry: false,
+        }
+    }
+
+    pub(super) fn for_retry(caller: Option<Self>, ceiling: u64) -> Self {
+        caller.filter(|b| b.limit < ceiling).unwrap_or(Self {
+            limit: ceiling,
+            live: 0,
+            retry: true,
+        })
+    }
+
+    fn check_join(&self, width: usize, gate: &Gate, operands: &[u32]) -> Result<(), String> {
+        // A width can exceed the addressable bit count on either target.
+        let requested = u32::try_from(width)
+            .ok()
+            .and_then(|w| 1u128.checked_shl(w))
+            .and_then(|n| n.checked_mul(size_of::<Complex64>() as u128));
+        if requested.is_some_and(|n| n <= u128::from(self.limit - self.live)) {
+            return Ok(());
+        }
+        let requested = requested.map_or_else(
+            || format!("2^{width} × {} bytes", size_of::<Complex64>()),
+            |n| format!("{n} bytes"),
+        );
+        Err(format!(
+            "Gate {gate} on {operands:?}: joining a {width}-qubit group requests {requested} with {} bytes of dense factors still live, exceeding the {}-byte grouped dense-buffer limit.",
+            self.live, self.limit
+        ))
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Factor {
     // Append order determines tensor bit order and seeded readout order.
@@ -79,7 +133,7 @@ struct Factor {
 /// Physical target and optional control supported by the native pair kernel.
 fn dense_pair_operands(op: &Operation) -> Option<(u32, Option<u32>)> {
     match (&op.id, op.qubits.as_slice()) {
-        (Gate::H | Gate::Rx | Gate::Ry, &[target]) => Some((target, None)),
+        (Gate::H | Gate::Rx | Gate::Ry | Gate::Rz, &[target]) => Some((target, None)),
         (Gate::CX, &[control, target]) => Some((target, Some(control))),
         _ => None,
     }
@@ -129,8 +183,9 @@ impl Factor {
             if let Some(squared_norm) =
                 self.apply_dense_pairs(op, &matrix, input_norm, &mut _scratch.tiles)
             {
-                let can_defer = ordered_norm::uses_parallel_tiles(self.amplitudes().len());
-                return self.finish_normalization(op, squared_norm.sqrt(), can_defer);
+                // Every native dense-pair kernel can divide each input before
+                // using it. This also saves a full factor pass with one worker.
+                return self.finish_normalization(op, squared_norm.sqrt(), true);
             }
         }
         debug_assert_eq!(input_norm, 1.0);
@@ -261,7 +316,7 @@ pub struct GroupedState {
     next_order: usize,
     // Compact terminal factor, in the same position as the last dense join.
     phase: Option<Box<phase_prefix::PhaseFactor>>,
-    retry_entry_limit: Option<usize>,
+    dense_budget: Option<DenseBudget>,
     // Factor slots and amplitudes are immutable once the prepared state is returned.
     sampling_checkpoints: std::sync::OnceLock<Vec<readout::FactorCheckpoints>>,
 }
@@ -271,15 +326,27 @@ impl Circuit {
     /// whose group cannot be allocated returns its authored location.
     /// Separable single wires can leave a factor after a gate.
     pub fn run_grouped_prefix(&self, step_count: usize) -> Result<GroupedState, ValidationError> {
+        self.run_grouped_prefix_with_budget(step_count, None)
+    }
+
+    /// Limit simultaneous heap storage for grouped dense complex amplitudes
+    /// during evolution, including the inputs and output of a join. Inline
+    /// wire states, gate scratch, metadata, and subsequent readout use additional memory.
+    /// A limit of zero allows execution while all factors stay inline.
+    pub fn run_grouped_prefix_with_budget(
+        &self,
+        step_count: usize,
+        grouped_bytes: Option<u64>,
+    ) -> Result<GroupedState, ValidationError> {
         self.validate_compact_input("Grouped")?;
-        self.execute_grouped_prefix(step_count, false, None)
+        self.execute_grouped_prefix(step_count, false, grouped_bytes.map(DenseBudget::caller))
     }
 
     pub(super) fn execute_grouped_prefix(
         &self,
         step_count: usize,
         checked: bool,
-        retry_entry_limit: Option<usize>,
+        dense_budget: Option<DenseBudget>,
     ) -> Result<GroupedState, ValidationError> {
         let mut factors = Vec::new();
         factors
@@ -324,7 +391,7 @@ impl Circuit {
             next_order: self.num_qubits,
             phase: None,
             sampling_checkpoints: Default::default(),
-            retry_entry_limit,
+            dense_budget,
         };
         let mut scratch = EvolutionScratch::default();
         self.execute_compact_operations(step_count, "Grouped", checked, |op| {
@@ -346,19 +413,6 @@ impl Circuit {
 }
 
 impl GroupedState {
-    fn remaining_retry_entries(&self) -> Option<usize> {
-        let limit = self.retry_entry_limit?;
-        let live = self
-            .factors
-            .iter()
-            .map(|f| match &f.state {
-                FactorState::Group(values) => values.capacity(),
-                FactorState::Single(_) => 0,
-            })
-            .sum::<usize>();
-        Some(limit.saturating_sub(live))
-    }
-
     fn factor_index(&self, wire: u32) -> usize {
         self.wire_locations[wire as usize] as usize
     }
@@ -415,16 +469,8 @@ impl GroupedState {
             .iter()
             .map(|&q| self.factors[self.factor_index(q)].wires.len())
             .sum::<usize>();
-        // An adaptive MPS can exhaust its rank budget even when the grouped
-        // state is cheap (for example, many independent crossing Bell pairs).
-        // Charge the new allocation alongside all still-live dense factors.
-        if let Some(remaining) = self.remaining_retry_entries() {
-            if width >= usize::BITS as usize || 1usize << width > remaining {
-                return Err(format!(
-                    "Joining a {width}-qubit group exceeds the remaining automatic retry budget of {} bytes for dense factors. Use run_grouped_prefix to request this allocation explicitly.",
-                    remaining * size_of::<Complex64>()
-                ));
-            }
+        if let Some(budget) = &self.dense_budget {
+            budget.check_join(width, gate, operands)?;
         }
         let (len, mut values) = reserve_group(width)
             .map_err(|reason| format!("Gate {gate} on {operands:?}: {reason}"))?;
@@ -438,6 +484,9 @@ impl GroupedState {
         for &representative in inputs.iter().rev() {
             let index = self.factor_index(representative);
             let factor = self.factors.swap_remove(index);
+            if let Some(budget) = &mut self.dense_budget {
+                budget.live -= factor.state.dense_bytes();
+            }
             wires.extend(factor.wires);
             if let Some(moved) = self.factors.get(index) {
                 for &q in &moved.wires {
@@ -448,10 +497,14 @@ impl GroupedState {
         for &q in &wires {
             self.wire_locations[q as usize] = self.factors.len() as u32;
         }
+        let state = FactorState::Group(values);
+        if let Some(budget) = &mut self.dense_budget {
+            budget.live += state.dense_bytes();
+        }
         self.factors.push(Factor {
             order: self.next_order,
             wires,
-            state: FactorState::Group(values),
+            state,
         });
         self.next_order += 1;
         Ok(self.factors.len() - 1)
@@ -598,7 +651,12 @@ impl GroupedState {
                     matrix: None,
                     name: None,
                 };
-                return self.apply(&reduced, registry, scratch);
+                return self.apply(&reduced, registry, scratch).map_err(|reason| {
+                    format!(
+                        "Gate {} on {:?} reduced to {}: {reason}",
+                        op.id, op.qubits, reduced.id
+                    )
+                });
             }
             if matches!(action, Gate::X | Gate::XPow) {
                 if let Some(minus) = self.singleton(target).and_then(Wire::x_minus) {
@@ -635,7 +693,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn automatic_retry_checks_live_factor_buffers_before_joining() {
+    fn explicit_budget_checks_live_factor_buffers_before_joining() {
         let mut circuit = Circuit::new(5);
         circuit
             .steps
@@ -647,14 +705,45 @@ mod tests {
         }
         // The final 32-entry allocation also needs the live 16-entry input.
         let error = circuit
-            .execute_grouped_prefix(5, false, Some(40))
+            .run_grouped_prefix_with_budget(5, Some(767))
             .unwrap_err();
         assert_eq!((error.step, error.op_index), (4, 0));
         assert!(error.message.contains("5-qubit group"));
-        assert!(error.message.contains("remaining automatic retry budget"));
+        assert!(error.message.contains("512 bytes with 256 bytes"));
+        assert!(error
+            .message
+            .contains("767-byte grouped dense-buffer limit"));
         let explicit = circuit.run_grouped_prefix(5).unwrap();
-        let bounded = circuit.execute_grouped_prefix(5, false, Some(48)).unwrap();
+        let bounded = circuit
+            .run_grouped_prefix_with_budget(5, Some(768))
+            .unwrap();
         assert_eq!(bounded.sample_wide(64, 53), explicit.sample_wide(64, 53));
+    }
+
+    #[test]
+    fn tight_split_compacts_in_place_and_preserves_seeded_factor_order() {
+        let mut c = Circuit::new(6);
+        let mut gate =
+            |g, wires: &[u32]| c.steps.push(vec![Operation::new(g, wires.into(), vec![])]);
+        for base in [0, 3] {
+            gate(Gate::H, &[base]);
+            gate(Gate::CX, &[base, base + 1]);
+            gate(Gate::CX, &[base, base + 2]);
+        }
+        // Two live eight-entry inputs fit beside their 64-entry join.
+        gate(Gate::CX, &[0, 3]);
+        gate(Gate::CX, &[0, 3]);
+        gate(Gate::CX, &[0, 1]);
+        let expected = c.run_grouped_prefix(c.steps.len()).unwrap();
+        let state = c
+            .run_grouped_prefix_with_budget(c.steps.len(), Some(80 * 16))
+            .unwrap();
+        assert_eq!(state.largest_group_size(), 5);
+        assert_eq!(state.dense_budget.unwrap().live, 64 * 16);
+        for address in 0..64 {
+            assert_eq!(state.amplitude(address), expected.amplitude(address));
+        }
+        assert_eq!(state.sample(256, 41), expected.sample(256, 41));
     }
 
     #[test]

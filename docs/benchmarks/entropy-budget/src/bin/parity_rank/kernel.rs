@@ -1,6 +1,6 @@
 use super::Op;
 
-const MAX_RANK: usize = 16;
+pub(super) const MAX_RANK: usize = 16;
 
 pub struct Index {
     pub rank: usize,
@@ -62,22 +62,19 @@ fn is_full_h(layer: &[Op], n: usize) -> bool {
     covered == (1u64 << n) - 1
 }
 
-pub fn compile(n: usize, ops: &[Op], max_rank: usize) -> Result<Index, String> {
+pub(super) fn sign_terms(
+    n: usize,
+    ops: &[Op],
+    mut visit: impl FnMut(&[u64]) -> Result<(), String>,
+) -> Result<u64, String> {
     if !(1..=63).contains(&n) {
         return Err("unsupported width (expected 1..=63)".into());
     }
     if ops.len() < 2 * n || !is_full_h(&ops[..n], n) || !is_full_h(&ops[ops.len() - n..], n) {
         return Err("expected complete initial and final Hadamard layers".into());
     }
-    let mut basis = Basis {
-        pivots: [None; 63],
-        masks: Vec::new(),
-        limit: max_rank.min(MAX_RANK),
-    };
     let mut wires: Vec<_> = (0..n).map(|i| 1u64 << i).collect();
     let mut linear = 0;
-    let mut pairs = Vec::new();
-    let mut triples = Vec::new();
     // Before the last H layer the amplitude is a sign times 2^(-n/2).
     // Walk backwards to express that sign in the coordinates of those wires.
     for op in ops[n..ops.len() - n].iter().rev() {
@@ -85,31 +82,32 @@ pub fn compile(n: usize, ops: &[Op], max_rank: usize) -> Result<Index, String> {
             Op::Cx(c, t) if c < n && t < n && c != t => wires[t] ^= wires[c],
             Op::Z(q) if q < n => linear ^= wires[q],
             Op::Cz(a, b) if a < n && b < n && a != b => {
-                pairs.push([basis.coordinates(wires[a])?, basis.coordinates(wires[b])?]);
+                visit(&[wires[a], wires[b]])?;
             }
             Op::Ccz(a, b, c) if a < n && b < n && c < n && a != b && a != c && b != c => {
-                triples.push([
-                    basis.coordinates(wires[a])?,
-                    basis.coordinates(wires[b])?,
-                    basis.coordinates(wires[c])?,
-                ]);
+                visit(&[wires[a], wires[b], wires[c]])?;
             }
             _ => return Err("expected a valid CX, Z, CZ or CCZ between Hadamard layers".into()),
         }
     }
 
-    // For phase f(Bx) + linear·x, output addresses are linear XOR B^T t.
-    // A Z gate shifts support without growing the Walsh transform.
-    let rank = basis.masks.len();
+    Ok(linear)
+}
+
+pub(super) fn walsh_coefficients(
+    rank: usize,
+    pairs: &[[usize; 2]],
+    triples: &[[usize; 3]],
+) -> Vec<i64> {
     let size = 1usize << rank;
     let mut coefficients = vec![1i64; size];
     for (x, sign) in coefficients.iter_mut().enumerate() {
-        for [a, b] in &pairs {
+        for [a, b] in pairs {
             if (a & x).count_ones() & (b & x).count_ones() & 1 != 0 {
                 *sign = -*sign;
             }
         }
-        for term in &triples {
+        for term in triples {
             if term.iter().all(|m| (m & x).count_ones() % 2 == 1) {
                 *sign = -*sign;
             }
@@ -125,6 +123,35 @@ pub fn compile(n: usize, ops: &[Op], max_rank: usize) -> Result<Index, String> {
         }
         half *= 2;
     }
+    coefficients
+}
+
+pub fn compile(n: usize, ops: &[Op], max_rank: usize) -> Result<Index, String> {
+    let mut basis = Basis {
+        pivots: [None; 63],
+        masks: Vec::new(),
+        limit: max_rank.min(MAX_RANK),
+    };
+    let mut pairs = Vec::new();
+    let mut triples = Vec::new();
+    let linear = sign_terms(n, ops, |masks| {
+        match *masks {
+            [a, b] => pairs.push([basis.coordinates(a)?, basis.coordinates(b)?]),
+            [a, b, c] => triples.push([
+                basis.coordinates(a)?,
+                basis.coordinates(b)?,
+                basis.coordinates(c)?,
+            ]),
+            _ => unreachable!(),
+        }
+        Ok(())
+    })?;
+
+    // For phase f(Bx) + linear·x, output addresses are linear XOR B^T t.
+    // A Z gate shifts support without growing the Walsh transform.
+    let rank = basis.masks.len();
+    let coefficients = walsh_coefficients(rank, &pairs, &triples);
+    let size = coefficients.len();
     let mut support = Vec::new();
     let mut address = linear;
     for i in 0..size {

@@ -4,22 +4,41 @@ use super::simulation_state::{
 use super::{AppState, CircuitState};
 use nalgebra::Complex;
 use quantsim_core::circuit::Circuit;
+use quantsim_core::core::compact::CompactMethod;
 use quantsim_core::stabilizer::StabilizerState;
 use quantsim_core::types::{GateMatrix, Operation};
 use quantsim_core::BasisIndex;
 use std::mem::size_of;
-
-mod groups;
 
 const AMPLITUDE: u128 = size_of::<Complex<f32>>() as u128;
 const INDEX: u128 = size_of::<usize>() as u128;
 const COMPLEX64: u128 = size_of::<Complex<f64>>() as u128;
 const SATURATED: u128 = u64::MAX as u128;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WideBufferEstimate {
+    bytes: u128,
+    pub(crate) replay_factor_limit_mib: Option<u64>,
+}
+
 /// A conservative allowance for the major buffers of a full UI Run.
 /// Work in wide byte counts on wasm32 too. `Some(u64::MAX)` also represents
 /// estimates beyond the displayable byte count. `None` means unknown.
 pub(crate) fn estimated_peak_bytes(state: &AppState) -> Option<u64> {
+    estimate(state, None)
+}
+
+pub(crate) fn displayed_peak_bytes(state: &mut AppState) -> Option<u64> {
+    let editor = &mut state.circuit_state;
+    if editor.circuit.num_qubits > CircuitState::MAX_DENSE_QUBITS {
+        editor
+            .wide_buffer_estimate
+            .get_or_insert_with(|| wide_run_bytes(&editor.circuit));
+    }
+    estimate(state, state.circuit_state.wide_buffer_estimate)
+}
+
+fn estimate(state: &AppState, cached_wide_buffers: Option<WideBufferEstimate>) -> Option<u64> {
     let circuit = &state.circuit_state.circuit;
     let readout = &state.simulation_state;
     if circuit.num_qubits == 0 {
@@ -41,10 +60,12 @@ pub(crate) fn estimated_peak_bytes(state: &AppState) -> Option<u64> {
             * (size_of::<(BasisIndex, u32)>() as u128 + digits(wires));
         // The previous state still exists while the next run is being built, including
         // after a gate edit. Use its stored factors rather than the new circuit's links.
-        bytes += match readout.retained_group_amplitudes() {
-            Some(amplitudes) => amplitudes as u128 * COMPLEX64 + wires as u128 * 128,
-            None if readout.retained_stabilizer() => stabilizer_readout_bytes(wires, 1),
-            None => readout.retained_paired_site_bytes().unwrap_or(0) as u128 + wires as u128 * 64,
+        bytes += if let Some(amplitudes) = readout.retained_group_amplitudes() {
+            amplitudes as u128 * COMPLEX64 + wires as u128 * 128
+        } else if let Some(phases) = readout.retained_tableau_phase_bytes() {
+            stabilizer_readout_bytes(wires, 1) + phases as u128
+        } else {
+            readout.retained_paired_site_bytes().unwrap_or(0) as u128 + wires as u128 * 64
         };
     }
     bytes += (circuit.num_qubits as u128 + readout.wire_one_probabilities.capacity() as u128)
@@ -59,7 +80,10 @@ pub(crate) fn estimated_peak_bytes(state: &AppState) -> Option<u64> {
 
     if circuit.num_qubits > CircuitState::MAX_DENSE_QUBITS {
         // The next compact readout is built before it replaces the current one.
-        bytes += wide_run_bytes(circuit) + overview_bytes;
+        bytes += cached_wide_buffers
+            .unwrap_or_else(|| wide_run_bytes(circuit))
+            .bytes
+            + overview_bytes;
         return Some(bytes.min(SATURATED) as u64);
     }
 
@@ -98,7 +122,7 @@ fn stabilizer_readout_bytes(wires: usize, rows_per_wire: u128) -> u128 {
         .min(SATURATED)
 }
 
-fn wide_run_bytes(circuit: &Circuit) -> u128 {
+fn wide_run_bytes(circuit: &Circuit) -> WideBufferEstimate {
     let wires = circuit.num_qubits;
     let packed = size_of::<BasisIndex>() as u128 + digits(wires);
     let row = size_of::<(BasisIndex, u32)>() as u128 + digits(wires);
@@ -115,9 +139,12 @@ fn wide_run_bytes(circuit: &Circuit) -> u128 {
                     .filter_map(|op| op.matrix.as_deref())
                     .map(|m| {
                         let buffers = match m {
-                            GateMatrix::BigEndian(m) => m.data.as_vec().capacity() as u128 * AMPLITUDE,
+                            GateMatrix::BigEndian(m) => {
+                                m.data.as_vec().capacity() as u128 * AMPLITUDE
+                            }
                             GateMatrix::LittleEndian(m) => {
-                                m.nnz() as u128 * (AMPLITUDE + INDEX) + (m.nrows() as u128 + 1) * INDEX
+                                m.nnz() as u128 * (AMPLITUDE + INDEX)
+                                    + (m.nrows() as u128 + 1) * INDEX
                             }
                         };
                         size_of::<GateMatrix>() as u128 + buffers
@@ -125,22 +152,55 @@ fn wide_run_bytes(circuit: &Circuit) -> u128 {
                     .sum::<u128>()
         })
         .sum();
-    // Unsupported gate definitions are rejected before the tableau is allocated.
-    let evolution = if circuit
-        .validate_stabilizer_prefix(circuit.steps.len())
-        .is_ok()
-    {
-        // The packed tableau overlaps the amplitude index and sampling scratch.
-        StabilizerState::packed_payload_bytes(wires).min(SATURATED)
-            + stabilizer_readout_bytes(wires, 2)
-            + wires as u128 * (packed + INDEX)
-    } else {
-        let amplitudes = groups::amplitude_bound(circuit);
-        // Merges and rank-one splits can overlap the input and output vectors.
-        // Two full sets of the final upper-bound partition cover these overlaps.
-        2 * amplitudes * COMPLEX64 + wires as u128 * 128 + 8 * 8 * (AMPLITUDE + COMPLEX64)
+    let plan = circuit.plan_compact_prefix(circuit.steps.len()).ok();
+    let mut replay_factor_limit_mib = None;
+    let evolution = match plan {
+        Some(plan)
+            if matches!(
+                plan.method(),
+                CompactMethod::Stabilizer | CompactMethod::CliffordDiagonal
+            ) =>
+        {
+            let tableau = StabilizerState::packed_payload_bytes(wires).min(SATURATED)
+                + stabilizer_readout_bytes(wires, 2)
+                + wires as u128 * (packed + INDEX);
+            // Recovering absolute phase through a Clifford prefix can require
+            // a temporary amplitude index while the original tableau is live.
+            if plan.method() == CompactMethod::CliffordDiagonal {
+                2 * tableau + plan.diagonal_phase_bytes() as u128
+            } else {
+                tableau
+            }
+        }
+        Some(plan) if plan.method() == CompactMethod::PairedSite => {
+            let bounds = plan.mps_storage().expect("paired-site layout");
+            // Sampling or computing marginals may clone the full tensor chain.
+            // Pairing, QR, unpacking and restoring the gauge temporarily hold
+            // several matrices of up to (four physical states × bond)² entries.
+            let pair_entries = (4 * bounds.max_bond as u128).pow(2);
+            let tensors = 2 * u128::from(bounds.tensor_entries);
+            let mps = (tensors + 8 * pair_entries) * COMPLEX64 + wires as u128 * 256;
+            if let Some(limit) = bounds.retry_entries {
+                replay_factor_limit_mib = Some((limit as u64 * COMPLEX64 as u64) >> 20);
+                mps.max(grouped_bytes(circuit, limit as u128))
+            } else {
+                mps
+            }
+        }
+        _ => grouped_bytes(circuit, u128::MAX),
     };
-    authored + evolution + samples
+    WideBufferEstimate {
+        bytes: authored + evolution + samples,
+        replay_factor_limit_mib,
+    }
+}
+
+fn grouped_bytes(circuit: &Circuit, max_entries: u128) -> u128 {
+    // A merge or split may hold its inputs and outputs simultaneously.
+    (2 * u128::from(quantsim_core::core::grouped::amplitude_bound(circuit))).min(max_entries)
+        * COMPLEX64
+        + circuit.num_qubits as u128 * 128
+        + 8 * 8 * (AMPLITUDE + COMPLEX64)
 }
 
 fn gate_bytes(rows: u128, entries: u128) -> u128 {
@@ -210,7 +270,73 @@ mod tests {
     }
 
     #[test]
-    fn same_width_estimate_follows_the_clifford_or_grouped_execution_path() {
+    fn only_observed_mps_trials_include_the_platform_replay_allowance() {
+        let mut circuit = Circuit::new(32);
+        circuit
+            .initial_preps
+            .fill(Some(quantsim_core::types::QubitPrep::Plus));
+        for sweep in 1..=8 {
+            for q in 1..32 {
+                circuit
+                    .steps
+                    .push(vec![Operation::new(Gate::CRz, vec![q - 1, q], vec![0.125])]);
+            }
+            if sweep == 1 {
+                assert_eq!(wide_run_bytes(&circuit).replay_factor_limit_mib, None);
+            }
+        }
+        let expected = if cfg!(target_arch = "wasm32") {
+            256
+        } else {
+            2048
+        };
+        assert_eq!(
+            wide_run_bytes(&circuit).replay_factor_limit_mib,
+            Some(expected)
+        );
+    }
+
+    #[test]
+    fn painted_estimate_refreshes_on_same_size_gate_edits() {
+        let mut app = QCSimApp::default();
+        let mut circuit = Circuit::new(22);
+        circuit
+            .steps
+            .push(vec![Operation::new(Gate::H, vec![0], vec![])]);
+        for q in 1..22 {
+            circuit
+                .steps
+                .push(vec![Operation::new(Gate::CX, vec![0, q], vec![])]);
+        }
+        let edited_step = circuit.steps.len();
+        circuit
+            .steps
+            .push(vec![Operation::new(Gate::ZPow, vec![21], vec![0.25])]);
+        // CZ stays in a diagonal suffix, but couples the mixed wire after Rx.
+        circuit
+            .steps
+            .push(vec![Operation::new(Gate::CZ, vec![0, 21], vec![])]);
+        for (gate, small) in [(Gate::ZPow, true), (Gate::Rx, false), (Gate::ZPow, true)] {
+            circuit.steps[edited_step][0].id = gate;
+            app.handle_message(Message::UpdateCircuitFromJson(
+                serde_json::json!({"num_qubits":22, "steps":circuit.steps}).to_string(),
+            ));
+            assert!(app.state.circuit_state.wide_buffer_estimate.is_none());
+            let fresh = app.state.estimated_run_buffer_bytes().unwrap();
+            assert_eq!(fresh < 1024 * 1024, small);
+            assert_eq!(displayed_peak_bytes(&mut app.state), Some(fresh));
+            assert!(app.state.circuit_state.wide_buffer_estimate.is_some());
+            assert_eq!(displayed_peak_bytes(&mut app.state), Some(fresh));
+        }
+        let cached = app.state.circuit_state.wide_buffer_estimate;
+        let before_step = displayed_peak_bytes(&mut app.state).unwrap();
+        app.handle_message(Message::SelectTimestep(1));
+        assert_eq!(app.state.circuit_state.wide_buffer_estimate, cached);
+        assert!(displayed_peak_bytes(&mut app.state).unwrap() > before_step);
+    }
+
+    #[test]
+    fn same_width_estimate_follows_tableau_mps_diagonal_and_grouped_routes() {
         let mut state = AppState::new();
         let mut circuit = Circuit::new(35);
         circuit
@@ -223,12 +349,28 @@ mod tests {
         }
         state.circuit_state.circuit = circuit;
         assert!(estimated_peak_bytes(&state).unwrap() < 1024 * 1024);
-        // A non-Clifford phase requires replay via the grouped simulator. The
-        // GHZ factor now grows across the same 35 wires instead of using a tableau.
-        let circuit = &mut state.circuit_state.circuit;
-        circuit
+        state.circuit_state.circuit.steps.push(vec![Operation::new(
+            Gate::ZPow,
+            vec![0],
+            vec![0.25],
+        )]);
+        assert!(estimated_peak_bytes(&state).unwrap() < 1024 * 1024);
+        // Equivalent fanout preparation invalidates paired-site geometry.
+        for step in &mut state.circuit_state.circuit.steps[1..35] {
+            step[0].qubits[0] = 0;
+        }
+        assert!(estimated_peak_bytes(&state).unwrap() < 1024 * 1024);
+        state
+            .circuit_state
+            .circuit
             .steps
-            .push(vec![Operation::new(Gate::ZPow, vec![0], vec![0.25])]);
+            .push(vec![Operation::new(Gate::H, vec![0], vec![])]);
+        assert!(estimated_peak_bytes(&state).unwrap() < 1024 * 1024);
+        state
+            .circuit_state
+            .circuit
+            .steps
+            .push(vec![Operation::new(Gate::CX, vec![0, 34], vec![])]);
         assert!(estimated_peak_bytes(&state).unwrap() >= (1u64 << 35) * 16);
     }
 
@@ -242,9 +384,12 @@ mod tests {
             vec![op(Gate::SWAP, &[200, 201])],
             vec![op(Gate::CX, &[201, 202])],
         ];
-        assert_eq!(groups::amplitude_bound(&circuit), 253 * 2 + 8);
+        assert_eq!(
+            quantsim_core::core::grouped::amplitude_bound(&circuit),
+            253 * 2 + 8
+        );
         let qft = quantsim_core::circuits::load_template("fourier_wave_50").unwrap();
-        assert_eq!(groups::amplitude_bound(&qft), 2 * 50);
+        assert_eq!(quantsim_core::core::grouped::amplitude_bound(&qft), 2 * 50);
     }
 
     #[test]
@@ -257,10 +402,17 @@ mod tests {
         circuit
             .steps
             .push((0..80).step_by(2).map(|i| phase(i, i + 1)).collect());
-        assert_eq!(groups::amplitude_bound(&circuit), 40 * 4);
+        assert_eq!(
+            quantsim_core::core::grouped::amplitude_bound(&circuit),
+            40 * 4
+        );
         circuit
             .steps
             .push((1..79).step_by(2).map(|i| phase(i, i + 1)).collect());
+        // Break the paired-site layout and terminal diagonal suffix.
+        circuit
+            .steps
+            .push(vec![Operation::new(Gate::CX, vec![0, 79], vec![])]);
         state.circuit_state.circuit = circuit;
         assert_eq!(estimated_peak_bytes(&state), Some(u64::MAX));
     }

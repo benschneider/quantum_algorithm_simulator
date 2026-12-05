@@ -172,6 +172,11 @@ impl LadderWindow {
         );
         if let Some(cap) = selected {
             ui.strong(format!("Selected cap {cap}"));
+            if sufficient.is_some_and(|bound| cap >= bound) {
+                ui.label("This cap preserves the full bond rank to numerical precision.");
+            } else {
+                ui.label("This cap permits truncation. The echo return can change when the state needs a larger bond.");
+            }
             if let Some(sample) = sample {
                 ui.label(format!("Measured return {}", percent(sample.probability)));
                 let mib = sample.peak_rss_bytes as f64 / 1048576.0;
@@ -299,6 +304,7 @@ fn curve(
 #[cfg(not(target_arch = "wasm32"))]
 mod desktop {
     use super::percent;
+    use quantsim_core::mps_ladder::{run_echo_with_diagnostics, EchoResult};
     use std::{
         thread,
         time::{Duration, Instant},
@@ -310,11 +316,11 @@ mod desktop {
         Idle,
         Running {
             cap: usize,
-            worker: thread::JoinHandle<Result<(f64, Duration), &'static str>>,
+            worker: thread::JoinHandle<Result<(EchoResult, Duration), &'static str>>,
         },
         Finished {
             cap: usize,
-            probability: f64,
+            result: EchoResult,
             elapsed: Duration,
         },
         Failed(String),
@@ -325,9 +331,9 @@ mod desktop {
             if matches!(self, Self::Running { worker, .. } if worker.is_finished()) {
                 if let Self::Running { cap, worker } = std::mem::take(self) {
                     *self = match worker.join().unwrap_or(Err("echo worker stopped")) {
-                        Ok((probability, elapsed)) => Self::Finished {
+                        Ok((result, elapsed)) => Self::Finished {
                             cap,
-                            probability,
+                            result,
                             elapsed,
                         },
                         Err(message) => Self::Failed(format!("Cap {cap}: {message}")),
@@ -346,8 +352,8 @@ mod desktop {
                         .name("mps-echo".into())
                         .spawn(move || {
                             let start = Instant::now();
-                            let probability = quantsim_core::mps_ladder::run_echo(cap)?;
-                            Ok((probability, start.elapsed()))
+                            let result = run_echo_with_diagnostics(cap)?;
+                            Ok((result, start.elapsed()))
                         }) {
                         Ok(worker) => Self::Running { cap, worker },
                         Err(error) => Self::Failed(error.to_string()),
@@ -361,14 +367,21 @@ mod desktop {
                 }
                 Self::Finished {
                     cap,
-                    probability,
+                    result,
                     elapsed,
                 } => {
                     ui.label(format!(
                         "Run at cap {cap} · return {} · {:.2} s",
-                        percent(*probability),
+                        percent(result.probability),
                         elapsed.as_secs_f64()
                     ));
+                    if result.cap_discarded_weight > 0.0 {
+                        ui.strong("Approximate result · bond cap applied");
+                        ui.label(format!("Cumulative local discarded weight {:.3e}", result.cap_discarded_weight))
+                            .on_hover_text("Sum of squared weights removed at individual updates before normalization. Overall echo accuracy is measured by the return above.");
+                    } else {
+                        ui.label("Full bond rank retained to numerical precision.");
+                    }
                 }
                 Self::Failed(message) => {
                     ui.colored_label(ui.visuals().error_fg_color, message.as_str());

@@ -199,7 +199,9 @@ impl Circuit {
             factors,
             wire_locations,
             next_order: n,
-            retry_entry_limit: None,
+            // This representation has no dense factors. Its terminal phase
+            // component is readout-only; every spectator stays inline.
+            dense_budget: None,
             sampling_checkpoints: Default::default(),
             phase: Some(Box::new(PhaseFactor {
                 wires,

@@ -114,7 +114,10 @@ pub enum PlacementMode {
     Idle,
     Placing,
     Moving,
-    PendingPlacement { qubits: Vec<usize>, col: usize },
+    PendingPlacement {
+        qubits: Vec<usize>,
+        col: usize,
+    },
 }
 
 /// Represents an item being dragged on the circuit grid.
@@ -151,6 +154,7 @@ pub struct UIState {
     pub(crate) mps_ladder: crate::components::mps_ladder::LadderWindow,
     pub show_gate_editor_window: bool,
     pub show_results_window: bool,
+    pub grouped_buffer_limit_mib: Option<u64>,
     pub(crate) results_view: ResultsView,
     pub(crate) cut_order: CutOrder,
     pub(crate) cut_left_sites: Option<usize>,
@@ -192,6 +196,7 @@ impl Default for UIState {
             mps_ladder: Default::default(),
             show_gate_editor_window: false,
             show_results_window: false,
+            grouped_buffer_limit_mib: None,
             results_view: ResultsView::Waveform,
             cut_order: CutOrder::WireOrder,
             cut_left_sites: None,

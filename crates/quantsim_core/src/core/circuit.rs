@@ -4,7 +4,7 @@
 //! circuit, and the associated components for running simulations and handling
 //! results.
 
-mod fourier;
+pub(super) mod fourier;
 pub(super) mod phase;
 pub use phase::PhaseIndex;
 mod layout;

@@ -30,11 +30,27 @@ pub fn benchmark_bound() -> BondBound {
 /// Numerical roundoff can place a near-unit result slightly above one.
 #[cfg(feature = "mps-ladder")]
 pub fn run_echo(cap: usize) -> Result<f64, &'static str> {
+    Ok(run_echo_with_diagnostics(cap)?.probability)
+}
+
+/// Measured echo return and accumulated local weight discarded by the bond cap.
+#[cfg(feature = "mps-ladder")]
+#[derive(Clone, Copy, Debug)]
+pub struct EchoResult {
+    pub probability: f64,
+    /// Sum of squared pre-normalization residuals from binding Schmidt caps.
+    /// This excludes QR roundoff and is distinct from the final state's infidelity.
+    pub cap_discarded_weight: f64,
+}
+
+/// Run the same ladder echo and report whether the requested cap removed weight.
+#[cfg(feature = "mps-ladder")]
+pub fn run_echo_with_diagnostics(cap: usize) -> Result<EchoResult, &'static str> {
     echo(256, cap)
 }
 
 #[cfg(feature = "mps-ladder")]
-fn echo(wires: usize, cap: usize) -> Result<f64, &'static str> {
+fn echo(wires: usize, cap: usize) -> Result<EchoResult, &'static str> {
     if cap == 0 {
         return Err("bond cap must be positive");
     }
@@ -62,7 +78,10 @@ fn echo(wires: usize, cap: usize) -> Result<f64, &'static str> {
     if !probability.is_finite() || !norm_error.is_finite() || norm_error > 2e-10 {
         return Err("MPS echo failed the benchmark norm check");
     }
-    Ok(probability)
+    Ok(EchoResult {
+        probability,
+        cap_discarded_weight: state.cap_discarded_weights().iter().sum(),
+    })
 }
 
 #[cfg(all(test, feature = "mps-ladder"))]
@@ -77,8 +96,11 @@ mod tests {
     #[test]
     fn the_selected_cap_controls_the_paired_echo() {
         assert!(run_echo(0).is_err());
-        assert!(echo(8, 2).unwrap() < 0.9);
-        assert!((echo(8, 16).unwrap() - 1.0).abs() < 2e-10);
+        let capped = echo(8, 2).unwrap();
+        assert!(capped.probability < 0.9 && capped.cap_discarded_weight > 0.0);
+        let full = echo(8, 16).unwrap();
+        assert!((full.probability - 1.0).abs() < 2e-10);
+        assert_eq!(full.cap_discarded_weight, 0.0);
     }
 
     #[test]

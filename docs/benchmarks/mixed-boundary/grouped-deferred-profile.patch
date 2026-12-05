@@ -1,0 +1,40 @@
+--- a/crates/quantsim_core/src/core/grouped.rs
++++ b/crates/quantsim_core/src/core/grouped.rs
+@@ -186,5 +186,10 @@
+                 // Every native dense-pair kernel can divide each input before
+                 // using it. This also saves a full factor pass with one worker.
+-                return self.finish_normalization(op, squared_norm.sqrt(), true);
++                let can_defer = option_env!("QUANTSIM_PROFILE_EAGER").is_none()
++                    || ordered_norm::uses_parallel_tiles(self.amplitudes().len());
++                let t = std::time::Instant::now();
++                let result = self.finish_normalization(op, squared_norm.sqrt(), can_defer);
++                eprintln!("prof,finish,{},{},{}", op.id, self.wires.len(), t.elapsed().as_nanos());
++                return result;
+             }
+         }
+@@ -396,5 +401,8 @@
+         let mut scratch = EvolutionScratch::default();
+         self.execute_compact_operations(step_count, "Grouped", checked, |op| {
+-            state.apply(op, &self.registry, &mut scratch)
++            let t = std::time::Instant::now();
++            let result = state.apply(op, &self.registry, &mut scratch);
++            eprintln!("prof,gate,{},{},{}", op.id, state.largest_group_size(), t.elapsed().as_nanos());
++            result
+         })?;
+         state.take_input_norm(&mut scratch.division, None);
+--- a/crates/quantsim_core/src/core/grouped/ordered_norm.rs
++++ b/crates/quantsim_core/src/core/grouped/ordered_norm.rs
+@@ -219,6 +219,12 @@
+ ) -> f64 {
+     if !uses_parallel_tiles(values.len()) {
++        let t = std::time::Instant::now();
+         crate::core::engine::QuantumState::visit_pairs(values, stride, update);
+-        return sum(values);
++        let elapsed = t.elapsed().as_nanos();
++        let t = std::time::Instant::now();
++        let answer = sum(values);
++        eprintln!("prof,pairs,_,{},{}", values.len().ilog2(),elapsed);
++        eprintln!("prof,norm,_,{},{}", values.len().ilog2(),t.elapsed().as_nanos());
++        return answer;
+     }
+ 

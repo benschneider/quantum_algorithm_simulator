@@ -1,8 +1,8 @@
 //! Amplitude-only planning. A terminal basis permutation moves an output
 //! address to exactly one input address, without changing its complex phase.
 use super::{
-    blocks, cut_rank, cut_tree, Circuit, CliffordDiagonalState, CompactMethod, CompactPlan,
-    CompactState, Gate, ValidationError,
+    blocks, cut_rank, cut_tree, fourier_window, predicate, Circuit, CliffordDiagonalState,
+    CompactMethod, CompactPlan, CompactState, Gate, ValidationError,
 };
 use crate::{BasisIndex, ScaledAmplitude};
 use num_complex::{Complex32, Complex64};
@@ -84,6 +84,12 @@ pub enum AmplitudeBatchMethod {
     CutRankTree,
     /// An exact Walsh transform on the free variables of a projected graph phase.
     GraphPhaseWalsh,
+    /// Signed paths through reversible gates between wire-local Hadamards.
+    BooleanPaths,
+    /// Indexed Fourier transfer using sparse inputs or a short periodic diagonal.
+    FourierWindow,
+    /// Two complete Fourier transforms with a compiled diagonal between them.
+    FourierFft,
     Compact,
     Dense,
     Empty,
@@ -263,6 +269,29 @@ impl Circuit {
         })
     }
 
+    fn retain_fourier_swaps(&self, depth: usize, remap: &mut TerminalBasisRemap) {
+        if self.initial_state.is_some()
+            && self.num_qubits > 1
+            && self.num_qubits < usize::BITS as usize
+            && remap.depth < depth.min(self.steps.len())
+        {
+            // The earliest peeled column may be the final wire reversal of a dense
+            // QFT. Keeping that column lets the dense executor use its complete FFT.
+            let end = remap.depth + 1;
+            if let Some(start) = end.checked_sub(2 * self.num_qubits) {
+                if crate::circuit::fourier::is_forward_block(
+                    &self.steps[start..end],
+                    self.num_qubits,
+                ) {
+                    remap
+                        .inverse
+                        .truncate(remap.inverse.len() - self.steps[remap.depth].len());
+                    remap.depth = end;
+                }
+            }
+        }
+    }
+
     /// Prepare repeated indexed amplitude lookups, selecting a solver *after*
     /// removing terminal basis permutations. Product preparations use the
     /// automatic compact solver; explicit input vectors or matrix overrides use
@@ -271,7 +300,8 @@ impl Circuit {
         &self,
         depth: usize,
     ) -> Result<AmplitudeReadout, ValidationError> {
-        let remap = self.terminal_basis_remap(depth)?;
+        let mut remap = self.terminal_basis_remap(depth)?;
+        self.retain_fourier_swaps(depth, &mut remap);
         let plan = self.plan_compact_prefix(remap.source_depth());
         self.prepare_amplitude_source(remap, plan)
     }
@@ -290,10 +320,10 @@ impl Circuit {
                 amplitudes: Vec::new(),
             });
         }
-        let remap = self.terminal_basis_remap(depth)?;
-        let depth = remap.source_depth();
+        let mut remap = self.terminal_basis_remap(depth)?;
+        let query_step = remap.source_depth();
         let query_error = |index: usize| ValidationError {
-            step: depth,
+            step: query_step,
             op_index: 0,
             message: format!(
                 "Amplitude query {index} is outside the {}-qubit register.",
@@ -305,6 +335,17 @@ impl Circuit {
             .position(|a| a.bits() > self.num_qubits as u64)
         {
             return Err(query_error(index));
+        }
+        self.retain_fourier_swaps(depth, &mut remap);
+        let depth = remap.source_depth();
+        if self.initial_state.is_some() && self.num_qubits < usize::BITS as usize {
+            let mapped = addresses.iter().map(|address| {
+                let index = remap.map_address(address).expect("validated address");
+                usize::try_from(index.as_ref()).expect("register fits usize")
+            });
+            if let Some(batch) = fourier_window::try_batch(self, depth, mapped) {
+                return Ok(batch);
+            }
         }
         let plan = self.plan_compact_prefix(depth);
         if matches!(
@@ -325,6 +366,12 @@ impl Circuit {
                     mapped.map(|index| u128::try_from(index.as_ref()).expect("at most 128 wires"));
                 if let Some(batch) = cut_rank::try_batch(self, depth, mapped.clone()) {
                     return Ok(batch);
+                }
+                if let Some(amplitudes) = predicate::try_batch(self, depth, mapped.clone()) {
+                    return Ok(AmplitudeBatch::new(
+                        AmplitudeBatchMethod::BooleanPaths,
+                        amplitudes,
+                    ));
                 }
                 if mapped.len() <= blocks::MAX_QUERIES {
                     let mapped: Vec<_> = mapped.collect();

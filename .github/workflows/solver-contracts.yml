@@ -1,0 +1,72 @@
+name: Check solver and editor contracts
+
+on:
+  push:
+    paths:
+      - "crates/quantsim_core/**"
+      - "crates/quantsim_ui/**"
+      - "Cargo.lock"
+      - "docs/benchmarks/solver-selection.md"
+      - "docs/benchmarks/mixed-boundary/run.py"
+      - "docs/benchmarks/mixed-boundary/worker.rs"
+      - ".github/workflows/solver-contracts.yml"
+  pull_request:
+    paths:
+      - "crates/quantsim_core/**"
+      - "crates/quantsim_ui/**"
+      - "Cargo.lock"
+      - "docs/benchmarks/solver-selection.md"
+      - "docs/benchmarks/mixed-boundary/run.py"
+      - "docs/benchmarks/mixed-boundary/worker.rs"
+      - ".github/workflows/solver-contracts.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  compact:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: crates/quantsim_core
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked --release --features quadratic-stabilizer-index,mps-ladder
+      - name: Check the mixed benchmark's realized routes
+        run: python3 ../../docs/benchmarks/mixed-boundary/run.py --check-routes
+      - name: Check the executable examples in the solver guide
+        run: |
+          cargo build --locked --release --features quadratic-stabilizer-index --lib
+          rustdoc --test --edition 2021 ../../docs/benchmarks/solver-selection.md \
+            --extern quantsim_core=target/release/libquantsim_core.rlib \
+            -L dependency=target/release/deps
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: crates/quantsim_ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: rustup target add wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk@0.21.14
+      - run: trunk build --release --locked --public-url ./
+      - name: Exercise the keyboard editor in Chromium
+        run: |
+          python3 -m http.server 8000 --bind 127.0.0.1 --directory dist &
+          server_pid=$!
+          google-chrome --headless --remote-debugging-address=127.0.0.1 \
+            --remote-debugging-port=9222 --user-data-dir="$RUNNER_TEMP/keyboard-chrome" \
+            --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader \
+            about:blank > "$RUNNER_TEMP/keyboard-chrome.log" 2>&1 &
+          chrome_pid=$!
+          trap 'kill "$server_pid" "$chrome_pid" 2>/dev/null || true' EXIT
+          curl --fail --silent --retry 20 --retry-delay 1 --retry-connrefused \
+            http://127.0.0.1:9222/json/version > /dev/null
+          node tests/browser/keyboard.mjs http://127.0.0.1:8000/ http://127.0.0.1:9222

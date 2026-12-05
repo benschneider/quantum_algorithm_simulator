@@ -1,0 +1,49 @@
+case,dataset,encoding,wires,support,distinct_magnitudes,nodes,distinct_nonunit_edge_weights
+h4-0.8,circuit,pair qubits,4,6,6,9,5
+h4-0.8,circuit,spin blocked,8,6,6,31,5
+h4-0.8,circuit,spin interleaved,8,6,6,21,5
+h4-0.8,equal-weight control,pair qubits,4,6,1,8,0
+h4-0.8,equal-weight control,spin blocked,8,6,1,31,0
+h4-0.8,equal-weight control,spin interleaved,8,6,1,20,0
+h4-1.6,circuit,pair qubits,4,6,6,9,5
+h4-1.6,circuit,spin blocked,8,6,6,31,5
+h4-1.6,circuit,spin interleaved,8,6,6,21,5
+h4-1.6,equal-weight control,pair qubits,4,6,1,8,0
+h4-1.6,equal-weight control,spin blocked,8,6,1,31,0
+h4-1.6,equal-weight control,spin interleaved,8,6,1,20,0
+h6-0.8,circuit,pair qubits,6,20,20,25,19
+h6-0.8,circuit,spin blocked,12,20,20,117,19
+h6-0.8,circuit,spin interleaved,12,20,20,55,19
+h6-0.8,equal-weight control,pair qubits,6,20,1,15,0
+h6-0.8,equal-weight control,spin blocked,12,20,1,117,0
+h6-0.8,equal-weight control,spin interleaved,12,20,1,39,0
+h6-1.6,circuit,pair qubits,6,20,20,25,19
+h6-1.6,circuit,spin blocked,12,20,20,117,19
+h6-1.6,circuit,spin interleaved,12,20,20,55,19
+h6-1.6,equal-weight control,pair qubits,6,20,1,15,0
+h6-1.6,equal-weight control,spin blocked,12,20,1,117,0
+h6-1.6,equal-weight control,spin interleaved,12,20,1,39,0
+h8-0.8,circuit,pair qubits,8,70,70,77,69
+h8-0.8,circuit,spin blocked,16,70,70,431,69
+h8-0.8,circuit,spin interleaved,16,70,70,161,69
+h8-0.8,equal-weight control,pair qubits,8,70,1,24,0
+h8-0.8,equal-weight control,spin blocked,16,70,1,431,0
+h8-0.8,equal-weight control,spin interleaved,16,70,1,64,0
+h8-1.6,circuit,pair qubits,8,70,70,77,69
+h8-1.6,circuit,spin blocked,16,70,70,431,69
+h8-1.6,circuit,spin interleaved,16,70,70,161,69
+h8-1.6,equal-weight control,pair qubits,8,70,1,24,0
+h8-1.6,equal-weight control,spin blocked,16,70,1,431,0
+h8-1.6,equal-weight control,spin interleaved,16,70,1,64,0
+h10-0.8,circuit,pair qubits,10,252,252,261,251
+h10-0.8,circuit,spin blocked,20,252,252,1593,251
+h10-0.8,circuit,spin interleaved,20,252,252,531,251
+h10-0.8,equal-weight control,pair qubits,10,252,1,35,0
+h10-0.8,equal-weight control,spin blocked,20,252,1,1593,0
+h10-0.8,equal-weight control,spin interleaved,20,252,1,95,0
+h10-1.6,circuit,pair qubits,10,252,252,261,251
+h10-1.6,circuit,spin blocked,20,252,252,1593,251
+h10-1.6,circuit,spin interleaved,20,252,252,531,251
+h10-1.6,equal-weight control,pair qubits,10,252,1,35,0
+h10-1.6,equal-weight control,spin blocked,20,252,1,1593,0
+h10-1.6,equal-weight control,spin interleaved,20,252,1,95,0

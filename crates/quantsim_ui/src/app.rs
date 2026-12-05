@@ -36,6 +36,11 @@ impl QCSimApp {
 }
 
 impl eframe::App for QCSimApp {
+    #[cfg(target_arch = "wasm32")]
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+
     /// The `update` function is the main entry point for the application's
     /// update loop. It is called by `eframe` on every frame.
     ///

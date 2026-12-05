@@ -19,6 +19,19 @@ use crate::{messages::Message, state::AppState};
 /// This function is the core of the application's logic. It is where all
 /// state changes are initiated.
 pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec<Message>) {
+    // Readout actions borrow the authored circuit. Other messages can edit
+    // it, including parameter changes that preserve every vector length.
+    if !matches!(
+        message,
+        Message::RunSimulation
+            | Message::SetGroupedBufferLimit(_)
+            | Message::SelectTimestep(_)
+            | Message::InspectLayoutSite { .. }
+            | Message::SimulationResultsPageChanged(_)
+            | Message::TogglePlayback(_)
+    ) {
+        state.circuit_state.wide_buffer_estimate = None;
+    }
     if matches!(
         message,
         Message::RunSimulation
@@ -42,6 +55,13 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
         state.ui_state.next_playback_step_at = None;
     }
     match message {
+        Message::SetGroupedBufferLimit(mib) => {
+            let limit = mib.map(|n| n.min(u64::MAX >> 20));
+            if limit != state.ui_state.grouped_buffer_limit_mib {
+                state.ui_state.grouped_buffer_limit_mib = limit;
+                state.simulation_state = Default::default();
+            }
+        }
         Message::TogglePlayback(now) => playback::toggle(state, now),
         Message::NewCircuit => new_circuit_handler::new_circuit_handler(state),
         Message::LoadTemplate(_)

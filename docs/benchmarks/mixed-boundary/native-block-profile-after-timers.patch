@@ -1,0 +1,140 @@
+diff --git a/crates/quantsim_core/src/core/compact/blocks.rs b/crates/quantsim_core/src/core/compact/blocks.rs
+--- a/crates/quantsim_core/src/core/compact/blocks.rs
++++ b/crates/quantsim_core/src/core/compact/blocks.rs
+@@ -25,6 +25,7 @@
+     // entry. Charge only participating factors, so idle wires do not inflate
+     // the alternative. Tiny workloads cannot amortize the tree search.
+     // Even a full-register sweep at every gate can sometimes rule it out.
++    let start = std::time::Instant::now();
+     let gates: usize = circuit.steps[..depth].iter().map(Vec::len).sum();
+     let minimum_visits = 1_000_000.0 / 1.15;
+     if (gates as f64) * 2.0_f64.powi(circuit.num_qubits as i32) < minimum_visits {
+@@ -35,6 +36,11 @@
+     if budget_ns < 1_000_000.0 {
+         return None;
+     }
++    let ready = std::time::Instant::now();
+     let merges = plan::select(&leaves, addresses, budget_ns)?;
+-    Some(evaluate::evaluate(&leaves, &merges, addresses))
++    let selected = std::time::Instant::now();
++    let result = evaluate::evaluate(&leaves, &merges, addresses);
++    eprintln!("stage,network_and_bound,{}", (ready - start).as_nanos());
++    eprintln!("stage,plan,{}", (selected - ready).as_nanos());
++    Some(result)
+ }
+diff --git a/crates/quantsim_core/src/core/compact/blocks/evaluate.rs b/crates/quantsim_core/src/core/compact/blocks/evaluate.rs
+--- a/crates/quantsim_core/src/core/compact/blocks/evaluate.rs
++++ b/crates/quantsim_core/src/core/compact/blocks/evaluate.rs
+@@ -8,6 +8,16 @@
+ use std::borrow::Cow;
+ use std::collections::HashMap;
+ use std::rc::Rc;
++use std::time::Instant;
++
++#[derive(Default, Clone)]
++struct Profile {
++    calls: u64,
++    hits: u64,
++    left_ns: u128,
++    right_ns: u128,
++    kernel_ns: u128,
++}
+ 
+ /// Fold a tensor's selected row and column axes into a matrix. Consecutive
+ /// groups in either order are already suitable for strided multiplication.
+@@ -85,9 +95,12 @@
+         }
+     }
+ 
++    #[cfg(test)]
+     fn apply(&self, a: &[Complex64], b: &[Complex64]) -> Vec<Complex64> {
+-        let a = self.left.matrix(a);
+-        let b = self.right.matrix(b);
++        self.kernel(&self.left.matrix(a), &self.right.matrix(b))
++    }
++
++    fn kernel(&self, a: &[Complex64], b: &[Complex64]) -> Vec<Complex64> {
+         let (m, k, n) = (self.left.rows, self.left.cols, self.right.cols);
+         let (ar, ac) = (self.left.row_stride, self.left.col_stride);
+         let (br, bc) = (self.right.row_stride, self.right.col_stride);
+@@ -158,6 +171,7 @@
+     leaves: &'a [Leaf],
+     merges: &'a [Merge],
+     contractions: Vec<Contraction>,
++    stats: Vec<Profile>,
+     cache: Vec<HashMap<u128, Rc<Vec<Complex64>>>>,
+     #[cfg(test)]
+     computed: Vec<usize>,
+@@ -179,6 +193,7 @@
+                 .iter()
+                 .map(|m| Contraction::new(axes(m.left), axes(m.right)))
+                 .collect(),
++            stats: vec![Profile::default(); merges.len()],
+             cache: (0..merges.len()).map(|_| HashMap::new()).collect(),
+             #[cfg(test)]
+             computed: vec![0; merges.len()],
+@@ -196,6 +211,7 @@
+         let key = address & merge.mask;
+         if merge.cache != Cache::None {
+             if let Some(value) = self.cache[offset].get(&key) {
++                self.stats[offset].hits += 1;
+                 return Tensor::Computed(Rc::clone(value));
+             }
+         }
+@@ -205,7 +221,20 @@
+         }
+         let left = self.visit(merge.left, address);
+         let right = self.visit(merge.right, address);
+-        let result = Rc::new(self.contractions[offset].apply(left.values(), right.values()));
++        let op = &self.contractions[offset];
++        let start = Instant::now();
++        let a = op.left.matrix(left.values());
++        let mid = Instant::now();
++        let b = op.right.matrix(right.values());
++        let ready = Instant::now();
++        let result = Rc::new(op.kernel(&a, &b));
++        let end = Instant::now();
++        let stat = &mut self.stats[offset];
++        stat.calls += 1;
++        stat.left_ns += (mid - start).as_nanos();
++        stat.right_ns += (ready - mid).as_nanos();
++        stat.kernel_ns += (end - ready).as_nanos();
++
+         if merge.cache != Cache::None {
+             self.cache[offset].insert(key, Rc::clone(&result));
+         }
+@@ -239,7 +268,33 @@
+ }
+ 
+ pub(super) fn evaluate(leaves: &[Leaf], merges: &[Merge], addresses: &[u128]) -> Vec<Complex64> {
+-    Evaluator::new(leaves, merges).batch(addresses)
++    let start = Instant::now();
++    let mut evaluator = Evaluator::new(leaves, merges);
++    let values = evaluator.batch(addresses);
++    let total = start.elapsed();
++    eprintln!("stage,evaluation,{}", total.as_nanos());
++    for (i, (s, c)) in evaluator
++        .stats
++        .iter()
++        .zip(&evaluator.contractions)
++        .enumerate()
++    {
++        eprintln!(
++            "op,{i},{},{},{},{},{},{},{},{},{},{},{:?}",
++            c.left.rows,
++            c.left.cols,
++            c.right.cols,
++            s.calls,
++            s.hits,
++            s.left_ns,
++            s.right_ns,
++            s.kernel_ns,
++            !c.left.permutation_deltas.is_empty(),
++            !c.right.permutation_deltas.is_empty(),
++            merges[i].cache
++        );
++    }
++    values
+ }
+ 
+ #[cfg(test)]

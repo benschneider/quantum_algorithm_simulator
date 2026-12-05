@@ -1,0 +1,16 @@
+qubits,seed,case,amplitudes,max_complex_error,middle_cut_rank
+16,53,terminal,65536,6.16758e-18,256
+16,53,interference,65536,9.7695e-17,256
+16,53,mixed,65536,3.13169e-09,256
+16,197,terminal,65536,6.16758e-18,256
+16,197,interference,65536,9.7695e-17,256
+16,197,mixed,65536,2.79284e-09,256
+18,53,terminal,256,3.60894e-18,
+18,53,interference,256,3.51547e-15,
+18,53,mixed,256,7.00634e-10,
+18,197,terminal,256,3.60894e-18,
+18,197,interference,256,3.51547e-15,
+18,197,mixed,256,7.56117e-10,
+22,53,terminal,256,1.10567e-18,
+22,53,interference,256,2.18362e-14,
+22,53,mixed,256,2.12619e-10,

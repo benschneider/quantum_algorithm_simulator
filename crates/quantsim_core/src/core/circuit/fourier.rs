@@ -78,20 +78,7 @@ pub(super) fn full_register_blocks(
                     forward_qft_steps(0, wires).expect("addressable dense width")
                 });
                 let end = start + depth;
-                let matches =
-                    steps[start..end]
-                        .iter()
-                        .zip(expected.iter())
-                        .all(|(actual, canonical)| {
-                            actual.len() == canonical.len()
-                                && actual.iter().zip(canonical).all(|(a, b)| {
-                                    a.matrix.is_none()
-                                        && a.id == b.id
-                                        && a.qubits == b.qubits
-                                        && a.params == b.params
-                                })
-                        });
-                if matches {
+                if matches_qft(&steps[start..end], expected) {
                     blocks.push(start..end);
                     start = end;
                     continue;
@@ -103,8 +90,58 @@ pub(super) fn full_register_blocks(
     blocks
 }
 
+fn matches_qft(actual: &[Vec<Operation>], template: &[Vec<Operation>]) -> bool {
+    actual.len() == template.len()
+        && actual.iter().zip(template).all(|(ops, expected)| {
+            ops.len() == expected.len()
+                && ops.iter().zip(expected).all(|(a, b)| {
+                    a.matrix.is_none()
+                        && a.id == b.id
+                        && a.qubits == b.qubits
+                        && a.params == b.params
+                })
+        })
+}
+
+/// Check a candidate complete block, including the terminal wire swaps.
+pub(in crate::core) fn is_forward_block(steps: &[Vec<Operation>], wires: usize) -> bool {
+    if wires == 0
+        || wires >= usize::BITS as usize
+        || steps.len() != if wires == 1 { 1 } else { 2 * wires }
+        || !matches!(steps[0].as_slice(), [op] if op.id == Gate::H && op.qubits.as_slice() == [(wires-1) as u32])
+    {
+        return false;
+    }
+    forward_qft_steps(0, wires).is_ok_and(|template| matches_qft(steps, &template))
+}
+
+/// Recognize complete opening and closing canonical Fourier transforms.
+pub(in crate::core) fn between_forward_qfts(
+    steps: &[Vec<Operation>],
+    wires: usize,
+) -> Option<&[Vec<Operation>]> {
+    let [first] = steps.first()?.as_slice() else {
+        return None;
+    };
+    if wires == 0
+        || wires >= usize::BITS as usize
+        || first.id != Gate::H
+        || first.qubits.as_slice() != [(wires - 1) as u32]
+    {
+        return None;
+    }
+    let depth = if wires == 1 { 1 } else { 2 * wires };
+    if steps.len() <= 2 * depth {
+        return None;
+    }
+    let template = forward_qft_steps(0, wires).ok()?;
+    let end = steps.len() - depth;
+    (matches_qft(&steps[..depth], &template) && matches_qft(&steps[end..], &template))
+        .then_some(&steps[depth..end])
+}
+
 /// The forward quantum transform uses a positive exponent and unitary scaling.
-pub(super) fn apply_forward_fft(state: &mut [num_complex::Complex32]) {
+pub(in crate::core) fn apply_forward_fft(state: &mut [num_complex::Complex32]) {
     use num_complex::{Complex32, Complex64};
     let bits = state.len().ilog2();
     for index in 0..state.len() {

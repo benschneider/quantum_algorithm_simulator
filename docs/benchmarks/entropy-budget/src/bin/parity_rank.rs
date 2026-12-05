@@ -21,6 +21,15 @@ mod prepared;
 #[path = "parity_rank/repeated.rs"]
 mod repeated;
 
+#[path = "parity_rank/latent.rs"]
+mod latent;
+#[path = "parity_rank/latent_bench.rs"]
+mod latent_bench;
+#[path = "parity_rank/latent_draw.rs"]
+mod latent_draw;
+#[path = "parity_rank/latent_prefix.rs"]
+mod latent_prefix;
+
 use quantsim_core::{circuit::Circuit, types::Gate};
 use rand::{rngs::StdRng, seq::SliceRandom, Rng, SeedableRng};
 use std::time::Instant;
@@ -271,6 +280,9 @@ fn rss_bytes() -> i64 {
 
 fn main() -> Result<(), String> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("basis") {
+        return latent_bench::run(&args[1..]);
+    }
     if args.first().map(String::as_str) == Some("cdf") {
         return repeated::run(&args[1..]);
     }

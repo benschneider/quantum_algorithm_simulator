@@ -175,6 +175,7 @@ pub fn run(
             let z = match &state {
                 CompactState::Grouped(s) => s.amplitude(q),
                 CompactState::Product(s) => s.amplitude(q),
+                CompactState::CliffordDiagonal(s) => s.amplitude(q),
                 CompactState::Stabilizer(_) => stabilizer.as_ref().unwrap().amplitude(q),
                 CompactState::PairedSite(s) => s.amplitude_wide(&BasisIndex::from(address)),
             }
@@ -187,6 +188,7 @@ pub fn run(
     let (backend, shots) = match &state {
         CompactState::Grouped(s) => ("grouped", s.sample(count, seed)),
         CompactState::Product(s) => ("product", s.sample(count, seed)),
+        CompactState::CliffordDiagonal(s) => ("clifford-diagonal", s.sample(count, seed)),
         CompactState::Stabilizer(_) => (
             "stabilizer",
             stabilizer.as_ref().unwrap().sample(count, seed),

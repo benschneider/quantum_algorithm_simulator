@@ -2756,6 +2756,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

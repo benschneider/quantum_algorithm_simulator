@@ -2,7 +2,9 @@ mod amplitude;
 mod blocks;
 mod cut_rank;
 mod cut_tree;
+mod fourier_window;
 mod phase_walsh;
+mod predicate;
 pub use amplitude::{AmplitudeBatch, AmplitudeBatchMethod, AmplitudeReadout, TerminalBasisRemap};
 
 use super::circuit::{Circuit, ValidationError};
@@ -336,8 +338,34 @@ impl Circuit {
     }
 
     pub fn run_compact_prefix(&self, depth: usize) -> Result<CompactState, ValidationError> {
+        self.run_compact_prefix_with_method(depth)
+            .map(|(_, state)| state)
+    }
+
+    /// Report the initial plan alongside the state that actually produced the readout.
+    /// State-dependent product checks and bounded MPS trials can change the route.
+    pub fn run_compact_prefix_with_method(
+        &self,
+        depth: usize,
+    ) -> Result<(CompactMethod, CompactState), ValidationError> {
+        self.run_compact_prefix_with_budget(depth, None)
+    }
+
+    /// Run the selected prefix with an optional byte limit on simultaneous
+    /// grouped dense amplitude buffers during evolution. Other representations,
+    /// readout and scratch use additional memory. An MPS retry also keeps its
+    /// platform ceiling. A budget failure identifies the authored gate.
+    pub fn run_compact_prefix_with_budget(
+        &self,
+        depth: usize,
+        grouped_bytes: Option<u64>,
+    ) -> Result<(CompactMethod, CompactState), ValidationError> {
         match self.plan_compact_prefix(depth) {
-            Ok(plan) => plan.execute(),
+            Ok(plan) => {
+                let method = plan.method();
+                plan.execute_with_budget(grouped_bytes)
+                    .map(|state| (method, state))
+            }
             Err(error) => {
                 self.validate_compact_input("Grouped")?;
                 // An unsupported gate can precede the structural error. Locate
@@ -398,6 +426,15 @@ impl CompactPlan<'_> {
 
     /// Execute using the validated wire layout and the cached pair ordering.
     pub fn execute(self) -> Result<CompactState, ValidationError> {
+        self.execute_with_budget(None)
+    }
+
+    /// Execute this plan with the grouped dense-buffer limit described by
+    /// [`Circuit::run_compact_prefix_with_budget`].
+    pub fn execute_with_budget(
+        self,
+        grouped_bytes: Option<u64>,
+    ) -> Result<CompactState, ValidationError> {
         let mut clifford_error = None;
         if self.method == CompactMethod::Stabilizer {
             match self.circuit.execute_clifford_prefix(self.depth) {
@@ -425,12 +462,16 @@ impl CompactPlan<'_> {
                 .execute(self.circuit)
                 .map(CompactState::CliffordDiagonal);
         }
-        let mut grouped_budget = None;
+        let mut grouped_budget = grouped_bytes.map(super::grouped::DenseBudget::caller);
         if let Some(state) = self.paired_layout.and_then(|layout| match layout {
             PlannedLayout::Bell(p) => p.execute(self.circuit, self.depth),
             PlannedLayout::Linear(budget) => {
                 if matches!(budget, linear::ExecutionBudget::Observed { .. }) {
-                    grouped_budget = Some(MAX_GROUPED_RETRY_ENTRIES);
+                    grouped_budget = Some(super::grouped::DenseBudget::for_retry(
+                        grouped_budget,
+                        MAX_GROUPED_RETRY_ENTRIES as u64
+                            * size_of::<num_complex::Complex64>() as u64,
+                    ));
                 }
                 linear::execute(self.circuit, self.depth, budget)
             }
@@ -441,8 +482,14 @@ impl CompactPlan<'_> {
             .execute_grouped_prefix(self.depth, true, grouped_budget)
             .map(CompactState::Grouped)
             .map_err(|e| {
-                self.circuit
-                    .compact_error(self.depth, clifford_error, product_error, e)
+                // When enforcing a caller's budget, report the actual grouped gate
+                // that stopped execution, even if a static route rejects a later gate.
+                if grouped_bytes.is_some() {
+                    e
+                } else {
+                    self.circuit
+                        .compact_error(self.depth, clifford_error, product_error, e)
+                }
             })
     }
 }
@@ -560,6 +607,60 @@ mod tests {
     }
 
     #[test]
+    fn budget_is_charged_only_when_grouped_evolution_allocates_dense_factors() {
+        let mut c = Circuit::new(22);
+        push(&mut c, Gate::H, &[0], &[]);
+        for q in 1..22 {
+            push(&mut c, Gate::CX, &[0, q], &[]);
+        }
+        let clifford = c.steps.len();
+        push(&mut c, Gate::ZPow, &[0], &[0.25]);
+        push(&mut c, Gate::H, &[0], &[]);
+        push(&mut c, Gate::CX, &[0, 21], &[]);
+        assert!(matches!(
+            c.run_compact_prefix_with_budget(clifford, Some(0))
+                .unwrap()
+                .1,
+            CompactState::Stabilizer(_)
+        ));
+        assert!(matches!(
+            c.run_compact_prefix_with_budget(clifford + 2, Some(0))
+                .unwrap()
+                .1,
+            CompactState::CliffordDiagonal(_)
+        ));
+        let err = c
+            .run_compact_prefix_with_budget(clifford + 3, Some(0))
+            .err()
+            .unwrap();
+        assert_eq!((err.step, err.op_index), (1, 0));
+        assert!(err.message.contains("CX on [0, 1]"));
+
+        // A compact grouped phase graph stores weights and inline spectators,
+        // including when the connected factor spans the whole register.
+        let mut phase = Circuit::new(22);
+        phase
+            .initial_preps
+            .fill(Some(crate::types::QubitPrep::Plus));
+        for q in 1..22 {
+            push(&mut phase, Gate::CZPow, &[0, q], &[0.5]);
+        }
+        let (_, CompactState::Grouped(state)) = phase
+            .run_compact_prefix_with_budget(phase.steps.len(), Some(0))
+            .unwrap()
+        else {
+            panic!("expected compact grouped phase evolution");
+        };
+        assert_eq!(state.largest_group_size(), 22);
+        let CompactState::Grouped(reference) = phase.run_compact_prefix(phase.steps.len()).unwrap()
+        else {
+            panic!("expected unbounded compact grouped phase evolution");
+        };
+        assert_eq!(state.sample(128, 7), reference.sample(128, 7));
+        assert_eq!(state.amplitude(3), reference.amplitude(3));
+    }
+
+    #[test]
     fn crossing_bell_pairs_retry_with_small_actual_groups_when_the_mps_rank_grows() {
         let mut circuit = Circuit::new(32);
         // These phases are identity on |0...0>, but make the static
@@ -600,12 +701,27 @@ mod tests {
                 linear::ExecutionBudget::Observed { .. }
             ))
         ));
+        // The eighth Bell factor needs 64 bytes beside seven other live
+        // 64-byte factors, after observed MPS execution hands off to grouped.
+        let error = circuit
+            .run_compact_prefix_with_budget(circuit.steps.len(), Some(511))
+            .err()
+            .unwrap();
+        assert_eq!((error.step, error.op_index), (48, 0));
+        assert!(error.message.contains("64 bytes with 448 bytes"));
+        let (_, CompactState::Grouped(bounded)) = circuit
+            .run_compact_prefix_with_budget(circuit.steps.len(), Some(512))
+            .unwrap()
+        else {
+            panic!("expected bounded grouped retry");
+        };
         let CompactState::Grouped(state) = plan.execute().unwrap() else {
             panic!("expected an exact grouped retry");
         };
-        assert_eq!(direct.largest_group_size(), 2);
-        assert_eq!(direct.sample(128, 7), state.sample(128, 7));
         assert_eq!(state.largest_group_size(), 2);
+        assert_eq!(direct.largest_group_size(), 2);
+        assert_eq!(state.sample(128, 7), direct.sample(128, 7));
+        assert_eq!(bounded.sample(128, 7), state.sample(128, 7));
         let amp = 1.0 / 16.0;
         for bits in [0_u32, 1, 0xab, 0xff] {
             assert!(

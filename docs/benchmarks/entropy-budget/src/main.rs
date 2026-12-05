@@ -179,6 +179,7 @@ fn main() {
         CompactState::Grouped(_) => "grouped",
         CompactState::PairedSite(_) => "mps",
         CompactState::Stabilizer(_) => "tableau",
+        CompactState::CliffordDiagonal(_) => "clifford-diagonal",
     };
     let view = if let CompactState::Stabilizer(s) = &state {
         Some(s.amplitude_view())
@@ -199,6 +200,7 @@ fn main() {
     ] {
         let amp = match &state {
             CompactState::Product(s) => s.amplitude(addr),
+            CompactState::CliffordDiagonal(s) => s.amplitude(addr),
             CompactState::Grouped(s) => s.amplitude(addr),
             CompactState::PairedSite(s) => s.amplitude_wide(&addr.into()),
             CompactState::Stabilizer(_) => view.as_ref().unwrap().amplitude(addr),
