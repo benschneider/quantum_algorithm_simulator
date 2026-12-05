@@ -1,0 +1,173 @@
+--- a/crates/quantsim_core/src/core/pauli_response/contract.rs
++++ b/crates/quantsim_core/src/core/pauli_response/contract.rs
+@@ -5,7 +5,6 @@
+ use super::{Bits, Frame, Result, LIMIT};
+ use num_complex::Complex64 as C;
+ 
+-#[derive(Clone, Copy, PartialEq)]
+ enum Op {
+     Constant(C),
+     Trig(usize, bool),
+@@ -22,8 +21,6 @@
+     entries: Vec<usize>,
+ }
+ const MAX_WORK: usize = 1 << 19;
+-const CACHE_BITS: u32 = 12;
+-type Cache = [u32; 1 << CACHE_BITS];
+ fn vars(b: Bits) -> Vec<usize> {
+     b.ones().filter(|&j| j != 0).collect()
+ }
+@@ -52,35 +49,19 @@
+         self.ops.push(op);
+         self.ops.len() - 1
+     }
+-    // Cache a recent operation per slot. The index is a hint; reuse
+-    // requires identical operation and ordered operands. Collisions
+-    // can only cost reuse. The temporary cache occupies 16 KiB.
+-    fn intern(&mut self, op: Op, a: usize, b: usize, cache: &mut Cache) -> usize {
+-        let key = ((a as u64) << 32) | (b as u64);
+-        let slot = (key.wrapping_mul(0x9e3779b97f4a7c15) >> (64 - CACHE_BITS)) as usize;
+-        let first = cache[slot] as usize;
+-        if self.ops[first] == op {
+-            return first;
+-        }
+-        let i = self.push(op);
+-        // Binary ops are bounded by MAX_WORK plus the final factor
+-        // product, and there are at most 511 rotation input pairs.
+-        cache[slot] = i as u32;
+-        i
+-    }
+-    fn mul(&mut self, a: usize, b: usize, cache: &mut Cache) -> usize {
++    fn mul(&mut self, a: usize, b: usize) -> usize {
+         match (a, b) {
+             (0, _) | (_, 0) => 0,
+             (1, b) => b,
+             (a, 1) => a,
+-            _ => self.intern(Op::Mul(a, b), a, b, cache),
++            _ => self.push(Op::Mul(a, b)),
+         }
+     }
+-    fn add(&mut self, a: usize, b: usize, cache: &mut Cache) -> usize {
++    fn add(&mut self, a: usize, b: usize) -> usize {
+         match (a, b) {
+             (0, b) => b,
+             (a, 0) => a,
+-            _ => self.intern(Op::Add(a, b), a, b, cache),
++            _ => self.push(Op::Add(a, b)),
+         }
+     }
+     pub fn len(&self) -> usize {
+@@ -175,7 +156,6 @@
+             }
+         }
+         t.result = 1 + (linear[0] & 3);
+-        let mut cache = Box::new([0; 1 << CACHE_BITS]);
+         // Eliminate the lowest remaining free bit. The union includes the
+         // eliminated bit even when it occurs in no factor (sum of two ones).
+         for j in 1..buckets.len() {
+@@ -198,56 +178,21 @@
+                         .iter()
+                         .rev()
+                         .fold(0, |k, &l| 2 * k + usize::from(b.has(l)));
+-                    p = t.mul(p, h.entries[k], &mut cache);
++                    p = t.mul(p, h.entries[k]);
+                     if p == 0 {
+                         break;
+                     }
+                 }
+-                entries[idx / 2] = t.add(entries[idx / 2], p, &mut cache);
++                entries[idx / 2] = t.add(entries[idx / 2], p);
+             }
+             v.remove(0);
+             buckets[v.first().copied().unwrap_or(0)].push(Factor { vars: v, entries });
+         }
+         for h in &buckets[0] {
+-            t.result = t.mul(t.result, h.entries[0], &mut cache);
++            t.result = t.mul(t.result, h.entries[0]);
+         }
+-        drop(cache);
+-        t.compact();
+         Ok(t)
+     }
+-
+-    // A later zero in a product or an impossible boundary assignment
+-    // can disconnect a whole subtree. Retain only ancestors of the
+-    // result. Reachability is symbolic, independent of parameter values.
+-    fn compact(&mut self) {
+-        let mut ids = vec![usize::MAX; self.ops.len()];
+-        ids[self.result] = 0;
+-        for (i, op) in self.ops.iter().enumerate().rev() {
+-            if ids[i] != usize::MAX {
+-                if let Op::Add(a, b) | Op::Mul(a, b) = *op {
+-                    ids[a] = 0;
+-                    ids[b] = 0;
+-                }
+-            }
+-        }
+-        let mut len = 0;
+-        for i in 0..self.ops.len() {
+-            if ids[i] == usize::MAX {
+-                continue;
+-            }
+-            let op = match self.ops[i] {
+-                Op::Add(a, b) => Op::Add(ids[a], ids[b]),
+-                Op::Mul(a, b) => Op::Mul(ids[a], ids[b]),
+-                leaf => leaf,
+-            };
+-            ids[i] = len;
+-            self.ops[len] = op;
+-            len += 1;
+-        }
+-        self.result = ids[self.result];
+-        self.ops.truncate(len);
+-        self.ops.shrink_to_fit();
+-    }
+     pub fn eval(&self, trig: &[(f64, f64)], angles: &[(usize, f64)], g: &mut [f64]) -> f64 {
+         let mut v: Vec<C> = Vec::with_capacity(self.ops.len());
+         for op in &self.ops {
+@@ -282,45 +227,3 @@
+         v[self.result].re
+     }
+ }
+-
+-#[cfg(test)]
+-mod tests {
+-    use super::*;
+-
+-    #[test]
+-    fn shared_product_keeps_all_reverse_contributions_at_zero() {
+-        let mut tape = Tape {
+-            ops: vec![
+-                Op::Constant(C::ZERO),
+-                Op::Constant(C::ONE),
+-                Op::Trig(0, true),
+-                Op::Trig(1, false),
+-            ],
+-            result: 0,
+-            work: 0,
+-        };
+-        let mut cache = [0; 1 << CACHE_BITS];
+-        // Same operands, different operation, colliding cache slots.
+-        let dead = tape.add(2, 3, &mut cache);
+-        let a = tape.mul(2, 3, &mut cache);
+-        let b = tape.mul(2, 3, &mut cache);
+-        assert_ne!(dead, a);
+-        assert_eq!(a, b);
+-        tape.result = tape.add(a, b, &mut cache);
+-        tape.add(dead, a, &mut cache);
+-        tape.compact();
+-        assert_eq!(tape.len(), 4);
+-        for (x, y) in [(0_f64, 0_f64), (0.71, -0.32)] {
+-            let mut g = [0.; 2];
+-            let v = tape.eval(&[x.sin_cos(), y.sin_cos()], &[(0, 1.), (1, 1.)], &mut g);
+-            assert!((v - 2. * x.sin() * y.cos()).abs() < 1e-15);
+-            assert!((g[0] - 2. * x.cos() * y.cos()).abs() < 1e-15);
+-            assert!((g[1] + 2. * x.sin() * y.sin()).abs() < 1e-15);
+-        }
+-        // The result can also be a single leaf preceding unused ops.
+-        tape.result = 1;
+-        tape.compact();
+-        assert_eq!(tape.result, 0);
+-        assert!(matches!(tape.ops.as_slice(), [Op::Trig(1, false)]));
+-    }
+-}

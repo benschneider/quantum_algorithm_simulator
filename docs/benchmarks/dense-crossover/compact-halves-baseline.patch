@@ -1,0 +1,115 @@
+--- a/crates/quantsim_core/src/core/grouped/split.rs
++++ b/crates/quantsim_core/src/core/grouped/split.rs
+@@ -174,42 +174,8 @@
+     scale: f64,
+     transfer: Option<TransferMap>,
+ ) {
+-    compact_prefix(values, mask, side, scale, transfer);
+-    values.truncate(values.len() / 2);
+-}
+-
+-fn compact_prefix(
+-    values: &mut [Complex64],
+-    mask: usize,
+-    side: usize,
+-    scale: f64,
+-    transfer: Option<TransferMap>,
+-) {
+     let half = values.len() / 2;
+     let transfer = transfer.filter(|_| scale.is_finite() && scale > 0.);
+-    #[cfg(not(target_arch = "wasm32"))]
+-    if transfer.is_none() && super::ordered_norm::uses_parallel_tiles(half) {
+-        use rayon::prelude::*;
+-        let (lower, upper) = values.split_at_mut(half);
+-        let (dest, side) = if mask < half {
+-            // Finish all reads from the lower half before overwriting
+-            // its second quarter. The removed bit lies below the half
+-            // boundary, so its position is unchanged in the upper half.
+-            compact_prefix(lower, mask, side, scale, None);
+-            (&mut lower[half / 2..], side)
+-        } else if side == 0 {
+-            if scale != 1.0 {
+-                lower.par_iter_mut().for_each(|z| *z *= scale);
+-            }
+-            return;
+-        } else {
+-            (lower, 0)
+-        };
+-        dest.par_iter_mut().enumerate().for_each(|(i, z)| {
+-            *z = upper[row_index(i, mask, side)] * scale;
+-        });
+-        return;
+-    }
+     let width = transfer.map_or(half, |_| values.len() / 64);
+     for start in (0..half).step_by(width) {
+         let end = start + width;
+@@ -226,11 +192,7 @@
+                 continue;
+             }
+         }
+-        if mask == 1 {
+-            for i in start..end {
+-                values[i] = values[2 * i + side] * scale;
+-            }
+-        } else if mask >= 8 && scale == 1.0 {
++        if mask >= 8 && scale == 1.0 {
+             let run = width.min(mask);
+             for dest in (start..end).step_by(run) {
+                 let src = row_index(dest, mask, side);
+@@ -244,6 +206,7 @@
+             }
+         }
+     }
++    values.truncate(half);
+ }
+ 
+ // Return an address in a column that fails the original exact test. Recheck
+@@ -572,48 +535,7 @@
+         }
+     }
+ 
+-    #[cfg(not(target_arch = "wasm32"))]
+     #[test]
+-    fn disjoint_compaction_matches_ordered_filter_and_preserves_capacity() {
+-        // The largest length needs two successive parallel transfers. Test
+-        // removed bits both inside and at the boundaries of those halves.
+-        for threads in [3, 4] {
+-            rayon::ThreadPoolBuilder::new()
+-                .num_threads(threads)
+-                .build()
+-                .unwrap()
+-                .install(|| {
+-                    for width in [18, 19, 20] {
+-                        let v = transfer_fixture(1 << width);
+-                        let mut dst = Vec::with_capacity(v.len() + 8);
+-                        let (ptr, cap) = (dst.as_ptr(), dst.capacity());
+-                        for bit in [0, 1, 3, 9, width - 3, width - 2, width - 1] {
+-                            let mask = 1 << bit;
+-                            for side in [0, mask] {
+-                                for scale in [1., 2.0f64.sqrt()] {
+-                                    dst.clear();
+-                                    dst.extend_from_slice(&v);
+-                                    compact_row(&mut dst, mask, side, scale, None);
+-                                    assert_eq!(dst.len(), v.len() / 2);
+-                                    assert_eq!((dst.as_ptr(), dst.capacity()), (ptr, cap));
+-                                    let row =
+-                                        v.iter().enumerate().filter(|(i, _)| i & mask == side);
+-                                    for (&actual, (_, &original)) in dst.iter().zip(row) {
+-                                        let expected = original * scale;
+-                                        assert_eq!(
+-                                            (actual.re.to_bits(), actual.im.to_bits()),
+-                                            (expected.re.to_bits(), expected.im.to_bits())
+-                                        );
+-                                    }
+-                                }
+-                            }
+-                        }
+-                    }
+-                });
+-        }
+-    }
+-
+-    #[test]
+     fn transfer_map_distinguishes_signed_zeros_without_changing_numeric_coverage() {
+         let mut v = vec![Complex64::ZERO; 512];
+         v[511] = Complex64::new(0., -f64::from_bits(1));

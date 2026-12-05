@@ -158,6 +158,7 @@
 //! ```
 pub mod core;
 pub mod circuits;
+pub mod ry_preparation;
 
 pub mod mps_ladder;
 

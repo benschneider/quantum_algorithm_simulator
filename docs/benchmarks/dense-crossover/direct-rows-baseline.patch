@@ -1,0 +1,166 @@
+--- a/crates/quantsim_core/src/core/grouped.rs
++++ b/crates/quantsim_core/src/core/grouped.rs
+@@ -452,7 +452,9 @@
+             #[cfg(not(target_arch = "wasm32"))]
+             if ordered_norm::uses_parallel_tiles(len) {
+                 use rayon::prelude::*;
+-                let entry = rejoin::pair_entries(low, high);
++                let shift = low.len().trailing_zeros();
++                let entry =
++                    |i: usize| (Complex64::ONE * low[i & (low.len() - 1)]) * high[i >> shift];
+                 (0..len).into_par_iter().map(entry).collect_into_vec(values);
+                 return;
+             }
+--- a/crates/quantsim_core/src/core/grouped/rejoin.rs
++++ b/crates/quantsim_core/src/core/grouped/rejoin.rs
+@@ -78,99 +78,10 @@
+             .product::<usize>()
+     );
+     assert!(len <= out.capacity());
+-    #[cfg(not(target_arch = "wasm32"))]
+-    if extend_product(out, sources, len) {
+-        return;
+-    }
+     out.resize(len, Complex64::ZERO);
+     product(out, sources, retained);
+ }
+ 
+-// Each wire field selects one entry. Preserve the original multiplication
+-// order, including the leading ONE for signed zeros.
+-#[cfg(not(target_arch = "wasm32"))]
+-pub(super) fn pair_entries<'a>(
+-    low: &'a [Complex64],
+-    high: &'a [Complex64],
+-) -> impl Fn(usize) -> Complex64 + 'a {
+-    let mask = low.len() - 1;
+-    let shift = low.len().trailing_zeros();
+-    move |i| (Complex64::ONE * low[i & mask]) * high[i >> shift]
+-}
+-
+-// Initialize the appended rows directly, avoiding a separate clear of the
+-// largest part of a growing factor. An empty slice marks the retained input.
+-#[cfg(not(target_arch = "wasm32"))]
+-fn extend_product(out: &mut Vec<Complex64>, sources: &[&[Complex64]], len: usize) -> bool {
+-    use rayon::prelude::*;
+-    use std::{mem::MaybeUninit, slice};
+-    let [low, high] = sources else { return false };
+-    let n = out.len();
+-    let high_retained = high.is_empty();
+-    let width = if high_retained { low.len() } else { high.len() };
+-    if n == 0 || width < 2 || n / width < 2 || !super::ordered_norm::uses_parallel_tiles(len) {
+-        return false;
+-    }
+-    assert!(width.is_power_of_two() && n.is_power_of_two());
+-    assert_eq!(n.checked_mul(width), Some(len));
+-    assert!(len <= out.capacity());
+-    let ptr = out.as_mut_ptr();
+-    // SAFETY: split the allocation into the initialized prefix and a disjoint
+-    // suffix within its capacity. Neither slice outlives this exclusive borrow.
+-    let (head, tail) = unsafe {
+-        (
+-            slice::from_raw_parts_mut(ptr, n),
+-            slice::from_raw_parts_mut(ptr.add(n).cast::<MaybeUninit<Complex64>>(), len - n),
+-        )
+-    };
+-    if high_retained {
+-        // The tail reads high inputs starting at n / width. Expand the
+-        // remaining inputs in the prefix after all those reads finish.
+-        {
+-            let entry = pair_entries(low, head);
+-            tail.par_iter_mut().enumerate().for_each(|(i, z)| {
+-                z.write(entry(n + i));
+-            });
+-        }
+-        product(head, sources, n / width);
+-    } else {
+-        // Every row needs the entire low input. Write the last rows first,
+-        // then write the first two together so the input stays available.
+-        let (second, rest) = tail.split_at_mut(n);
+-        if !rest.is_empty() {
+-            let entry = pair_entries(head, &high[2..]);
+-            rest.par_iter_mut().enumerate().for_each(|(i, z)| {
+-                z.write(entry(i));
+-            });
+-        }
+-        write_halves(head, second, high[0], high[1], |z, v| {
+-            z.write(v);
+-        });
+-    }
+-    // SAFETY: every tail element was written, workers have joined, and
+-    // the prefix remains initialized. Unwinding leaves the length at n.
+-    unsafe { out.set_len(len) };
+-    true
+-}
+-
+-#[cfg(not(target_arch = "wasm32"))]
+-fn write_halves<T: Send>(
+-    left: &mut [Complex64],
+-    right: &mut [T],
+-    a: Complex64,
+-    b: Complex64,
+-    write: impl Fn(&mut T, Complex64) + Sync,
+-) {
+-    use rayon::prelude::*;
+-    left.par_iter_mut()
+-        .zip_eq(right.par_iter_mut())
+-        .for_each(|(l, r)| {
+-            let v = Complex64::ONE * *l;
+-            *l = v * a;
+-            write(r, v * b);
+-        });
+-}
+-
+ // Compute the product of the lower factors in one destination row. Each
+ // higher value multiplies this same row. Update it last, after all readers.
+ fn product(out: &mut [Complex64], sources: &[&[Complex64]], retained: usize) {
+@@ -190,8 +101,17 @@
+     #[cfg(not(target_arch = "wasm32"))]
+     if let (&[a, b], [low]) = (high, lows) {
+         if low.is_empty() && super::ordered_norm::uses_parallel_tiles(out.len()) {
++            use rayon::prelude::*;
++            // Each input supplies one entry in both halves. Write the two
++            // outputs together so both can use the full worker pool.
+             let (left, right) = out.split_at_mut(retained);
+-            write_halves(left, right, a, b, |z, v| *z = v);
++            left.par_iter_mut()
++                .zip(right.par_iter_mut())
++                .for_each(|(l, r)| {
++                    let v = Complex64::ONE * *l;
++                    *l = v * a;
++                    *r = v * b;
++                });
+             return;
+         }
+     }
+@@ -345,31 +265,6 @@
+             check_tensor(&[1 << 10, 1 << 9]);
+             check_tensor(&[8, 128, 512]);
+         });
+-    }
+-
+-    #[cfg(not(target_arch = "wasm32"))]
+-    #[test]
+-    fn direct_expansion_matches_each_bit_on_both_sides_of_the_parallel_boundary() {
+-        // check_tensor exercises both donor positions and a fresh allocation,
+-        // checks capacity and address, and includes signed zeros and subnormals.
+-        for threads in [3, 4] {
+-            rayon::ThreadPoolBuilder::new()
+-                .num_threads(threads)
+-                .build()
+-                .unwrap()
+-                .install(|| {
+-                    for shape in [
+-                        [4, 1 << 15],
+-                        [4, 1 << 16],
+-                        [1 << 16, 4],
+-                        [1 << 17, 2],
+-                        [512, 512],
+-                        [256, 1024],
+-                    ] {
+-                        check_tensor(&shape);
+-                    }
+-                });
+-        }
+     }
+ 
+     fn trees() -> Circuit {

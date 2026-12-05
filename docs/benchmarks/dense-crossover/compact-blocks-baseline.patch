@@ -1,0 +1,266 @@
+--- a/crates/quantsim_core/src/core/grouped/split.rs
++++ b/crates/quantsim_core/src/core/grouped/split.rs
+@@ -65,11 +65,7 @@
+         // Each wire defines a 2 x N matrix, with one row for each bit value.
+         // A largest-amplitude pivot lies in a nonzero row and bounds the
+         // magnitude of the other row's candidate multiplier by one.
+-        let (occupied, transfer) = if in_place {
+-            Occupied::probe_maps::<true>(values)
+-        } else {
+-            (Occupied::probe(values), None)
+-        };
++        let occupied = Occupied::probe(values);
+         let pivot = pivot.unwrap_or_else(|| {
+             occupied.map_or_else(|| largest_amplitude(values), |m| m.pivot(values))
+         });
+@@ -92,7 +88,7 @@
+             // The pivot branch of the detached wire is real and positive.
+             // Its original phase stays in the remaining amplitudes.
+             if in_place {
+-                compact_row(values, mask, pivot_bit, scale, transfer);
++                compact_row(values, mask, pivot_bit, scale);
+             } else if self.wires.len() == 2 {
+                 let mut rest =
+                     row_indices(values.len(), mask, pivot_bit).map(|i| values[i] * scale);
+@@ -160,53 +156,23 @@
+     }
+ }
+ 
+-// The split check ignores signs of zero. Compaction must preserve them,
+-// so a clear bit here certifies a block of positive complex zeros only.
+-#[derive(Clone, Copy)]
+-struct TransferMap(u64);
+-
+-// Retain capacity under a tight budget. Walk destinations in ascending
+-// order so no write can affect a future source (row_index(i) >= i).
+-fn compact_row(
+-    values: &mut Vec<Complex64>,
+-    mask: usize,
+-    side: usize,
+-    scale: f64,
+-    transfer: Option<TransferMap>,
+-) {
+-    let half = values.len() / 2;
+-    let transfer = transfer.filter(|_| scale.is_finite() && scale > 0.);
+-    let width = transfer.map_or(half, |_| values.len() / 64);
+-    for start in (0..half).step_by(width) {
+-        let end = start + width;
+-        if let Some(TransferMap(bits)) = transfer {
+-            // For a removed bit below the block width, these two endpoints
+-            // lie in adjacent blocks. For a higher bit the whole source
+-            // is one aligned block. The endpoints cover all possible reads.
+-            let first = row_index(start, mask, side) / width;
+-            let last = row_index(end - 1, mask, side) / width;
+-            if bits & ((1 << first) | (1 << last)) == 0 {
+-                if bits & (1 << (start / width)) != 0 {
+-                    values[start..end].fill(Complex64::ZERO);
+-                }
+-                continue;
++// Retain capacity under a tight budget. Each destination ends before the next
++// unread source. The first run in the low branch is already in position.
++fn compact_row(values: &mut Vec<Complex64>, mask: usize, side: usize, scale: f64) {
++    let len = values.len();
++    if mask >= 8 && scale == 1.0 {
++        for dest in (0..len / 2).step_by(mask) {
++            let start = 2 * dest + side;
++            if dest != start {
++                values.copy_within(start..start + mask, dest);
+             }
+         }
+-        if mask >= 8 && scale == 1.0 {
+-            let run = width.min(mask);
+-            for dest in (start..end).step_by(run) {
+-                let src = row_index(dest, mask, side);
+-                if src != dest {
+-                    values.copy_within(src..src + run, dest);
+-                }
+-            }
+-        } else {
+-            for i in start..end {
+-                values[i] = values[row_index(i, mask, side)] * scale;
+-            }
++    } else {
++        for (dest, source) in row_indices(len, mask, side).enumerate() {
++            values[dest] = values[source] * scale;
+         }
+     }
+-    values.truncate(half);
++    values.truncate(len / 2);
+ }
+ 
+ // Return an address in a column that fails the original exact test. Recheck
+@@ -318,40 +284,26 @@
+ }
+ impl Occupied {
+     fn probe(values: &[Complex64]) -> Option<Self> {
+-        Self::probe_maps::<false>(values).0
+-    }
+-    fn probe_maps<const TRACK_TRANSFER: bool>(
+-        values: &[Complex64],
+-    ) -> (Option<Self>, Option<TransferMap>) {
+         if values.len() < 512 {
+-            return (None, None);
++            return None;
+         }
+         debug_assert!(values.len().is_power_of_two());
+         let len = values.len() / 64;
+-        let classify = |i: usize, block: &[Complex64]| {
+-            let mut copy = 0;
+-            for lane in block.as_chunks::<8>().0 {
+-                let raw = lane
+-                    .iter()
+-                    .fold(0u64, |m, z| m | z.re.to_bits() | z.im.to_bits());
+-                // Ignore signs for the numeric test and keep subnormals.
+-                if raw << 1 != 0 {
+-                    return (1u64 << i, 1u64 << i);
+-                }
+-                if TRACK_TRANSFER {
+-                    copy |= raw;
+-                }
+-            }
+-            (0, u64::from(copy != 0) << i)
++        let occupied = |block: &[Complex64]| {
++            block.as_chunks::<8>().0.iter().any(|lane| {
++                // Discard only the sign bits. Subnormal components count.
++                lane.iter()
++                    .fold(0u64, |m, z| m | z.re.to_bits() | z.im.to_bits())
++                    << 1
++                    != 0
++            })
+         };
+-        let (mut bits, mut copy_bits) = (0, 0);
++        let mut bits = 0u64;
+         for (i, block) in values.chunks_exact(len).enumerate() {
+-            let (nonzero, dirty) = classify(i, block);
+-            copy_bits |= dirty;
+-            if nonzero != 0 {
+-                bits |= nonzero;
++            if occupied(block) {
++                bits |= 1 << i;
+                 if bits.count_ones() > 16 {
+-                    return (None, None);
++                    return None;
+                 }
+                 continue;
+             }
+@@ -361,20 +313,15 @@
+             if super::ordered_norm::uses_parallel_tiles(values.len()) {
+                 use rayon::prelude::*;
+                 let start = i + 1;
+-                let (rest, dirty) = values[start * len..]
++                bits |= values[start * len..]
+                     .par_chunks_exact(len)
+                     .enumerate()
+-                    .map(|(j, block)| classify(start + j, block))
+-                    .reduce(|| (0, 0), |a, b| (a.0 | b.0, a.1 | b.1));
+-                bits |= rest;
+-                copy_bits |= dirty;
+-                break;
++                    .map(|(j, block)| u64::from(occupied(block)) << (start + j))
++                    .reduce(|| 0, |a, b| a | b);
++                return (bits.count_ones() <= 16).then_some(Self { bits, len });
+             }
+         }
+-        (
+-            (bits.count_ones() <= 16).then_some(Self { bits, len }),
+-            (TRACK_TRANSFER && copy_bits.count_ones() <= 16).then_some(TransferMap(copy_bits)),
+-        )
++        Some(Self { bits, len })
+     }
+     fn ranges(mut self) -> impl Iterator<Item = std::ops::Range<usize>> {
+         std::iter::from_fn(move || {
+@@ -532,85 +479,10 @@
+                 (x.re.to_bits(), x.im.to_bits()),
+                 (y.re.to_bits(), y.im.to_bits())
+             );
+-        }
+-    }
+-
+-    #[test]
+-    fn transfer_map_distinguishes_signed_zeros_without_changing_numeric_coverage() {
+-        let mut v = vec![Complex64::ZERO; 512];
+-        v[511] = Complex64::new(0., -f64::from_bits(1));
+-        for i in 0..16 {
+-            let (numeric, transfer) = Occupied::probe_maps::<true>(&v);
+-            assert_eq!(numeric.unwrap().bits, 1 << 63);
+-            assert_eq!(transfer.unwrap().0, (1 << 63) | ((1 << i) - 1));
+-            v[8 * i + 7] = Complex64::new(-0., -0.);
+-        }
+-        let (numeric, transfer) = Occupied::probe_maps::<true>(&v);
+-        assert_eq!(numeric.unwrap().bits, 1 << 63);
+-        assert!(transfer.is_none());
+-        assert!(Occupied::probe_maps::<true>(&v[..256]).1.is_none());
+-    }
+-
+-    fn check_sparse_transfer(n: usize, bits: impl Iterator<Item = usize>) {
+-        let width = n / 64;
+-        let mut v = vec![Complex64::ZERO; n];
+-        let active = [0, 2, 3, 7, 15, 28, 29, 31, 32, 33, 48, 57, 63];
+-        for (j, block) in active.iter().enumerate() {
+-            for k in [0, width / 2, width - 1] {
+-                v[block * width + k] = match (j + k) % 4 {
+-                    0 => Complex64::new(0., -0.),
+-                    1 => Complex64::new(-0., -0.),
+-                    2 => Complex64::new(f64::from_bits(1), -f64::MIN_POSITIVE),
+-                    _ => Complex64::new(-0.7, 0.02),
+-                };
+-            }
+         }
+-        let (numeric, transfer) = Occupied::probe_maps::<true>(&v);
+-        assert_eq!(numeric.unwrap().bits, Occupied::probe(&v).unwrap().bits);
+-        assert_eq!(
+-            transfer.unwrap().0,
+-            active.iter().fold(0, |m, &i| m | (1 << i))
+-        );
+-        for bit in bits {
+-            let mask = 1 << bit;
+-            for side in [0, mask] {
+-                for scale in [1., 1.0f64.next_up(), 2.0f64.sqrt(), -1.] {
+-                    let expected: Vec<_> = v
+-                        .iter()
+-                        .enumerate()
+-                        .filter(|(i, _)| i & mask == side)
+-                        .map(|(_, z)| *z * scale)
+-                        .collect();
+-                    let mut dst = v.clone();
+-                    let (ptr, cap) = (dst.as_ptr(), dst.capacity());
+-                    compact_row(&mut dst, mask, side, scale, transfer);
+-                    assert_bits(&dst, &expected);
+-                    assert_eq!((dst.as_ptr(), dst.capacity()), (ptr, cap));
+-                }
+-            }
+-        }
+     }
+ 
+     #[test]
+-    fn sparse_transfer_preserves_bits_for_every_wire_and_orientation() {
+-        for n in [9, 12, 14] {
+-            check_sparse_transfer(1 << n, 0..n);
+-        }
+-    }
+-
+-    #[cfg(not(target_arch = "wasm32"))]
+-    #[test]
+-    fn parallel_scan_and_sparse_transfer_match_scalar_at_block_boundary() {
+-        rayon::ThreadPoolBuilder::new()
+-            .num_threads(4)
+-            .build()
+-            .unwrap()
+-            .install(|| {
+-                check_sparse_transfer(1 << 18, [0, 3, 11, 12, 13, 17].into_iter());
+-            });
+-    }
+-
+-    #[test]
+     fn transfers_preserve_every_row_bit_and_capacity() {
+         let v = transfer_fixture(4096);
+         for bit in 0..12 {
+@@ -631,7 +503,7 @@
+                     let mut compact = v.clone();
+                     let ptr = compact.as_ptr();
+                     let cap = compact.capacity();
+-                    compact_row(&mut compact, mask, side, scale, None);
++                    compact_row(&mut compact, mask, side, scale);
+                     assert_bits(&compact, &expected);
+                     assert_eq!(compact.as_ptr(), ptr);
+                     assert_eq!(compact.capacity(), cap);

@@ -1,0 +1,53 @@
+--- a/crates/quantsim_core/src/core/grouped/schedule.rs
++++ b/crates/quantsim_core/src/core/grouped/schedule.rs
+@@ -24,4 +24,5 @@
+         scratch: &mut EvolutionScratch,
+     ) -> Result<(), ValidationError> {
++        let _r=super::split::Report;
+         #[cfg(not(target_arch = "wasm32"))]
+         if self.num_qubits >= DENSE_FACTOR_WIRES {
+--- a/crates/quantsim_core/src/core/grouped/phase_update.rs
++++ b/crates/quantsim_core/src/core/grouped/phase_update.rs
+@@ -106,4 +106,5 @@
+         gate: &Gate,
+     ) -> Result<(), String> {
++        let _w=super::split::watch(usize::from(self.factor_index(operands[0])==self.factor_index(*operands.last().unwrap())));
+         if phase == Complex64::ONE {
+             return Ok(());
+--- a/crates/quantsim_core/src/core/grouped/split.rs
++++ b/crates/quantsim_core/src/core/grouped/split.rs
+@@ -1,2 +1,9 @@
++use std::sync::atomic::{AtomicU64,Ordering::Relaxed};
++static NS:[AtomicU64;7]=[const{AtomicU64::new(0)};7];
++pub(super) struct Report;
++impl Drop for Report {fn drop(&mut self) {let r:[u64;7]=std::array::from_fn(|i|NS[i].swap(0,Relaxed));eprintln!("profile {:?}",r);}}
++pub(super) struct Watch(usize,std::time::Instant);
++pub(super) fn watch(i:usize)->Watch{Watch(i,std::time::Instant::now())}
++impl Drop for Watch{fn drop(&mut self){NS[self.0].fetch_add(self.1.elapsed().as_nanos() as u64,Relaxed);}}
+ use super::{reserve_group, Factor, FactorState, GroupedState, Wire};
+ use num_complex::Complex64;
+@@ -9,5 +16,7 @@
+         mut pivot: Option<usize>,
+     ) -> Result<(), String> {
++        let mut retry=false;
+         loop {
++            let _w=watch(if retry {3}else{2});retry=true;
+             let factor = &mut self.factors[index];
+             let tight = self.dense_budget.is_some_and(|budget| {
+@@ -54,8 +63,10 @@
+         // A largest-amplitude pivot lies in a nonzero row and bounds the
+         // magnitude of the other row's candidate multiplier by one.
++        let w=watch(4);
+         let occupied = Occupied::probe(values);
+         let pivot = pivot.unwrap_or_else(|| {
+             occupied.map_or_else(|| largest_amplitude(values), |m| m.pivot(values))
+         });
++        drop(w);let w=watch(5);
+         let mut failed_address = None;
+         for bit in 0..self.wires.len() {
+@@ -69,4 +80,5 @@
+                 continue;
+             }
++            drop(w);let _w=watch(6);
+             let scale = 1.0_f64.hypot(ratio.norm());
+             let mut pair = [Complex64::from(1.0 / scale), ratio / scale];

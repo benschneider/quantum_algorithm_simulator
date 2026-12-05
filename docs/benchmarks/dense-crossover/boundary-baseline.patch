@@ -1,0 +1,154 @@
+--- a/crates/quantsim_core/src/core/grouped.rs
++++ b/crates/quantsim_core/src/core/grouped.rs
+@@ -11,10 +11,8 @@
+ use std::alloc::Layout;
+ 
+ mod bound;
+-mod budget;
+ pub use bound::amplitude_bound;
+ pub(super) use bound::{estimated_factor_visits, may_form_large_group};
+-pub(super) use budget::DenseBudget;
+ 
+ mod dense;
+ mod independent;
+@@ -91,7 +89,63 @@
+         match self {
+             Self::Single(_) => 0,
+             Self::Group(values) => (values.capacity() * size_of::<Complex64>()) as u64,
++        }
++    }
++}
++
++#[derive(Debug, Clone, Copy)]
++pub(super) struct DenseBudget {
++    limit: u64,
++    live: u64,
++    // The legacy MPS retry may leave a factor intact instead of splitting it.
++    retry: bool,
++}
++
++impl DenseBudget {
++    pub(super) fn caller(bytes: u64) -> Self {
++        Self {
++            limit: bytes,
++            live: 0,
++            retry: false,
++        }
++    }
++
++    pub(super) fn for_retry(caller: Option<Self>, ceiling: u64) -> Self {
++        caller.filter(|b| b.limit < ceiling).unwrap_or(Self {
++            limit: ceiling,
++            live: 0,
++            retry: true,
++        })
++    }
++
++    // Prefer a fresh reservation when it fits. Keeping a larger retained
++    // capacity in that case could change admission at a later gate.
++    fn join_storage(
++        &self,
++        width: usize,
++        gate: &Gate,
++        operands: &[u32],
++        retained: impl FnOnce() -> Option<(usize, usize)>,
++    ) -> Result<Option<(usize, usize)>, String> {
++        // A width can exceed the addressable bit count on either target.
++        let requested = u32::try_from(width)
++            .ok()
++            .and_then(|w| 1u128.checked_shl(w))
++            .and_then(|n| n.checked_mul(size_of::<Complex64>() as u128));
++        if requested.is_some_and(|n| n <= u128::from(self.limit - self.live)) {
++            return Ok(None);
+         }
++        if let Some(input) = retained() {
++            return Ok(Some(input));
++        }
++        let requested = requested.map_or_else(
++            || format!("2^{width} × {} bytes", size_of::<Complex64>()),
++            |n| format!("{n} bytes"),
++        );
++        Err(format!(
++            "Gate {gate} on {operands:?}: joining a {width}-qubit group requests {requested} with {} bytes of dense factors still live, exceeding the {}-byte grouped dense-buffer limit.",
++            self.live, self.limit
++        ))
+     }
+ }
+ 
+@@ -320,9 +374,6 @@
+     /// wire states, gate scratch, metadata, and subsequent readout use additional memory.
+     /// A join may reuse capacity retained by an earlier in-place split when
+     /// a fresh allocation would exceed the limit.
+-    /// On a rejected join, evolution can restart with a smaller effective
+-    /// limit to retain storage that an earlier split or join released.
+-    /// Each attempt drops its factors before the next starts.
+     /// A limit of zero allows execution while all factors stay inline.
+     pub fn run_grouped_prefix_with_budget(
+         &self,
+@@ -333,12 +384,11 @@
+         self.execute_grouped_prefix(step_count, false, grouped_bytes.map(DenseBudget::caller))
+     }
+ 
+-    fn execute_grouped_once(
++    pub(super) fn execute_grouped_prefix(
+         &self,
+         step_count: usize,
+         checked: bool,
+         dense_budget: Option<DenseBudget>,
+-        recovery: &mut budget::Recovery,
+     ) -> Result<GroupedState, ValidationError> {
+         let mut factors = Vec::new();
+         factors
+@@ -386,14 +436,9 @@
+             dense_budget,
+         };
+         let mut scratch = EvolutionScratch::default();
+-        if let Err(e) = self.execute_compact_operations(step_count, "Grouped", checked, |op| {
++        self.execute_compact_operations(step_count, "Grouped", checked, |op| {
+             state.apply(op, &self.registry, &mut scratch)
+-        }) {
+-            if let Some(b) = state.dense_budget {
+-                recovery.record(b);
+-            }
+-            return Err(e);
+-        }
++        })?;
+         state.take_input_norm(&mut scratch.division, None);
+         // swap_remove keeps gate updates local. Restore append order once for
+         // floating-point products, support queries and the public seeded sampler.
+@@ -458,8 +503,10 @@
+             .iter()
+             .map(|&q| self.factors[self.factor_index(q)].wires.len())
+             .sum::<usize>();
+-        let retained = if self.dense_budget.is_some() {
+-            self.join_storage(&inputs, width, gate, operands)?
++        let retained = if let Some(budget) = &self.dense_budget {
++            budget.join_storage(width, gate, operands, || {
++                self.retained_input(&inputs, width)
++            })?
+         } else {
+             None
+         };
+@@ -500,7 +547,6 @@
+             if retained.is_none() {
+                 budget.live += state.dense_bytes();
+             }
+-            budget.observe_capacity(state.dense_bytes());
+             debug_assert!(budget.live <= budget.limit);
+         }
+         self.factors.push(Factor {
+--- a/crates/quantsim_core/src/core/grouped/split.rs
++++ b/crates/quantsim_core/src/core/grouped/split.rs
+@@ -23,11 +23,7 @@
+             match factor.split_singleton(pivot.take(), self.next_order, tight)? {
+                 Some(single) => {
+                     if let (Some(budget), Some(before)) = (&mut self.dense_budget, before) {
+-                        let after = factor.state.dense_bytes();
+-                        if !tight && after != 0 {
+-                            budget.fresh(std::mem::size_of_val(factor.amplitudes()) as u64, true);
+-                        }
+-                        budget.live = budget.live - before + after;
++                        budget.live = budget.live - before + factor.state.dense_bytes();
+                     }
+                     self.wire_locations[single.wires[0] as usize] = self.factors.len() as u32;
+                     self.next_order += 1;

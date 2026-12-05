@@ -1,0 +1,287 @@
+--- a/crates/quantsim_core/src/core/grouped.rs
++++ b/crates/quantsim_core/src/core/grouped.rs
+@@ -29,7 +29,6 @@
+ mod phase;
+ mod phase_layer;
+ mod phase_prefix;
+-mod phase_update;
+ mod readout;
+ mod rejoin;
+ mod schedule;
+@@ -37,7 +36,7 @@
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+ const DENSE_FACTOR_WIRES: usize = 16;
+-// Minimum factor size to probe before a full singleton split check.
++// Minimum factor size to probe for a split before materializing normalization.
+ const MIN_PROBE_WIRES: usize = 9;
+ 
+ pub(super) fn grouped_gate_parameter(
+@@ -125,12 +124,6 @@
+     CheckSplit(Option<usize>),
+     Complete,
+     DivideLater(f64),
+-}
+-
+-// A large two-column minor on every wire rules out the existing
+-// exact singleton split. A failed probe always keeps the full test.
+-fn needs_split_check(values: &[Complex64], width: usize, norm: f64) -> bool {
+-    width < MIN_PROBE_WIRES || !split::all_wires_have_rank_two(values, width, norm)
+ }
+ 
+ impl Factor {
+@@ -274,7 +267,9 @@
+         if norm == 0.0 || !norm.is_finite() {
+             return Err(format!("Gate {} produced invalid amplitudes.", op.id));
+         }
+-        let check_split = op.qubits.len() > 1 && needs_split_check(values, self.wires.len(), norm);
++        let check_split = op.qubits.len() > 1
++            && (self.wires.len() < MIN_PROBE_WIRES
++                || !split::all_wires_have_rank_two(values, self.wires.len(), norm));
+         let hint = if check_split {
+             FactorUpdate::CheckSplit(None)
+         } else {
+@@ -514,6 +509,65 @@
+         });
+         self.next_order += 1;
+         Ok(self.factors.len() - 1)
++    }
++
++    fn apply_z_power(
++        &mut self,
++        operands: &[u32],
++        exponent: f64,
++        gate: &Gate,
++    ) -> Result<(), String> {
++        self.apply_phase(
++            operands,
++            z_eigenvalue(exponent),
++            exponent % 0.5 == 0.0,
++            gate,
++        )
++    }
++
++    fn apply_phase(
++        &mut self,
++        operands: &[u32],
++        phase: Complex64,
++        is_clifford: bool,
++        gate: &Gate,
++    ) -> Result<(), String> {
++        if phase == Complex64::ONE {
++            return Ok(());
++        }
++        // Restrict the all-ones phase to wires that can vary. This lets wide
++        // basis-input QFTs run without forming a dense group at every CZPow.
++        let mut active = SmallVec::<[u32; 3]>::new();
++        for &wire in operands {
++            match self.singleton(wire).and_then(Wire::basis_bit) {
++                Some(false) => return Ok(()),
++                Some(true) => {}
++                None => active.push(wire),
++            }
++        }
++        if active.is_empty() {
++            // All operands are one. Retain the global phase on any one factor.
++            active.push(operands[0]);
++        }
++        let index = self.join(&active, gate)?;
++        let factor = &mut self.factors[index];
++        let mask = active
++            .iter()
++            .fold(0, |m, &q| m | (1 << factor.local_bit(q)));
++        match &mut factor.state {
++            FactorState::Single(wire) => wire.multiply_one_phase(phase, is_clifford),
++            FactorState::Group(values) => {
++                for (i, value) in values.iter_mut().enumerate() {
++                    if i & mask == mask {
++                        *value *= phase;
++                    }
++                }
++                if active.len() > 1 {
++                    self.split_singletons(index, None)?;
++                }
++            }
++        }
++        Ok(())
+     }
+ 
+     // A registry matrix on the same factor can consume the pending
+--- a/crates/quantsim_core/src/core/grouped/phase_update.rs
++++ /dev/null
+@@ -1,175 +0,0 @@
+-//! Applying an all-ones phase to the active operands in a grouped state.
+-#[cfg(not(target_arch = "wasm32"))]
+-use super::DENSE_FACTOR_WIRES;
+-use super::{needs_split_check, z_eigenvalue, FactorState, Gate, GroupedState, Wire};
+-use num_complex::Complex64;
+-use smallvec::SmallVec;
+-
+-fn multiply_phase(values: &mut [Complex64], mask: usize, phase: Complex64) {
+-    debug_assert!(values.len().is_power_of_two() && mask > 0 && mask < values.len());
+-    // Every run fixes the selected bits at one. All bits below the
+-    // lowest selected bit remain free and form a contiguous slice.
+-    let run = 1 << mask.trailing_zeros();
+-    // Chunk bases are aligned to power-of-two lengths. Setting the mask
+-    // in the base skips chunks with a missing required high bit. When a
+-    // run exceeds the chunk, all of the chunk is selected or none is.
+-    let visit = |base: usize, v: &mut [Complex64]| {
+-        let len = run.min(v.len());
+-        let mut idx = base | mask;
+-        while idx < base + v.len() {
+-            for x in &mut v[idx - base..idx - base + len] {
+-                *x *= phase;
+-            }
+-            idx = (idx + run) | mask;
+-        }
+-    };
+-    #[cfg(not(target_arch = "wasm32"))]
+-    if values.len() >= 1 << DENSE_FACTOR_WIRES && rayon::current_num_threads() > 1 {
+-        use rayon::prelude::*;
+-        const CHUNK: usize = 4096;
+-        values
+-            .par_chunks_mut(CHUNK)
+-            .enumerate()
+-            .for_each(|(i, v)| visit(i * CHUNK, v));
+-        return;
+-    }
+-    visit(0, values)
+-}
+-
+-impl GroupedState {
+-    pub(super) fn apply_z_power(
+-        &mut self,
+-        operands: &[u32],
+-        exponent: f64,
+-        gate: &Gate,
+-    ) -> Result<(), String> {
+-        self.apply_phase(
+-            operands,
+-            z_eigenvalue(exponent),
+-            exponent % 0.5 == 0.0,
+-            gate,
+-        )
+-    }
+-
+-    pub(super) fn apply_phase(
+-        &mut self,
+-        operands: &[u32],
+-        phase: Complex64,
+-        is_clifford: bool,
+-        gate: &Gate,
+-    ) -> Result<(), String> {
+-        if phase == Complex64::ONE {
+-            return Ok(());
+-        }
+-        // Restrict the all-ones phase to wires that can vary. This lets wide
+-        // basis-input QFTs run without forming a dense group at every CZPow.
+-        let mut active = SmallVec::<[u32; 3]>::new();
+-        for &wire in operands {
+-            match self.singleton(wire).and_then(Wire::basis_bit) {
+-                Some(false) => return Ok(()),
+-                Some(true) => {}
+-                None => active.push(wire),
+-            }
+-        }
+-        if active.is_empty() {
+-            // All operands are one. Retain the global phase on any one factor.
+-            active.push(operands[0]);
+-        }
+-        let index = self.join(&active, gate)?;
+-        let factor = &mut self.factors[index];
+-        let mask = active
+-            .iter()
+-            .fold(0, |m, &q| m | (1 << factor.local_bit(q)));
+-        match &mut factor.state {
+-            FactorState::Single(wire) => wire.multiply_one_phase(phase, is_clifford),
+-            FactorState::Group(values) => {
+-                multiply_phase(values, mask, phase);
+-                if active.len() > 1 && needs_split_check(values, factor.wires.len(), 1.) {
+-                    self.split_singletons(index, None)?;
+-                }
+-            }
+-        }
+-        Ok(())
+-    }
+-}
+-
+-#[cfg(test)]
+-mod tests {
+-    use super::*;
+-    use crate::circuit::Circuit;
+-    use crate::types::{Gate, Operation};
+-
+-    fn check_masks(len: usize, masks: impl Iterator<Item = usize>) {
+-        let bits = |z: Complex64| (z.re.to_bits(), z.im.to_bits());
+-        let source: Vec<_> = (0..len)
+-            .map(|i| match i % 17 {
+-                0 => Complex64::new(-0., 0.),
+-                1 => Complex64::new(f64::from_bits(1), -0.),
+-                _ => Complex64::new((i % 37) as f64, -((i % 23) as f64)),
+-            })
+-            .collect();
+-        for mask in masks {
+-            for phase in [Complex64::new(-1., 0.), Complex64::new(0.6, -0.8)] {
+-                let mut actual = source.clone();
+-                multiply_phase(&mut actual, mask, phase);
+-                for (i, &z) in source.iter().enumerate() {
+-                    assert_eq!(
+-                        bits(actual[i]),
+-                        bits(if i & mask == mask { z * phase } else { z }),
+-                        "{mask} at {i}"
+-                    );
+-                }
+-            }
+-        }
+-    }
+-    #[test]
+-    fn phase_runs_visit_only_selected_addresses() {
+-        check_masks(256, 1..256);
+-    }
+-    #[cfg(not(target_arch = "wasm32"))]
+-    #[test]
+-    fn phase_runs_cross_worker_chunks() {
+-        for threads in [1, 2, 4] {
+-            let pool = rayon::ThreadPoolBuilder::new()
+-                .num_threads(threads)
+-                .build()
+-                .unwrap();
+-            pool.install(|| {
+-                check_masks(
+-                    1 << 18,
+-                    [1, 4095, 4096, 8192, 8193, 0x20800, 0x28000, 0x38000].into_iter(),
+-                )
+-            });
+-        }
+-    }
+-    #[test]
+-    fn inverse_phase_detaches_leaf_at_probe_boundary() {
+-        for n in [8, 9, 10, 16] {
+-            let mut c = Circuit::new(n);
+-            for wire in 0..n as u32 {
+-                c.steps
+-                    .push(vec![Operation::new(Gate::H, vec![wire], vec![])]);
+-            }
+-            for wire in 1..n as u32 {
+-                c.steps
+-                    .push(vec![Operation::new(Gate::CZ, vec![0, wire], vec![])]);
+-            }
+-            let before = c.run_grouped_prefix(c.steps.len()).unwrap();
+-            assert_eq!(before.largest_group_size(), n);
+-            // Undo the first edge in reverse operand order. Every other
+-            // wire remains entangled, so one missing witness must suffice.
+-            c.steps
+-                .push(vec![Operation::new(Gate::CZ, vec![1, 0], vec![])]);
+-            let after = c.run_grouped_prefix(c.steps.len()).unwrap();
+-            assert_eq!(after.largest_group_size(), n - 1);
+-            assert_eq!(after.group_wires(1).unwrap(), &[1]);
+-            for i in 0..1u128 << n {
+-                let sign = if i & 3 == 3 { -1. } else { 1. };
+-                assert!(
+-                    (after.amplitude(i).unwrap() - before.amplitude(i).unwrap() * sign).norm()
+-                        < 1e-15
+-                );
+-            }
+-        }
+-    }
+-}

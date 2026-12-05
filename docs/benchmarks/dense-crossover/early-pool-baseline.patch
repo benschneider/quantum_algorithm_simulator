@@ -1,0 +1,316 @@
+--- a/crates/quantsim_core/src/core/grouped/dense.rs
++++ b/crates/quantsim_core/src/core/grouped/dense.rs
+@@ -18,24 +18,9 @@
+     update: impl Fn(usize, &mut [Complex64], &mut [Complex64]) + Sync,
+ ) -> f64 {
+     #[cfg(not(target_arch = "wasm32"))]
+-    if _tiles.use_ordered_pairs(values.len()) {
+-        let restore = !POSITIVE_ZEROS && values.len() < 1 << super::DENSE_FACTOR_WIRES;
+-        return super::ordered_norm::update_pairs(
+-            values, stride, min_span, _tiles, restore, update,
+-        );
++    if values.len() >= 1 << super::DENSE_FACTOR_WIRES {
++        return super::ordered_norm::update_pairs_and_sum(values, stride, min_span, _tiles, update);
+     }
+-    serial_pairs::<POSITIVE_ZEROS>(values, stride, min_span, update)
+-}
+-
+-// Isolating the serial traversal keeps its code generation independent
+-// of the extra scheduling branch (see the early-pool comparison).
+-#[cfg_attr(not(target_arch = "wasm32"), inline(never))]
+-fn serial_pairs<const POSITIVE_ZEROS: bool>(
+-    values: &mut [Complex64],
+-    stride: usize,
+-    min_span: usize,
+-    update: impl Fn(usize, &mut [Complex64], &mut [Complex64]) + Sync,
+-) -> f64 {
+     crate::core::engine::QuantumState::visit_pair_spans(values, stride, min_span, update);
+     super::mass::pair_sum::<POSITIVE_ZEROS>(values)
+ }
+--- a/crates/quantsim_core/src/core/grouped/ordered_norm.rs
++++ b/crates/quantsim_core/src/core/grouped/ordered_norm.rs
+@@ -6,7 +6,7 @@
+ 
+ // The transfer and its validation depend only on the rounded nonnegative
+ // term at each address, shared by both amplitude representations.
+-pub(super) trait Magnitude: Default + std::ops::AddAssign + Copy + Send + Sync {
++pub(super) trait Magnitude: Copy + Send + Sync {
+     fn square(self) -> f64;
+     fn bits(self) -> u64;
+     fn serial(values: &mut [Self]) -> f64;
+@@ -66,16 +66,6 @@
+     std::thread::available_parallelism().map_or(1, |n| n.get())
+ }
+ impl GateTiles {
+-    #[inline(always)]
+-    pub(super) fn use_ordered_pairs(&mut self, len: usize) -> bool {
+-        if len == 1 << super::schedule::PAIR_POOL_WIRES {
+-            self.medium_pairs_seen = self.medium_pairs_seen.saturating_add(1);
+-            super::schedule::medium_pairs(len)
+-        } else {
+-            len >= 1 << super::DENSE_FACTOR_WIRES
+-        }
+-    }
+-
+     fn update_tile(&mut self, len: usize, workers: usize) -> usize {
+         if len / TILE <= 16 * workers
+             && workers <= *self.capacity.get_or_insert_with(host_parallelism)
+@@ -287,7 +277,6 @@
+ 
+ #[derive(Default)]
+ pub(super) struct GateTiles {
+-    pub(super) medium_pairs_seen: u8,
+     capacity: Option<usize>,
+     tiles: Vec<Tile>,
+ }
+@@ -298,16 +287,14 @@
+ 
+ /// Finish each output tile's gate update and measure its mass on the same
+ /// worker, while its amplitudes are still in cache. The sums stay in address order.
+-pub(super) fn update_pairs<V: Magnitude>(
++pub(super) fn update_pairs_and_sum<V: Magnitude>(
+     values: &mut [V],
+     stride: usize,
+     min_span: usize,
+     cache: &mut GateTiles,
+-    restore: bool,
+     update: impl Fn(usize, &mut [V], &mut [V]) + Sync,
+ ) -> f64 {
+-    if !parallel_update(values.len()) && !super::schedule::medium_pairs(values.len()) {
+-        debug_assert!(!restore);
++    if !parallel_update(values.len()) {
+         crate::core::engine::QuantumState::visit_pair_spans(values, stride, min_span, update);
+         return sum(values);
+     }
+@@ -326,16 +313,6 @@
+             transfer: Transfer::Add(0.0),
+         }));
+     }
+-    // The serial small-factor fold adds +0 to each component before
+-    // squaring. Keep that convention when changing worker count.
+-    let predict = |mass: &mut Tile, tile: &mut [V]| {
+-        if restore {
+-            for z in tile.iter_mut() {
+-                *z += V::default();
+-            }
+-        }
+-        mass.predict(tile);
+-    };
+     if stride < tile_size {
+         values
+             .par_chunks_mut(tile_size)
+@@ -346,7 +323,7 @@
+                     let (lo, hi) = pair.split_at_mut(stride);
+                     update(tile_id * tile_size + i * 2 * stride, lo, hi);
+                 }
+-                predict(mass, tile);
++                mass.predict(tile);
+             });
+     } else {
+         let half_tiles = stride / tile_size;
+@@ -365,11 +342,11 @@
+                     .enumerate()
+                     .for_each(|(i, ((lo, hi), (lo_sums, hi_sums)))| {
+                         update(pair_id * 2 * stride + i * span, lo, hi);
+-                        for (tile, sum) in lo.chunks_exact_mut(tile_size).zip(lo_sums) {
+-                            predict(sum, tile);
++                        for (tile, sum) in lo.chunks_exact(tile_size).zip(lo_sums) {
++                            sum.predict(tile);
+                         }
+-                        for (tile, sum) in hi.chunks_exact_mut(tile_size).zip(hi_sums) {
+-                            predict(sum, tile);
++                        for (tile, sum) in hi.chunks_exact(tile_size).zip(hi_sums) {
++                            sum.predict(tile);
+                         }
+                     });
+             });
+@@ -565,36 +542,6 @@
+         tile.predict(&values);
+         assert!(tile.mass > 0.0);
+         assert_eq!(tile.transfer.apply(1.0), Some(1.0));
+-    }
+-
+-    #[test]
+-    fn earlier_pair_tiles_keep_small_factor_zero_signs() {
+-        let len = 1 << super::super::schedule::PAIR_POOL_WIRES;
+-        for workers in [1, 2, 3, 4, 5, 8] {
+-            let pool = rayon::ThreadPoolBuilder::new()
+-                .num_threads(workers)
+-                .build()
+-                .unwrap();
+-            pool.install(|| {
+-                let mut tiles = GateTiles::default();
+-                for stride in [1, TILE, len / 2] {
+-                    let mut v = vec![Complex64::new(-0., -0.); len];
+-                    v[len - 1].re = -1.;
+-                    let mass = super::super::dense::update_pairs_and_sum::<false>(
+-                        &mut v,
+-                        stride,
+-                        1,
+-                        &mut tiles,
+-                        |_, _, _| {},
+-                    );
+-                    assert_eq!(mass, 1.);
+-                    assert_eq!(v[len - 1].re, -1.);
+-                    assert!(v[..len - 1].iter().all(|z| z.re.to_bits() == 0));
+-                    assert!(v.iter().all(|z| z.im.to_bits() == 0));
+-                    assert_eq!(!tiles.tiles.is_empty(), (2..=4).contains(&workers));
+-                }
+-            });
+-        }
+     }
+ 
+     #[test]
+@@ -606,8 +553,8 @@
+                 .build()
+                 .unwrap();
+             pool.install(|| {
+-                for len in [min / 4, min / 2, min, PARALLEL_MIN] {
+-                    let fused = workers > 1 && len >= min / 2;
++                for len in [min / 2, min, PARALLEL_MIN] {
++                    let fused = workers > 1 && len >= min;
+                     let mut tiles = GateTiles::default();
+                     let mut values: Vec<_> = (0..len)
+                         .map(|i| Complex64::new((i % 97) as f64 / 43., -0.))
+@@ -623,9 +570,8 @@
+                             let (lo, hi) = pair.split_at_mut(stride);
+                             rotate(0, lo, hi);
+                         }
+-                        let got = update_pairs(&mut values, stride, 1, &mut tiles, false, rotate);
+-                        let tile_size = tiles.update_tile(len, workers);
+-                        assert_eq!(tiles.tiles.len(), if fused { len / tile_size } else { 0 });
++                        let got = update_pairs_and_sum(&mut values, stride, 1, &mut tiles, rotate);
++                        assert_eq!(tiles.tiles.len(), if fused { len / TILE } else { 0 });
+                         assert_eq!(got.to_bits(), accumulate(0., &expected).to_bits());
+                         let bits = |z: &Complex64| (z.re.to_bits(), z.im.to_bits());
+                         assert!(values.iter().map(bits).eq(expected.iter().map(bits)));
+@@ -646,7 +592,7 @@
+         let mut values = vec![Complex64::new(2.0f64.powi(-9), 0.0); 1 << 18];
+         let mut check = |v: &mut [Complex64], stride| {
+             let expected = accumulate(0.0, v);
+-            let got = pool.install(|| update_pairs(v, stride, 1, &mut hints, false, |_, _, _| {}));
++            let got = pool.install(|| update_pairs_and_sum(v, stride, 1, &mut hints, |_, _, _| {}));
+             assert_eq!(got.to_bits(), expected.to_bits());
+         };
+         check(&mut values, 2);
+@@ -693,12 +639,11 @@
+             }
+             for stride in [16, TILE, values.len() / 2] {
+                 let got = pool.install(|| {
+-                    update_pairs(
++                    update_pairs_and_sum(
+                         &mut values,
+                         stride,
+                         1,
+                         &mut GateTiles::default(),
+-                        false,
+                         |_, lo, hi| lo.swap_with_slice(hi),
+                     )
+                 });
+@@ -812,7 +757,7 @@
+                     let mut cache = GateTiles::default();
+                     // Switch representations with identical cache length and stale hints.
+                     let mut previous = vec![Complex64::new(1e-6, -0.125); 1 << 16];
+-                    update_pairs(&mut previous, 1, 1, &mut cache, false, |_, _, _| {});
++                    update_pairs_and_sum(&mut previous, 1, 1, &mut cache, |_, _, _| {});
+                     let mut values = vec![-0.0f64; 1 << 16];
+                     for (i, v) in values.iter_mut().enumerate().skip(2048) {
+                         *v = match i % 8192 {
+@@ -826,10 +771,13 @@
+                     }
+                     let mut baseline = values.clone();
+                     for stride in [1, 4096, 1024, 1 << 15] {
+-                        let got =
+-                            update_pairs(&mut values, stride, 1, &mut cache, false, |_, lo, hi| {
+-                                lo.swap_with_slice(hi)
+-                            });
++                        let got = update_pairs_and_sum(
++                            &mut values,
++                            stride,
++                            1,
++                            &mut cache,
++                            |_, lo, hi| lo.swap_with_slice(hi),
++                        );
+                         for chunk in baseline.chunks_exact_mut(2 * stride) {
+                             let (lo, hi) = chunk.split_at_mut(stride);
+                             lo.swap_with_slice(hi);
+@@ -903,7 +851,7 @@
+                         swap(i * 2 * stride, lo, hi);
+                     }
+                     let result =
+-                        update_pairs(&mut values, stride, min_span, &mut cache, false, swap);
++                        update_pairs_and_sum(&mut values, stride, min_span, &mut cache, swap);
+                     assert_eq!(cache.tiles.len(), values.len() / tile);
+                     assert_eq!(result.to_bits(), accumulate(0., &reference).to_bits());
+                     let bits = |x: &Complex64| (x.re.to_bits(), x.im.to_bits());
+--- a/crates/quantsim_core/src/core/grouped/real_run.rs
++++ b/crates/quantsim_core/src/core/grouped/real_run.rs
+@@ -162,9 +162,8 @@
+     tiles: &mut dense::GateTiles,
+     op: impl Fn(usize, &mut [f64], &mut [f64]) + Sync,
+ ) -> f64 {
+-    if tiles.use_ordered_pairs(x.len()) {
+-        let restore = x.len() < 1 << DENSE_FACTOR_WIRES;
+-        super::ordered_norm::update_pairs(x, stride, 1, tiles, restore, op)
++    if x.len() >= 1 << DENSE_FACTOR_WIRES {
++        super::ordered_norm::update_pairs_and_sum(x, stride, 1, tiles, op)
+     } else {
+         QuantumState::visit_pair_spans(x, stride, 1, op);
+         mass::real_sum(x)
+--- a/crates/quantsim_core/src/core/grouped/schedule.rs
++++ b/crates/quantsim_core/src/core/grouped/schedule.rs
+@@ -15,20 +15,6 @@
+         && rayon::current_num_threads() > 1
+ }
+ 
+-#[cfg(not(target_arch = "wasm32"))]
+-pub(super) const PAIR_POOL_WIRES: usize = DENSE_FACTOR_WIRES - 1;
+-
+-// At half the usual factor size, dispatch overhead limits useful concurrency.
+-#[cfg(not(target_arch = "wasm32"))]
+-fn small_pool() -> bool {
+-    matches!(rayon::current_num_threads(), 2..=4)
+-}
+-
+-#[cfg(not(target_arch = "wasm32"))]
+-pub(super) fn medium_pairs(len: usize) -> bool {
+-    len == 1 << PAIR_POOL_WIRES && rayon::current_thread_index().is_some() && small_pool()
+-}
+-
+ impl Circuit {
+     pub(super) fn evolve_grouped(
+         &self,
+@@ -38,29 +24,18 @@
+         scratch: &mut EvolutionScratch,
+     ) -> Result<(), ValidationError> {
+         #[cfg(not(target_arch = "wasm32"))]
+-        if self.num_qubits >= PAIR_POOL_WIRES {
++        if self.num_qubits >= DENSE_FACTOR_WIRES {
+             let mut columns = self.steps.iter().take(depth).enumerate();
+             // Inspect only the factors touched by this operation after any
+             // joins and splits. Finish its authored column before handing
+-            // off. One wire earlier, require repeated pair work and
+-            // enough remaining columns to amortize the handoff.
+-            scratch.tiles.medium_pairs_seen = 0;
++            // off. The decision is independent of the gate implementation.
+             let handoff = std::cell::Cell::new(false);
+-            let has_tail = std::cell::Cell::new(false);
+-            let prefix = std::iter::from_fn(|| {
+-                if handoff.get() {
+-                    return None;
+-                }
+-                let column = columns.next();
+-                has_tail.set(columns.len() >= 6);
+-                column
+-            });
++            let prefix = std::iter::from_fn(|| if handoff.get() { None } else { columns.next() });
+             self.execute_compact_columns(prefix, "Grouped", checked, |op| {
+                 state.apply(op, &self.registry, scratch)?;
+                 if op.qubits.iter().any(|&q| {
+                     state.factors[state.factor_index(q)].wires.len() >= DENSE_FACTOR_WIRES
+-                }) || (scratch.tiles.medium_pairs_seen == 2 && has_tail.get() && small_pool())
+-                {
++                }) {
+                     handoff.set(true);
+                 }
+                 Ok(())

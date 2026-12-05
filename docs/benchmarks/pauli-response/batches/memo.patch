@@ -1,0 +1,249 @@
+--- a/crates/quantsim_core/src/core/pauli_response/contract/reachable.rs
++++ b/crates/quantsim_core/src/core/pauli_response/contract/reachable.rs
+@@ -45,24 +45,23 @@
+     z: Bits,
+     start: Bits,
+     keep: Bits,
+-    pulse: usize,
+-    phase: usize,
+-    trig: Option<(Term, Term)>,
++    sin: Term,
++    cos: Term,
+     branch: bool,
+     merge: bool,
+-    closed: bool,
+ }
+ impl Step {
+-    fn weight(&self, key: Bits, anti: bool, sin: Term, cos: Term) -> Term {
+-        match (key.dot(self.s), anti) {
++    fn weight(&self, key: Bits) -> Term {
++        match (key.dot(self.s), key.dot(self.a)) {
+             (true, false) => Term::ZERO,
+             (false, false) => Term::ONE,
+-            (false, true) => cos,
+-            (true, true) => Term::new(sin.node(), sin.phase() + 2 * usize::from(key.dot(self.z))),
++            (false, true) => self.cos,
++            (true, true) => Term::new(
++                self.sin.node(),
++                self.sin.phase() + 2 * usize::from(key.dot(self.z)),
++            ),
+         }
+     }
+-    // A new coordinate flips selection and leaves commutation fixed.
+-    // Each key emits one child, plus a second iff it anticommutes.
+     fn overflow(&self, states: &[Entry], cap: usize) -> bool {
+         self.branch
+             && states.len() > cap / 2
+@@ -121,27 +120,15 @@
+                 z,
+                 start,
+                 keep: future[k + 1],
+-                pulse: perm[k],
+-                phase: 1 + f.phase(perm[k] + 1),
+-                trig: None,
++                sin: Term::new(t.push(Op::Trig(perm[k], true)), 1 + f.phase(perm[k] + 1)),
++                cos: Term::new(t.push(Op::Trig(perm[k], false)), 0),
+                 branch: !start.empty(),
+-                closed: seen.and(future[k + 1]) == Bits::unit(0),
+                 merge: seen.and(future[k + 1]) != seen,
+             });
+             seen = seen.and(future[k + 1]);
+         }
+-        let mut root = Term::new(1, f.phase(0));
+-        let (mut states, mut next) = (Vec::new(), Vec::new());
+-        // At a cut without live coordinates, every compatible history
+-        // has the same continuation. End batching there to share it.
+-        for segment in steps.split_inclusive_mut(|s| s.closed) {
+-            states.clear();
+-            states.push((Bits::unit(0), root));
+-            root = t.sweep(segment, &mut states, &mut next, MAX_ENTRIES, &mut cache)?;
+-            if root == Term::ZERO {
+-                break;
+-            }
+-        }
++        let init = (Bits::unit(0), Term::new(1, f.phase(0)));
++        let root = t.sweep(&steps, vec![init], MAX_ENTRIES, &mut cache)?;
+         t.finish(root)
+     }
+     fn charge(&mut self, n: usize) -> Result<()> {
+@@ -154,35 +141,22 @@
+     }
+     fn sweep(
+         &mut self,
+-        steps: &mut [Step],
+-        states: &mut Vec<Entry>,
+-        next: &mut Vec<Entry>,
++        steps: &[Step],
++        mut states: Vec<Entry>,
+         cap: usize,
+         cache: &mut super::Cache,
+     ) -> Result<Term> {
+-        for k in 0..steps.len() {
+-            let st = &mut steps[k];
+-            if st.overflow(states, cap) {
+-                if cap != MAX_ENTRIES {
+-                    return Err(LIMIT);
+-                }
+-                *next = Vec::new();
+-                return self.batches(&mut steps[k..], states, cache);
++        let mut next = Vec::new();
++        for (k, st) in steps.iter().enumerate() {
++            if st.overflow(&states, cap) {
++                drop(next);
++                return self.tail(&steps[k..], &states, cap, cache);
+             }
+             self.charge(states.len() * (1 + usize::from(st.branch)))?;
+-            // Preserve node order for unsplit plans. Each batch shares
+-            // the same trigonometric leaves at every parameter binding.
+-            let (sin, cos) = *st.trig.get_or_insert_with(|| {
+-                (
+-                    Term::new(self.push(Op::Trig(st.pulse, true)), st.phase),
+-                    Term::new(self.push(Op::Trig(st.pulse, false)), 0),
+-                )
+-            });
+             next.clear();
+-            for &(mut key, value) in states.iter() {
+-                let anti = key.dot(st.a);
++            for &(mut key, value) in &states {
+                 for _ in 0..=usize::from(st.branch) {
+-                    let weight = st.weight(key, anti, sin, cos);
++                    let weight = st.weight(key);
+                     if weight != Term::ZERO {
+                         next.push((key.and(st.keep), self.mul(value, weight, cache)));
+                     }
+@@ -204,44 +178,98 @@
+                 });
+                 self.charge(before - next.len())?;
+             }
+-            std::mem::swap(states, next);
++            std::mem::swap(&mut states, &mut next);
+         }
+         match states.as_slice() {
+             [(_, root)] => Ok(*root),
+             _ => Err("Pauli response invalid final boundary"),
+         }
+     }
+-    // Freeze one layer, then run each disjoint slice to completion.
+-    // Two half-size buffers take the place of the discarded output
+-    // buffer. There is no nested split or fresh work allowance.
+-    fn batches(
++    fn tail(
+         &mut self,
+-        steps: &mut [Step],
++        steps: &[Step],
+         states: &[Entry],
++        _cap: usize,
+         cache: &mut super::Cache,
+     ) -> Result<Term> {
+-        const CAP: usize = MAX_ENTRIES / 2;
+-        // One prefix can emit at most 2^peak entries before merging.
+-        // Count only newly introduced coordinates still needed at each
+-        // step. With more than 13, try one prefix and enforce CAP on
+-        // actual emissions.
+-        let mut live = Bits::default();
+-        let mut peak = 0;
+-        for step in steps.iter() {
+-            live.union(step.start);
+-            peak = peak.max(live.ones().count());
+-            live = live.and(step.keep);
++        // Evaluate the remaining product separately from each prefix.
++        // Cache exact suffixes only at cuts where a coordinate ended.
++        enum Task {
++            Visit(usize, Bits),
++            Finish(usize, Bits, [Term; 2]),
+         }
+-        let size = CAP >> peak.min(CAP.ilog2() as usize);
+-        let mut current = Vec::new();
+-        let mut next = Vec::new();
++        const SIZE: usize = 8192;
++        let slot = |k: usize, key: Bits| {
++            use std::hash::{Hash, Hasher};
++            let mut h = std::collections::hash_map::DefaultHasher::new();
++            (k, key).hash(&mut h);
++            h.finish() as usize % SIZE
++        };
++        let mut memo = vec![(usize::MAX, Bits::default(), Term::ZERO); SIZE];
++        let mut pending = Vec::with_capacity(2 * steps.len() + 1);
++        let mut vals = Vec::with_capacity(steps.len() + 1);
+         let mut root = Term::ZERO;
+-        for part in states.chunks(size) {
+-            current.clear();
+-            current.extend_from_slice(part);
+-            let v = self.sweep(steps, &mut current, &mut next, CAP, cache)?;
+-            self.charge(1)?;
+-            root = self.add(root, v, cache);
++        for &(key, prefix) in states {
++            pending.push(Task::Visit(0, key));
++            while let Some(task) = pending.pop() {
++                match task {
++                    Task::Visit(k, key) => {
++                        let Some(st) = steps.get(k) else {
++                            vals.push(Term::ONE);
++                            continue;
++                        };
++                        if k > 0 && steps[k - 1].merge {
++                            let (j, other, v) = memo[slot(k, key)];
++                            if k == j && other == key {
++                                vals.push(v);
++                                continue;
++                            }
++                        }
++                        self.charge(1 + usize::from(st.branch))?;
++                        let mut second = key;
++                        second.xor(st.start);
++                        let weights = [
++                            st.weight(key),
++                            if st.branch {
++                                st.weight(second)
++                            } else {
++                                Term::ZERO
++                            },
++                        ];
++                        pending.push(Task::Finish(k, key, weights));
++                        for (w, x) in weights.into_iter().zip([key, second]) {
++                            if w != Term::ZERO {
++                                pending.push(Task::Visit(k + 1, x.and(st.keep)));
++                            }
++                        }
++                    }
++                    Task::Finish(k, key, weights) => {
++                        let mut v = Term::ZERO;
++                        for w in weights {
++                            if w != Term::ZERO {
++                                let child = vals.pop().unwrap();
++                                if child != Term::ZERO {
++                                    if v != Term::ZERO {
++                                        self.charge(1)?;
++                                    }
++                                    let x = self.mul(w, child, cache);
++                                    v = self.add(v, x, cache);
++                                }
++                            }
++                        }
++                        if k > 0 && steps[k - 1].merge {
++                            memo[slot(k, key)] = (k, key, v);
++                        }
++                        vals.push(v);
++                    }
++                }
++            }
++            let suffix = vals.pop().unwrap();
++            if suffix != Term::ZERO {
++                self.charge(2)?;
++                let v = self.mul(prefix, suffix, cache);
++                root = self.add(root, v, cache);
++            }
+         }
+         Ok(root)
+     }
+--- a/crates/quantsim_core/src/core/pauli_response/frame.rs
++++ b/crates/quantsim_core/src/core/pauli_response/frame.rs
+@@ -2,7 +2,7 @@
+ //! Each wire stores their X and Z bits. Clifford conjugation acts on all
+ //! columns together. The two phase bits encode i^p in normal order X Z.
+ use super::{Dimensions, Gate, Pauli, Result, LIMIT, MAX_LABELS, WORDS};
+-#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
++#[derive(Clone, Copy, Default, Hash, PartialEq, Eq, PartialOrd, Ord)]
+ pub(super) struct Bits([u64; WORDS]);
+ impl Bits {
+     pub fn unit(i: usize) -> Self {

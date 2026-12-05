@@ -1,7 +1,10 @@
+mod distinct;
+mod failure;
+mod memo;
 use super::{Leaf, MAX_LEAVES, MAX_QUERIES};
 use rand::{rngs::StdRng, RngCore, SeedableRng};
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
+use std::collections::{BinaryHeap, HashMap};
 
 const MAX_RANK: usize = 20;
 pub(super) const CACHE_BYTES: usize = 32 << 20;
@@ -28,8 +31,9 @@ pub(super) struct Merge {
     pub cache: Cache,
 }
 
+#[derive(Clone)]
 struct Tensor {
-    axes: Vec<usize>,
+    axes: smallvec::SmallVec<[u16; MAX_RANK]>,
     mask: u128,
     // Peak live tensor payload during a depth-first evaluation of this subtree.
     peak: usize,
@@ -47,7 +51,7 @@ struct Projections {
     varying: u128,
     cube: bool,
     counts: HashMap<u128, usize>,
-    scratch: HashSet<u128>,
+    scratch: distinct::Scratch,
     remaining_probes: usize,
 }
 
@@ -63,7 +67,7 @@ impl Projections {
             varying,
             cube,
             counts: HashMap::new(),
-            scratch: HashSet::new(),
+            scratch: distinct::Scratch::default(),
             remaining_probes: 4 << 20,
         }
     }
@@ -86,26 +90,88 @@ impl Projections {
             return upper;
         }
         self.remaining_probes -= self.unique.len();
-        self.scratch.clear();
-        self.scratch.extend(self.unique.iter().map(|&v| v & mask));
-        let count = self.scratch.len();
+        let count = if mask == self.varying {
+            self.unique.len()
+        } else {
+            self.scratch.count(&self.unique, mask, upper)
+        };
         self.counts.insert(mask, count);
         count
     }
 }
 
-type Pair = Reverse<(usize, usize, u64, usize, usize)>;
+// Every live axis has exactly two endpoints. Storing their XOR gives the
+// other endpoint from either tensor ID and allows constant-time relabeling.
+struct Network {
+    tensors: Vec<Tensor>,
+    owners: Vec<u16>,
+    links: Vec<(usize, usize, usize)>,
+}
+impl Network {
+    fn new(leaves: &[Leaf]) -> Option<Self> {
+        const EMPTY: u16 = u16::MAX;
+        let mut owners = vec![EMPTY; 2 * MAX_LEAVES];
+        let mut seen = vec![false; owners.len()];
+        let mut tensors = Vec::with_capacity(leaves.len());
+        let mut links: Vec<(usize, usize, usize)> = Vec::new();
+        let mut end = 0;
+        for (j, leaf) in leaves.iter().enumerate() {
+            let start = links.len();
+            let mut axes = smallvec::SmallVec::new();
+            for &edge in &leaf.axes {
+                let owner = owners.get_mut(edge)?;
+                end = end.max(edge + 1);
+                if *owner == EMPTY {
+                    *owner = j as u16;
+                } else {
+                    let i = *owner as usize;
+                    if seen[edge] || i == j {
+                        return None;
+                    }
+                    seen[edge] = true;
+                    *owner ^= j as u16;
+                    if let Some(link) = links[start..].iter_mut().find(|x| x.0 == i) {
+                        link.2 += 1;
+                    } else {
+                        // First encounters set the original RNG draw order.
+                        links.push((i, j, 1));
+                    }
+                }
+                axes.push(edge as u16);
+            }
+            tensors.push(Tensor {
+                axes,
+                mask: leaf.mask,
+                peak: COMPLEX_BYTES << leaf.axes.len(),
+                height: 0,
+            });
+        }
+        owners.truncate(end);
+        if owners.iter().zip(seen).any(|(&o, s)| o != EMPTY && !s) {
+            return None;
+        }
+        Some(Self {
+            owners,
+            tensors,
+            links,
+        })
+    }
+}
+
+// Priority <= 2*40 + 4*12 + 40, work exponent <= 40,
+// node ID < 2*MAX_LEAVES. The tuple order is unchanged.
+type Pair = Reverse<(u8, u8, u64, u16, u16)>;
 
 #[derive(Clone, Copy)]
 enum Priority {
     OutputRank,
     ShrinkInput,
     WorkPerInput,
+    RelativeGrowth,
 }
 
 fn candidate(
-    i: usize,
-    j: usize,
+    (i, j, shared): (usize, usize, usize),
     tensors: &[Tensor],
     penalty: usize,
     batch_bits: usize,
@@ -113,11 +179,13 @@ fn candidate(
     rng: &mut StdRng,
 ) -> Pair {
     let (a, b) = (&tensors[i], &tensors[j]);
-    let shared = a.axes.iter().filter(|edge| b.axes.contains(edge)).count();
     let rank = a.axes.len() + b.axes.len() - 2 * shared;
     let keys = batch_bits.min((a.mask | b.mask).count_ones() as usize);
     let largest = a.axes.len().max(b.axes.len());
     let extra = match priority {
+        // Twice the log₂ growth relative to the larger input, offset
+        // by a constant for unsigned priorities. Scale the key cost too.
+        Priority::RelativeGrowth => 2 * (MAX_RANK - largest) + penalty * keys,
         Priority::OutputRank => 0,
         // Prefer retiring a larger operand when multiple outputs are small.
         Priority::ShrinkInput => MAX_RANK - largest,
@@ -126,80 +194,57 @@ fn candidate(
         Priority::WorkPerInput => rank + shared - largest,
     };
     Reverse((
-        2 * rank + penalty * keys + extra,
-        rank + shared,
+        (2 * rank + penalty * keys + extra) as u8,
+        (rank + shared) as u8,
         rng.next_u64(),
-        i,
-        j,
+        i as u16,
+        j as u16,
     ))
 }
 
 fn order(
-    leaves: &[Leaf],
+    network: &Network,
     count: usize,
     seed: u64,
     priority: Priority,
     projections: &mut Projections,
+    cutoff: f64,
 ) -> Option<(f64, Vec<Merge>, usize)> {
+    let leaves = &network.tensors;
     let batch_bits = (usize::BITS - (count - 1).leading_zeros()) as usize;
     let penalty = seed as usize % 3;
     let mut rng = StdRng::seed_from_u64(seed);
-    let mut tensors: Vec<_> = leaves
+    let mut tensors = Vec::with_capacity(2 * leaves.len());
+    tensors.extend_from_slice(leaves);
+    let mut owners = network.owners.clone();
+    let mut queue: BinaryHeap<_> = network
+        .links
         .iter()
-        .map(|leaf| Tensor {
-            axes: leaf.axes.clone(),
-            mask: leaf.mask,
-            peak: COMPLEX_BYTES << leaf.axes.len(),
-            height: 0,
-        })
+        .map(|&link| candidate(link, &tensors, penalty, batch_bits, priority, &mut rng))
         .collect();
-    let mut neighbors = vec![BTreeSet::new(); leaves.len()];
-    let mut queue = BinaryHeap::new();
-    let mut owners: HashMap<usize, usize> = HashMap::new();
-    for (j, leaf) in leaves.iter().enumerate() {
-        for edge in &leaf.axes {
-            if let Some(i) = owners.remove(edge) {
-                if neighbors[j].insert(i) {
-                    neighbors[i].insert(j);
-                    queue.push(candidate(
-                        i, j, &tensors, penalty, batch_bits, priority, &mut rng,
-                    ));
-                }
-            } else {
-                owners.insert(*edge, j);
-            }
-        }
-    }
-    if !owners.is_empty() {
-        return None;
-    }
-
     let mut active = vec![true; leaves.len()];
     let mut merges = Vec::with_capacity(leaves.len() - 1);
     let mut cache_candidates = Vec::new();
     let mut keys = Vec::new();
     let mut costs = Vec::new();
     for step in 0..leaves.len() - 1 {
-        let (i, j) = loop {
-            if let Some(Reverse((_, _, _, i, j))) = queue.pop() {
+        let (i, j, rank) = loop {
+            if let Some(Reverse((_, work, _, i, j))) = queue.pop() {
+                let (i, j) = (i as usize, j as usize);
                 if active[i] && active[j] {
-                    break (i, j);
+                    break (
+                        i,
+                        j,
+                        2 * work as usize - tensors[i].axes.len() - tensors[j].axes.len(),
+                    );
                 }
             } else {
                 // Different connected components have contracted to scalars.
                 let mut roots = (0..active.len()).filter(|&id| active[id]);
-                break (roots.next()?, roots.next()?);
+                break (roots.next()?, roots.next()?, 0);
             }
         };
         let (a, b) = (&tensors[i], &tensors[j]);
-        let axes: Vec<_> = a
-            .axes
-            .iter()
-            .filter(|e| !b.axes.contains(e))
-            .chain(b.axes.iter().filter(|e| !a.axes.contains(e)))
-            .copied()
-            .collect();
-        let rank = axes.len();
         let height = 1 + a.height.max(b.height);
         if rank > MAX_RANK || height > 128 {
             return None;
@@ -232,11 +277,25 @@ fn order(
         merges.push(Merge {
             left: i,
             right: j,
-            axes: axes.clone(),
+            axes: Vec::new(),
             mask,
             cache: Cache::None,
         });
         let k = tensors.len();
+        let mut axes = smallvec::SmallVec::new();
+        let mut adjacent = [0u16; MAX_RANK];
+        for (id, partner) in [(i, j), (j, i)] {
+            for &edge in &tensors[id].axes {
+                let owner = &mut owners[edge as usize];
+                let other = *owner ^ id as u16;
+                if other != partner as u16 {
+                    *owner = other ^ k as u16;
+                    adjacent[axes.len()] = other;
+                    axes.push(edge);
+                }
+            }
+        }
+        debug_assert_eq!(axes.len(), rank);
         tensors.push(Tensor {
             axes,
             mask,
@@ -246,19 +305,19 @@ fn order(
         active[i] = false;
         active[j] = false;
         active.push(true);
-        let mut adjacent = std::mem::take(&mut neighbors[i]);
-        adjacent.append(&mut neighbors[j]);
-        adjacent.remove(&i);
-        adjacent.remove(&j);
-        for &other in &adjacent {
-            neighbors[other].remove(&i);
-            neighbors[other].remove(&j);
-            neighbors[other].insert(k);
+        // The old ordered neighbor set assigned random tie breakers in
+        // ascending ID order. Repeated endpoints count shared axes.
+        adjacent[..rank].sort_unstable();
+        for run in adjacent[..rank].chunk_by(|x, y| x == y) {
             queue.push(candidate(
-                other, k, &tensors, penalty, batch_bits, priority, &mut rng,
+                (run[0] as usize, k, run.len()),
+                &tensors,
+                penalty,
+                batch_bits,
+                priority,
+                &mut rng,
             ));
         }
-        neighbors.push(adjacent);
     }
     if !tensors.last()?.axes.is_empty() {
         return None;
@@ -311,55 +370,221 @@ fn order(
             score += calls as f64 * costs[i];
         }
     }
+    if score < cutoff {
+        for (m, t) in merges.iter_mut().zip(&tensors[leaves.len()..]) {
+            m.axes = t.axes.iter().map(|&e| e as usize).collect();
+        }
+    }
     Some((score, merges, tensors.last()?.peak))
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Decline {
+    Structure,
+    Cost { spent_ns: f64 },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Pass {
+    Original,
+    Reduced { spent_ns: f64 },
+    Pinned { spent_ns: f64 },
+}
+
+impl Pass {
+    fn spent(self) -> f64 {
+        match self {
+            Self::Original => 0.,
+            Self::Reduced { spent_ns } | Self::Pinned { spent_ns } => spent_ns,
+        }
+    }
+
+    fn exhausted(self, attempt: usize, ns_per_tree: f64, cutoff: f64, accepted: bool) -> bool {
+        let next = self.spent() + (attempt + 1) as f64 * ns_per_tree;
+        match self {
+            // No minimum on the final pass. Charge all preceding attempts.
+            Self::Pinned { .. } => next > 0.04 * cutoff,
+            // Preserve the incumbent returned by the original twelve-order retry.
+            Self::Reduced { .. } if attempt == 12 && accepted => true,
+            _ => attempt >= 12 && next > 0.02 * cutoff,
+        }
+    }
+}
+
+#[cfg(test)]
 pub(super) fn select(
     leaves: &[Leaf],
     addresses: &[u128],
     budget: f64,
-) -> Option<(Vec<Merge>, usize)> {
+) -> Option<(std::rc::Rc<[Merge]>, usize)> {
+    search(leaves, addresses, budget, Pass::Original).ok()
+}
+
+pub(super) fn search(
+    leaves: &[Leaf],
+    addresses: &[u128],
+    budget: f64,
+    pass: Pass,
+) -> memo::Decision {
     if leaves.is_empty()
         || leaves.len() > MAX_LEAVES
         || addresses.is_empty()
         || addresses.len() > MAX_QUERIES
         || leaves.iter().any(|leaf| leaf.axes.len() > MAX_RANK)
     {
-        return None;
+        return Err(Decline::Structure);
+    }
+    // Before the first successful order, the budget fixes the attempt
+    // count. A structural failure is independent of address projections.
+    // Measured searches with the index counter take about 0.5–1 μs per
+    // leaf per order on the reference host. At 1 μs, a 2% allowance
+    // preserves the old 4% test at 2 μs for the first two passes.
+    let ns_per_tree = 1_000.0 * leaves.len() as f64;
+    let original = matches!(pass, Pass::Original);
+    let pinned = matches!(pass, Pass::Pinned { .. });
+    let minimum = if pinned { 0 } else { 12 };
+    let attempts = (minimum..96)
+        .find(|&i| pass.exhausted(i, ns_per_tree, budget, false))
+        .unwrap_or(96);
+    let bits = usize::BITS - (addresses.len() - 1).leading_zeros();
+    if original && failure::known(leaves, bits, attempts) {
+        return Err(Decline::Structure);
     }
     let mut projections = Projections::new(addresses);
+    if let Some(decision) = memo::get(leaves, &projections, addresses.len(), pass, budget) {
+        return decision;
+    }
+    let network = Network::new(leaves).ok_or(Decline::Structure)?;
+    let mut completed = false;
     let mut best = None;
     let mut cutoff = budget;
-    // A candidate tree costs roughly 2 us per leaf on the reference CPU.
-    // Keep the search deterministic and spend at most ~4% of the estimated
-    // incumbent time on extra candidates, with an absolute ceiling.
-    let ns_per_tree = 2_000.0 * leaves.len() as f64;
     let priorities = [
         Priority::OutputRank,
         Priority::ShrinkInput,
         Priority::WorkPerInput,
+        Priority::RelativeGrowth,
     ];
-    for attempt in 0..96 {
-        if attempt >= 12 && (attempt + 1) as f64 * ns_per_tree > 0.04 * cutoff {
+    let priorities = if pinned {
+        &priorities[..]
+    } else {
+        &priorities[..3]
+    };
+    for attempt in 0..attempts {
+        if pass.exhausted(attempt, ns_per_tree, cutoff, best.is_some()) {
             break;
         }
-        let priority = priorities[attempt % priorities.len()];
-        let seed = (attempt / priorities.len()) as u64;
-        if let Some((score, plan, peak)) =
-            order(leaves, addresses.len(), seed, priority, &mut projections)
-        {
+        let (priority, seed) = if matches!(pass, Pass::Reduced { .. }) {
+            (Priority::RelativeGrowth, attempt as u64)
+        } else {
+            (
+                priorities[attempt % priorities.len()],
+                (attempt / priorities.len()) as u64,
+            )
+        };
+        if let Some((score, plan, peak)) = order(
+            &network,
+            addresses.len(),
+            seed,
+            priority,
+            &mut projections,
+            cutoff,
+        ) {
+            completed = true;
             if score < cutoff {
                 cutoff = score;
                 best = Some((plan, peak));
             }
         }
     }
-    best
+    if !completed && original {
+        failure::remember(leaves, bits, attempts);
+    }
+    let decision = best.map(|(m, peak)| (m.into(), peak)).ok_or(if completed {
+        // When no order beats the budget, no early break can occur.
+        Decline::Cost {
+            spent_ns: pass.spent() + attempts as f64 * ns_per_tree,
+        }
+    } else {
+        Decline::Structure
+    });
+    if completed || !original {
+        memo::remember(
+            leaves,
+            projections,
+            addresses.len(),
+            pass,
+            budget,
+            &decision,
+        );
+    }
+    decision
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinned_search_has_no_minimum_and_charges_both_prior_searches() {
+        let pass = Pass::Pinned { spent_ns: 96.0 };
+        assert!(pass.exhausted(0, 5.0, 2500.0, false));
+        assert!(!pass.exhausted(0, 4.0, 2500.0, false));
+        assert!(pass.exhausted(1, 4.0, 2500.0, false));
+        assert!(pass.exhausted(0, 4.0, 2499.0, true));
+    }
+
+    #[test]
+    fn reduced_search_charges_prior_orders_and_preserves_accepted_plans() {
+        let pass = Pass::Reduced { spent_ns: 80.0 };
+        // The minimum of twelve orders is preserved even without spare budget.
+        assert!(!pass.exhausted(11, 2.0, 100.0, false));
+        assert!(pass.exhausted(12, 2.0, 100.0, false));
+        // 2% of 6000 = 120, exactly enough for 20 further orders.
+        assert!(!pass.exhausted(19, 2.0, 6000.0, false));
+        assert!(pass.exhausted(20, 2.0, 6000.0, false));
+        assert!(!Pass::Original.exhausted(20, 2.0, 6000.0, false));
+        // Both the original successful retry and a lowered cutoff stop expansion.
+        assert!(pass.exhausted(12, 2.0, 6000.0, true));
+        assert!(pass.exhausted(16, 2.0, 5200.0, true));
+    }
+
+    #[test]
+    fn parallel_edges_and_disconnected_roots_keep_axis_order() {
+        let leaf = |axes| Leaf {
+            axes,
+            mask: 0,
+            values: vec![],
+        };
+        let leaves = [
+            leaf(vec![0, 7, 3, 1]),
+            leaf(vec![7, 0, 8]),
+            leaf(vec![3, 6]),
+            leaf(vec![6, 1, 8]),
+            leaf(vec![]),
+        ];
+        let (plan, _) = select(&leaves, &[0, 1], f64::MAX).unwrap();
+        let mut axes: Vec<_> = leaves.iter().map(|l| l.axes.clone()).collect();
+        for m in plan.iter() {
+            let (a, b) = (&axes[m.left], &axes[m.right]);
+            let expected: Vec<_> = a
+                .iter()
+                .filter(|e| !b.contains(e))
+                .chain(b.iter().filter(|e| !a.contains(e)))
+                .copied()
+                .collect();
+            assert_eq!(m.axes, expected);
+            axes.push(expected);
+        }
+        assert!(axes.last().unwrap().is_empty());
+        for bad in [
+            vec![leaf(vec![0])],
+            vec![leaf(vec![0, 0])],
+            vec![leaf(vec![0]), leaf(vec![0]), leaf(vec![0])],
+            vec![leaf(vec![usize::MAX])],
+        ] {
+            assert!(Network::new(&bad).is_none());
+        }
+    }
 
     #[test]
     fn projection_counts_cover_irregular_batches_subcubes_and_duplicates() {

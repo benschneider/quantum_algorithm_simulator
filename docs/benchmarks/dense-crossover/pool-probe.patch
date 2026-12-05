@@ -1,0 +1,78 @@
+--- a/crates/quantsim_core/src/core/grouped/ordered_norm.rs
++++ b/crates/quantsim_core/src/core/grouped/ordered_norm.rs
+@@ -194,7 +194,17 @@
+ pub(super) struct GateTiles {
+     tiles: Vec<Tile>,
+     pub(super) parallel_pair: bool,
++    times: [u64; 4],
++    gates: usize,
+ }
++impl Drop for GateTiles {
++    fn drop(&mut self) {
++        if self.gates != 0 {
++            let [a, b, c, d] = self.times;
++            eprintln!("{},{a},{b},{c},{d}", self.gates);
++        }
++    }
++}
+ 
+ pub(super) fn uses_parallel_tiles(len: usize) -> bool {
+     len >= PARALLEL_MIN && rayon::current_num_threads() >= 4
+@@ -210,7 +220,7 @@
+     update: impl Fn(usize, &mut [Complex64], &mut [Complex64]) + Sync,
+ ) -> f64 {
+     let eligible =
+-        values.len() >= (1 << super::DENSE_FACTOR_WIRES) && rayon::current_num_threads() >= 4;
++        values.len() >= (1 << super::DENSE_FACTOR_WIRES) && rayon::current_num_threads() >= 2;
+     cache.parallel_pair |= eligible;
+     // For medium factors, fuse the update and reduction only when
+     // distributing work from within the pool. Keep the first external
+@@ -220,6 +230,7 @@
+         return sum(values);
+     }
+ 
++    let t0 = std::time::Instant::now();
+     let count = values.len() / TILE;
+     // Reuse the previous output prefix at this address as the next exponent
+     // estimate. Even a different factor of the same size is safe: the new
+@@ -271,6 +282,7 @@
+                     });
+             });
+     }
++    let t1 = std::time::Instant::now();
+     let mut prefix = 0.0;
+     let mut repairs = Vec::new();
+     for (i, tile) in sums.iter_mut().enumerate() {
+@@ -290,17 +302,30 @@
+             repairs.push((i, start, tile));
+         }
+     }
++    let t2 = std::time::Instant::now();
+     repairs.into_par_iter().for_each(|(i, start, tile)| {
+         tile.transfer = Transfer::measure(start, tile.mass, &values[i * TILE..(i + 1) * TILE]);
+     });
+-    sums.iter_mut()
++    let t3 = std::time::Instant::now();
++    let result = sums
++        .iter_mut()
+         .zip(values.chunks_mut(TILE))
+         .fold(0.0, |acc, (tile, chunk)| {
+             tile.previous_prefix = acc;
+             tile.transfer
+                 .apply(acc)
+                 .unwrap_or_else(|| super::mass::resume_ordered_sum(acc, chunk))
+-        })
++        });
++    let t4 = std::time::Instant::now();
++    cache.gates += 1;
++    for (sum, t) in cache
++        .times
++        .iter_mut()
++        .zip([t1 - t0, t2 - t1, t3 - t2, t4 - t3])
++    {
++        *sum += t.as_nanos() as u64;
++    }
++    result
+ }
+ 
+ fn from_tile_sums(values: &[Complex64], sums: Vec<f64>) -> f64 {

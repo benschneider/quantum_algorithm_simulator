@@ -19,16 +19,21 @@ def orbitals(geminal):
     return vectors[:, np.argsort(-abs(values), kind="stable")]
 
 
+def branch_angles(target):
+    wires = (len(target) - 1).bit_length()
+    for t in reversed(range(wires)):
+        branches = target.reshape(-1, 2, 1 << t)
+        pairs = np.linalg.norm(branches, axis=2) if t else branches[:, :, 0]
+        yield 2 * np.arctan2(pairs[:, 1], pairs[:, 0])
+
+
 def encode(c):
     # Balanced real amplitude preparation on a binary index of doubly occupied
     # orbitals. Implement each multiplexed Ry using Gray-code CX controls.
     wires = (len(c) - 1).bit_length()
     target = np.pad(c, (0, (1 << wires) - len(c)))
     gates = []
-    for t in reversed(range(wires)):
-        branches = target.reshape(-1, 2, 1 << t)
-        pairs = np.linalg.norm(branches, axis=2) if t else branches[:, :, 0]
-        angles = 2 * np.arctan2(pairs[:, 1], pairs[:, 0])
+    for t, angles in zip(reversed(range(wires)), branch_angles(target), strict=True):
         count = len(angles)
         for j in range(count):
             gray = j ^ (j >> 1)

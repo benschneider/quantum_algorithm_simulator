@@ -1,0 +1,234 @@
+--- a/crates/quantsim_core/src/core/pauli_response/contract/reachable.rs
++++ b/crates/quantsim_core/src/core/pauli_response/contract/reachable.rs
+@@ -38,38 +38,6 @@
+     perm
+ }
+ 
+-type Entry = (Bits, Term);
+-struct Step {
+-    s: Bits,
+-    a: Bits,
+-    z: Bits,
+-    start: Bits,
+-    keep: Bits,
+-    pulse: usize,
+-    phase: usize,
+-    trig: Option<(Term, Term)>,
+-    branch: bool,
+-    merge: bool,
+-    closed: bool,
+-}
+-impl Step {
+-    fn weight(&self, key: Bits, anti: bool, sin: Term, cos: Term) -> Term {
+-        match (key.dot(self.s), anti) {
+-            (true, false) => Term::ZERO,
+-            (false, false) => Term::ONE,
+-            (false, true) => cos,
+-            (true, true) => Term::new(sin.node(), sin.phase() + 2 * usize::from(key.dot(self.z))),
+-        }
+-    }
+-    // A new coordinate flips selection and leaves commutation fixed.
+-    // Each key emits one child, plus a second iff it anticommutes.
+-    fn overflow(&self, states: &[Entry], cap: usize) -> bool {
+-        self.branch
+-            && states.len() > cap / 2
+-            && states.len() + states.iter().filter(|(key, _)| key.dot(self.a)).count() > cap
+-    }
+-}
+-
+ impl Tape {
+     pub(in super::super) fn reachable(
+         f: &Frame,
+@@ -105,7 +73,8 @@
+         let mut seen = Bits::unit(0);
+         let mut t = Self::empty();
+         let mut cache = Box::new([0; 1 << CACHE_BITS]);
+-        let mut steps = Vec::new();
++        let mut states = vec![(Bits::unit(0), Term::new(1, f.phase(0)))];
++        let mut next = Vec::new();
+         for (k, &[s, a, z]) in forms.as_chunks::<3>().0.iter().enumerate() {
+             // Each new coordinate starts at a distinct selection bit.
+             // The other two forms depend on earlier selections only.
+@@ -115,134 +84,59 @@
+                 return Err("Pauli response invalid prefix basis");
+             }
+             seen.union(start);
+-            steps.push(Step {
+-                s,
+-                a,
+-                z,
+-                start,
+-                keep: future[k + 1],
+-                pulse: perm[k],
+-                phase: 1 + f.phase(perm[k] + 1),
+-                trig: None,
+-                branch: !start.empty(),
+-                closed: seen.and(future[k + 1]) == Bits::unit(0),
+-                merge: seen.and(future[k + 1]) != seen,
+-            });
+-            seen = seen.and(future[k + 1]);
+-        }
+-        let mut root = Term::new(1, f.phase(0));
+-        let (mut states, mut next) = (Vec::new(), Vec::new());
+-        // At a cut without live coordinates, every compatible history
+-        // has the same continuation. End batching there to share it.
+-        for segment in steps.split_inclusive_mut(|s| s.closed) {
+-            states.clear();
+-            states.push((Bits::unit(0), root));
+-            root = t.sweep(segment, &mut states, &mut next, MAX_ENTRIES, &mut cache)?;
+-            if root == Term::ZERO {
+-                break;
++            let branches = if start.empty() { 1 } else { 2 };
++            let sin = Term::new(t.push(Op::Trig(perm[k], true)), 0);
++            let cos = Term::new(t.push(Op::Trig(perm[k], false)), 0);
++            let phase = 1 + f.phase(perm[k] + 1);
++            t.work += states.len() * branches;
++            if t.work > MAX_WORK {
++                return Err(LIMIT);
+             }
+-        }
+-        t.finish(root)
+-    }
+-    fn charge(&mut self, n: usize) -> Result<()> {
+-        self.work += n;
+-        if self.work > MAX_WORK {
+-            Err(LIMIT)
+-        } else {
+-            Ok(())
+-        }
+-    }
+-    fn sweep(
+-        &mut self,
+-        steps: &mut [Step],
+-        states: &mut Vec<Entry>,
+-        next: &mut Vec<Entry>,
+-        cap: usize,
+-        cache: &mut super::Cache,
+-    ) -> Result<Term> {
+-        for k in 0..steps.len() {
+-            let st = &mut steps[k];
+-            if st.overflow(states, cap) {
+-                if cap != MAX_ENTRIES {
+-                    return Err(LIMIT);
+-                }
+-                *next = Vec::new();
+-                return self.batches(&mut steps[k..], states, cache);
+-            }
+-            self.charge(states.len() * (1 + usize::from(st.branch)))?;
+-            // Preserve node order for unsplit plans. Each batch shares
+-            // the same trigonometric leaves at every parameter binding.
+-            let (sin, cos) = *st.trig.get_or_insert_with(|| {
+-                (
+-                    Term::new(self.push(Op::Trig(st.pulse, true)), st.phase),
+-                    Term::new(self.push(Op::Trig(st.pulse, false)), 0),
+-                )
+-            });
+             next.clear();
+-            for &(mut key, value) in states.iter() {
+-                let anti = key.dot(st.a);
+-                for _ in 0..=usize::from(st.branch) {
+-                    let weight = st.weight(key, anti, sin, cos);
++            for &(mut key, value) in &states {
++                let anti = key.dot(a);
++                for _ in 0..branches {
++                    let weight = match (key.dot(s), anti) {
++                        (true, false) => Term::ZERO,
++                        (false, false) => Term::ONE,
++                        (false, true) => cos,
++                        (true, true) => Term::new(sin.node(), phase + 2 * usize::from(key.dot(z))),
++                    };
+                     if weight != Term::ZERO {
+-                        next.push((key.and(st.keep), self.mul(value, weight, cache)));
++                        if next.len() >= MAX_ENTRIES {
++                            return Err(LIMIT);
++                        }
++                        next.push((key.and(future[k + 1]), t.mul(value, weight, &mut cache)));
+                     }
+-                    key.xor(st.start);
++                    key.xor(start);
+                 }
+             }
+             if next.is_empty() {
+-                return Ok(Term::ZERO);
++                return t.finish(Term::ZERO);
+             }
+-            if st.merge {
++            // Once an assignment has had its last effect, its two
++            // values can contribute to the same remaining calculation.
++            if seen.and(future[k + 1]) != seen {
+                 let before = next.len();
+                 next.sort_unstable_by_key(|&(key, _)| key);
+                 next.dedup_by(|later, earlier| {
+                     if later.0 != earlier.0 {
+                         return false;
+                     }
+-                    earlier.1 = self.add(earlier.1, later.1, cache);
++                    earlier.1 = t.add(earlier.1, later.1, &mut cache);
+                     true
+                 });
+-                self.charge(before - next.len())?;
++                t.work += before - next.len();
++                if t.work > MAX_WORK {
++                    return Err(LIMIT);
++                }
++                seen = seen.and(future[k + 1]);
+             }
+-            std::mem::swap(states, next);
++            std::mem::swap(&mut states, &mut next);
+         }
+         match states.as_slice() {
+-            [(_, root)] => Ok(*root),
++            [(_, root)] => t.finish(*root),
+             _ => Err("Pauli response invalid final boundary"),
+         }
+     }
+-    // Freeze one layer, then run each disjoint slice to completion.
+-    // Two half-size buffers take the place of the discarded output
+-    // buffer. There is no nested split or fresh work allowance.
+-    fn batches(
+-        &mut self,
+-        steps: &mut [Step],
+-        states: &[Entry],
+-        cache: &mut super::Cache,
+-    ) -> Result<Term> {
+-        const CAP: usize = MAX_ENTRIES / 2;
+-        // One prefix can emit at most 2^peak entries before merging.
+-        // Count only newly introduced coordinates still needed at each
+-        // step. With more than 13, try one prefix and enforce CAP on
+-        // actual emissions.
+-        let mut live = Bits::default();
+-        let mut peak = 0;
+-        for step in steps.iter() {
+-            live.union(step.start);
+-            peak = peak.max(live.ones().count());
+-            live = live.and(step.keep);
+-        }
+-        let size = CAP >> peak.min(CAP.ilog2() as usize);
+-        let mut current = Vec::new();
+-        let mut next = Vec::new();
+-        let mut root = Term::ZERO;
+-        for part in states.chunks(size) {
+-            current.clear();
+-            current.extend_from_slice(part);
+-            let v = self.sweep(steps, &mut current, &mut next, CAP, cache)?;
+-            self.charge(1)?;
+-            root = self.add(root, v, cache);
+-        }
+-        Ok(root)
+-    }
+ }
+--- a/crates/quantsim_core/src/core/pauli_response.rs
++++ b/crates/quantsim_core/src/core/pauli_response.rs
+@@ -89,10 +89,8 @@
+     /// <=2^19 table visits weighted by factors). Try a minimal span basis
+     /// only when earlier plans fail and enumeration exceeds its budget.
+     /// If all three fail and enumeration is too large, try a sparse
+-    /// sweep using two buffers of up to 2^14 entries each. If a layer
+-    /// overflows, freeze its input and process disjoint batches through
+-    /// the next cut with no live coordinates, using two half-size buffers.
+-    /// The sweep shares one 2^19 transition and merge budget across batches.
++    /// sweep capped at 2^14 entries per layer before merging and
++    /// 2^19 candidate transitions plus merges.
+     /// Explicit enumeration requires at most 16
+     /// free bits and (active+1)*2^free <= 2^22. Inconsistent systems
+     /// represent an identically zero expectation and gradient.

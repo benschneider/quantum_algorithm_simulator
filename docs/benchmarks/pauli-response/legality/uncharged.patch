@@ -1,0 +1,23 @@
+--- a/crates/quantsim_core/src/core/pauli_response/contract/reachable.rs
++++ b/crates/quantsim_core/src/core/pauli_response/contract/reachable.rs
+@@ -267,17 +267,9 @@
+                 let anti = key.dot(st.a);
+                 for _ in 0..=usize::from(st.branch) {
+                     let weight = st.weight(key, anti, sin, cos);
+-                    let mut ok = weight != Term::ZERO;
+-                    if ok {
+-                        for &(s, a) in &st.checks {
+-                            self.charge(1)?;
+-                            if key.dot(s) && !key.dot(a) {
+-                                ok = false;
+-                                break;
+-                            }
+-                        }
+-                    }
+-                    if ok {
++                    if weight != Term::ZERO
++                        && !st.checks.iter().any(|&(s, a)| key.dot(s) && !key.dot(a))
++                    {
+                         next.push((key.and(st.keep), self.mul(value, weight, cache)));
+                     }
+                     key.xor(st.start);

@@ -1,5 +1,7 @@
 # Native grouped evolution after 0.4.5
 
+The [two-column separability check](../dense-crossover/split-minors.md) later replaced the phase quadrant probe measured here.
+
 On the Apple M1 Max, the grouped route used 31–33% less time on three seeded 22-qubit long-range circuits with one worker. Its full double-precision state, wire order, probabilities and ordered shots matched the tagged release. The comparison uses Quantsim 0.4.5 (`8903fb8`), the working core, Qulacs 0.6.14, Qiskit Aer 0.18.4 and MQT DDSIM 2.7.0. Measured December 3, 2026. [Previous comparison](../comparison-0.4.5/README.md)
 
 ## Rotations and CX

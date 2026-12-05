@@ -1,0 +1,89 @@
+--- a/crates/quantsim_core/src/core/pauli_response/contract/reachable.rs
++++ b/crates/quantsim_core/src/core/pauli_response/contract/reachable.rs
+@@ -5,6 +5,30 @@
+ use super::super::span;
+ use super::{Bits, Frame, Op, Result, Tape, Term, CACHE_BITS, LIMIT, MAX_WORK};
+ 
++#[derive(Default)]
++struct Profile {
++    splits: usize,
++    chunks: usize,
++    peak: usize,
++    held: usize,
++    work: usize,
++    scans: usize,
++}
++thread_local! {static LOG:std::cell::RefCell<Profile>=Default::default();}
++fn log(f: impl FnOnce(&mut Profile)) {
++    LOG.with(|v| f(&mut v.borrow_mut()));
++}
++struct Report;
++impl Drop for Report {
++    fn drop(&mut self) {
++        log(|p| {
++            eprintln!(
++                "batch {} {} {} {} {}",
++                p.splits, p.chunks, p.peak, p.work, p.scans
++            )
++        });
++    }
++}
+ const MAX_ENTRIES: usize = 1 << 14;
+ 
+ // Keep factors with connected selection dependencies together. The
+@@ -77,6 +101,8 @@
+         basis: &[Bits],
+         zx: &[Bits],
+     ) -> Result<Self> {
++        log(|p| *p = Profile::default());
++        let _report = Report;
+         let mut factors = Vec::with_capacity(f.anti.len());
+         let mut past = Bits::unit(0);
+         for (k, &a) in f.anti.iter().enumerate() {
+@@ -146,6 +172,7 @@
+     }
+     fn charge(&mut self, n: usize) -> Result<()> {
+         self.work += n;
++        log(|p| p.work = self.work);
+         if self.work > MAX_WORK {
+             Err(LIMIT)
+         } else {
+@@ -162,12 +189,21 @@
+     ) -> Result<Term> {
+         for k in 0..steps.len() {
+             let st = &mut steps[k];
++            if st.branch && states.len() > cap / 2 {
++                log(|p| p.scans += states.len());
++            }
+             if st.overflow(states, cap) {
+                 if cap != MAX_ENTRIES {
+                     return Err(LIMIT);
+                 }
+                 *next = Vec::new();
+-                return self.batches(&mut steps[k..], states, cache);
++                log(|p| {
++                    p.splits += 1;
++                    p.held = states.capacity();
++                });
++                let result = self.batches(&mut steps[k..], states, cache);
++                log(|p| p.held = 0);
++                return result;
+             }
+             self.charge(states.len() * (1 + usize::from(st.branch)))?;
+             // Preserve node order for unsplit plans. Each batch shares
+@@ -189,6 +225,7 @@
+                     key.xor(st.start);
+                 }
+             }
++            log(|p| p.peak = p.peak.max(p.held + states.capacity() + next.capacity()));
+             if next.is_empty() {
+                 return Ok(Term::ZERO);
+             }
+@@ -237,6 +274,7 @@
+         let mut next = Vec::new();
+         let mut root = Term::ZERO;
+         for part in states.chunks(size) {
++            log(|p| p.chunks += 1);
+             current.clear();
+             current.extend_from_slice(part);
+             let v = self.sweep(steps, &mut current, &mut next, CAP, cache)?;

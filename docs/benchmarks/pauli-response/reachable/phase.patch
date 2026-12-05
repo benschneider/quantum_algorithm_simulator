@@ -1,0 +1,15 @@
+--- a/crates/quantsim_core/src/core/pauli_response/frame.rs
++++ b/crates/quantsim_core/src/core/pauli_response/frame.rs
+@@ -223,7 +223,11 @@
+     pub fn system(&self) -> (Dimensions, Vec<Bits>) {
+         let active = self.angles.len();
+         let mut rows = vec![Bits::default(); active + 1];
+-        for &x in &self.x {
++        let mut phase = self.lo;
++        for j in 1..=active {
++            phase.xor(Bits::unit(j));
++        }
++        for &x in self.x.iter().chain([&phase]) {
+             let mut v = x;
+             while let Some(j) = v.high() {
+                 if rows[j].empty() {

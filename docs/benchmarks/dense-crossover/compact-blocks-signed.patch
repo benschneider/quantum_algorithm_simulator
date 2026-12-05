@@ -1,0 +1,85 @@
+--- a/crates/quantsim_core/src/core/grouped/split.rs
++++ b/crates/quantsim_core/src/core/grouped/split.rs
+@@ -65,7 +65,11 @@
+         // Each wire defines a 2 x N matrix, with one row for each bit value.
+         // A largest-amplitude pivot lies in a nonzero row and bounds the
+         // magnitude of the other row's candidate multiplier by one.
+-        let occupied = Occupied::probe(values);
++        let occupied = if in_place {
++            Occupied::probe_with::<true>(values)
++        } else {
++            Occupied::probe(values)
++        };
+         let pivot = pivot.unwrap_or_else(|| {
+             occupied.map_or_else(|| largest_amplitude(values), |m| m.pivot(values))
+         });
+@@ -88,7 +92,11 @@
+             // The pivot branch of the detached wire is real and positive.
+             // Its original phase stays in the remaining amplitudes.
+             if in_place {
+-                compact_row(values, mask, pivot_bit, scale);
++                if let Some(map) = occupied {
++                    compact_sparse(values, mask, pivot_bit, scale, map);
++                } else {
++                    compact_row(values, mask, pivot_bit, scale);
++                }
+             } else if self.wires.len() == 2 {
+                 let mut rest =
+                     row_indices(values.len(), mask, pivot_bit).map(|i| values[i] * scale);
+@@ -173,6 +181,37 @@
+         }
+     }
+     values.truncate(len / 2);
++}
++
++// A block can be left alone if it and its entire source are positive
++// zeros. When the removed bit lies within a block, its source spans two
++// blocks. When it is higher, its source is one contiguous block.
++fn compact_sparse(values: &mut Vec<Complex64>, mask: usize, side: usize, scale: f64, map: Occupied) {
++    if !scale.is_finite() || scale <= 0.0 {
++        return compact_row(values, mask, side, scale);
++    }
++    let width = map.len;
++    let len = values.len() / 2;
++    for start in (0..len).step_by(width) {
++        let end = start + width;
++        let first = row_index(start, mask, side);
++        let last = row_index(end - 1, mask, side);
++        let sources = (1u64 << (first / width)) | (1u64 << (last / width));
++        if map.bits & sources == 0 {
++            if map.bits & (1u64 << (start / width)) != 0 {
++                values[start..end].fill(Complex64::ZERO);
++            }
++        } else if scale == 1.0 && mask >= width {
++            if start != first {
++                values.copy_within(first..first + width, start);
++            }
++        } else {
++            for i in start..end {
++                values[i] = values[row_index(i,mask,side)] * scale;
++            }
++        }
++    }
++    values.truncate(len);
+ }
+ 
+ // Return an address in a column that fails the original exact test. Recheck
+@@ -284,6 +323,9 @@
+ }
+ impl Occupied {
+     fn probe(values: &[Complex64]) -> Option<Self> {
++        Self::probe_with::<false>(values)
++    }
++    fn probe_with<const SIGNED: bool>(values: &[Complex64]) -> Option<Self> {
+         if values.len() < 512 {
+             return None;
+         }
+@@ -294,7 +336,7 @@
+                 // Discard only the sign bits. Subnormal components count.
+                 lane.iter()
+                     .fold(0u64, |m, z| m | z.re.to_bits() | z.im.to_bits())
+-                    << 1
++                    << usize::from(!SIGNED)
+                     != 0
+             })
+         };

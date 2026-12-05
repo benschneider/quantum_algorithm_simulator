@@ -1,0 +1,17 @@
+width,fixture,old_success,new_success,nonadjacent,count
+16,boundary,0,0,0,82
+16,boundary,0,0,1,128
+16,boundary,0,1,1,1318
+16,boundary,1,1,0,19766
+16,exchange,0,0,0,111
+16,exchange,0,0,1,139
+16,exchange,0,1,1,1134
+16,exchange,1,1,0,26966
+18,boundary,0,0,0,108
+18,boundary,0,0,1,173
+18,boundary,0,1,1,2101
+18,boundary,1,1,0,84954
+18,exchange,0,0,0,110
+18,exchange,0,0,1,166
+18,exchange,0,1,1,1761
+18,exchange,1,1,0,113859

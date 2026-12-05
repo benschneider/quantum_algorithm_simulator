@@ -1,0 +1,211 @@
+--- a/crates/quantsim_core/src/core/pauli_response/contract.rs
++++ b/crates/quantsim_core/src/core/pauli_response/contract.rs
+@@ -57,10 +57,6 @@
+ const MAX_WORK: usize = 1 << 19;
+ const CACHE_BITS: u32 = 12;
+ type Cache = [u32; 1 << CACHE_BITS];
+-fn cache_slot(a: usize, b: usize) -> usize {
+-    let key = ((a as u64) << 32) | (b as u64);
+-    (key.wrapping_mul(0x9e3779b97f4a7c15) >> (64 - CACHE_BITS)) as usize
+-}
+ fn vars(b: Bits) -> Vec<usize> {
+     b.ones().filter(|&j| j != 0).collect()
+ }
+@@ -101,7 +97,8 @@
+     // requires identical operation and ordered operands. Collisions
+     // can only cost reuse. The temporary cache occupies 16 KiB.
+     fn intern(&mut self, op: Op, a: usize, b: usize, cache: &mut Cache) -> usize {
+-        let slot = cache_slot(a, b);
++        let key = ((a as u64) << 32) | (b as u64);
++        let slot = (key.wrapping_mul(0x9e3779b97f4a7c15) >> (64 - CACHE_BITS)) as usize;
+         let first = cache[slot] as usize;
+         if self.ops[first] == op {
+             return first;
+@@ -274,6 +271,7 @@
+         self.result = root.node();
+         self.sign = if root.phase() == 2 { -1. } else { 1. };
+         self.compact();
++        self.compact();
+         Ok(self)
+     }
+ 
+@@ -281,82 +279,74 @@
+     // can disconnect a whole subtree. Retain only ancestors of the
+     // result. Reachability is symbolic, independent of parameter values.
+     fn compact(&mut self) {
+-        // In reverse, id describes the uses of an original node. In
+-        // forward order it names the remapped node, or the first operand
+-        // of a deferred product whose second operand is in factor.
+-        const NONE: u32 = u32::MAX;
+-        const KEEP: u32 = NONE - 1;
+-        const PRIVATE: u32 = NONE - 2;
+-        #[derive(Clone, Copy)]
+-        struct Link {
+-            id: u32,
+-            factor: u32,
+-        }
+-        let mut links = vec![
+-            Link {
+-                id: NONE,
+-                factor: NONE
+-            };
+-            self.ops.len()
+-        ];
+-        links[self.result].id = KEEP;
+-        for (i, &op) in self.ops.iter().enumerate().rev() {
+-            if links[i].id == NONE {
++        const DEAD: u32 = u32::MAX;
++        const KEEP: u32 = u32::MAX - 1;
++        const DELAY: u32 = u32::MAX - 2;
++        let mut map = vec![(DEAD, DEAD); self.ops.len()];
++        map[self.result].0 = KEEP;
++        for (i, op) in self.ops.iter().enumerate().rev() {
++            if map[i].0 == DEAD {
+                 continue;
+             }
+-            if let Op::Add(a, b) | Op::Sub(a, b) | Op::Mul(a, b) = op {
+-                // Only defer (x * a) when its sole live use is
+-                // (x * a) * b and both a and b are trig leaves.
+-                let private = links[a].id == NONE
++            if let Op::Add(a, b) | Op::Sub(a, b) | Op::Mul(a, b) = *op {
++                // A private product used only on the left of another product.
++                map[a].0 = if map[a].0 == DEAD
+                     && matches!(op, Op::Mul(..))
+-                    && matches!(self.ops[b], Op::Trig(..))
+-                    && matches!(self.ops[a], Op::Mul(_, p) if matches!(self.ops[p], Op::Trig(..)));
+-                links[a].id = if private { PRIVATE } else { KEEP };
+-                links[b].id = KEEP;
++                    && matches!(self.ops[a], Op::Mul(..))
++                {
++                    DELAY
++                } else {
++                    KEEP
++                };
++                map[b].0 = KEEP;
+             }
+         }
+-        let mut cache = Box::new([NONE; 1 << CACHE_BITS]);
++        let mut cache = Box::new([u32::MAX; 1 << CACHE_BITS]);
+         let mut len = 0;
+         for i in 0..self.ops.len() {
+-            if links[i].id == NONE {
++            if map[i].0 == DEAD {
+                 continue;
+             }
+             let op = match self.ops[i] {
+-                Op::Add(a, b) => Op::Add(links[a].id as usize, links[b].id as usize),
+-                Op::Sub(a, b) => Op::Sub(links[a].id as usize, links[b].id as usize),
+-                Op::Mul(a, b) => {
+-                    let Link { id: x, factor } = links[a];
+-                    let y = links[b].id;
+-                    if factor != NONE {
+-                        // Emit a*b once while cached, then x*(a*b).
+-                        // The skipped inner product paid for this slot.
+-                        let slot = cache_slot(factor as usize, y as usize);
+-                        let pair = Op::Mul(factor as usize, y as usize);
+-                        let hit = cache[slot];
+-                        if hit == NONE || self.ops[hit as usize] != pair {
+-                            debug_assert!(len < i);
+-                            self.ops[len] = pair;
+-                            cache[slot] = len as u32;
+-                            len += 1;
+-                        }
+-                        Op::Mul(x as usize, cache[slot] as usize)
+-                    } else if links[i].id == PRIVATE {
+-                        links[i] = Link { id: x, factor: y };
++                Op::Add(a, b) => Op::Add(map[a].0 as usize, map[b].0 as usize),
++                Op::Sub(a, b) => Op::Sub(map[a].0 as usize, map[b].0 as usize),
++                Op::Mul(mut a, b) => {
++                    let mut tail = map[b].0;
++                    if map[i].0 == DELAY && map[a].1 == DEAD {
++                        map[i] = (a as u32, tail);
+                         continue;
+-                    } else {
+-                        Op::Mul(x as usize, y as usize)
+                     }
++                    while map[a].1 != DEAD {
++                        let (prev, r) = map[a];
++                        tail = self.product(r, tail, &mut len, &mut cache);
++                        a = prev as usize;
++                    }
++                    map[i].0 = self.product(map[a].0, tail, &mut len, &mut cache);
++                    continue;
+                 }
+                 leaf => leaf,
+             };
+-            links[i].id = len as u32;
++            map[i].0 = len as u32;
+             self.ops[len] = op;
+             len += 1;
+         }
+-        self.result = links[self.result].id as usize;
++        self.result = map[self.result].0 as usize;
+         self.ops.truncate(len);
+         self.ops.shrink_to_fit();
+     }
++    fn product(&mut self, a: u32, b: u32, len: &mut usize, cache: &mut Cache) -> u32 {
++        let key = ((a as u64) << 32) | b as u64;
++        let slot = (key.wrapping_mul(0x9e3779b97f4a7c15) >> (64 - CACHE_BITS)) as usize;
++        let op = Op::Mul(a as usize, b as usize);
++        let id = cache[slot];
++        if id != u32::MAX && self.ops[id as usize] == op {
++            return id;
++        }
++        self.ops[*len] = op;
++        cache[slot] = *len as u32;
++        *len += 1;
++        cache[slot]
++    }
+     pub fn eval(&self, trig: &[(f64, f64)], angles: &[(usize, f64)], g: &mut [f64]) -> f64 {
+         let mut v: Vec<f64> = Vec::with_capacity(self.ops.len());
+         for op in &self.ops {
+@@ -407,49 +397,6 @@
+     use super::*;
+ 
+     #[test]
+-    fn share_trig_pair_across_private_products_only() {
+-        for shared in [false, true] {
+-            let mut t = Tape::empty();
+-            let x = t.push(Op::Trig(0, false));
+-            let y = t.push(Op::Trig(1, false));
+-            let a = t.push(Op::Trig(2, true));
+-            let xa = t.push(Op::Mul(x, a));
+-            let ya = t.push(Op::Mul(y, a));
+-            // The second leaf can be defined after both inner products.
+-            let b = t.push(Op::Trig(3, false));
+-            let l = t.push(Op::Mul(xa, b));
+-            let r = t.push(Op::Mul(ya, b));
+-            let sum = t.push(Op::Add(l, r));
+-            t.result = if shared {
+-                t.push(Op::Sub(sum, xa))
+-            } else {
+-                sum
+-            };
+-            let points = [[0_f64; 4], [0.31, -0.95, 1.27, -0.09]];
+-            let run = |p: [f64; 4], t: &Tape| {
+-                let mut g = [0.; 4];
+-                let v = t.eval(
+-                    &p.map(f64::sin_cos),
+-                    &[(0, 1.), (1, 1.), (2, 1.), (3, 1.)],
+-                    &mut g,
+-                );
+-                (v, g)
+-            };
+-            let before = points.map(|p| run(p, &t));
+-            t.compact();
+-            let count = t.ops.iter().filter(|op| matches!(op, Op::Mul(..))).count();
+-            assert_eq!(count, if shared { 4 } else { 3 });
+-            for (p, (want, grad)) in points.into_iter().zip(before) {
+-                let (v, g) = run(p, &t);
+-                assert!((v - want).abs() < 1e-15);
+-                for (d, e) in g.into_iter().zip(grad) {
+-                    assert!((d - e).abs() < 1e-15);
+-                }
+-            }
+-        }
+-    }
+-
+-    #[test]
+     fn shared_product_keeps_all_reverse_contributions_at_zero() {
+         let mut tape = Tape {
+             ops: vec![

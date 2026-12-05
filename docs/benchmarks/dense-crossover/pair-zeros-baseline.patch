@@ -1,0 +1,168 @@
+--- a/crates/quantsim_core/src/core/grouped/mass.rs
++++ b/crates/quantsim_core/src/core/grouped/mass.rs
+@@ -48,17 +48,6 @@
+     z.norm_sqr()
+ }
+ 
+-// Native formulas with an explicit positive zero on the first product
+-// already match the registry's zero signs. Skip the redundant writes.
+-// A 48-entry read-only block amortizes the checks on these small factors.
+-pub(super) fn pair_sum<const POSITIVE_ZEROS: bool>(values: &mut [Complex64]) -> f64 {
+-    if POSITIVE_ZEROS && cfg!(all(target_arch = "aarch64", target_feature = "neon")) {
+-        sum_blocks::<false, 48>(0., values)
+-    } else {
+-        canonical_sum(values)
+-    }
+-}
+-
+ // The generic registry dot product starts at positive zero. Restore its
+ // zero signs while consuming every amplitude exactly once on the fast path.
+ pub(super) fn canonical_sum(values: &mut [Complex64]) -> f64 {
+--- a/crates/quantsim_core/src/core/grouped/dense.rs
++++ b/crates/quantsim_core/src/core/grouped/dense.rs
+@@ -8,9 +8,7 @@
+ #[cfg(target_arch = "wasm32")]
+ pub(super) type GateTiles = ();
+ 
+-// POSITIVE_ZEROS requires a leading +0 in each native output component.
+-// Adding or subtracting a second rounded product preserves that zero sign.
+-pub(super) fn update_pairs_and_sum<const POSITIVE_ZEROS: bool>(
++pub(super) fn update_pairs_and_sum(
+     values: &mut [Complex64],
+     stride: usize,
+     min_span: usize,
+@@ -22,7 +20,7 @@
+         return super::ordered_norm::update_pairs_and_sum(values, stride, min_span, _tiles, update);
+     }
+     crate::core::engine::QuantumState::visit_pair_spans(values, stride, min_span, update);
+-    super::mass::pair_sum::<POSITIVE_ZEROS>(values)
++    super::mass::canonical_sum(values)
+ }
+ 
+ // Take the previous gate's rounded division at the load for this gate.
+@@ -134,16 +132,16 @@
+         };
+         let stride = 1 << target;
+         let squared_norm = if let Some(control) = control {
+-            update_pairs_and_sum::<false>(values, stride, 1, tiles, cx(1 << control, input_norm))
++            update_pairs_and_sum(values, stride, 1, tiles, cx(1 << control, input_norm))
+         } else {
+             let c = f64::from(matrix[(0, 0)].re);
+             if op.id == Gate::H {
+-                update_pairs_and_sum::<true>(values, stride, 1, tiles, hadamard(c, input_norm))
++                update_pairs_and_sum(values, stride, 1, tiles, hadamard(c, input_norm))
+             } else if op.id == Gate::Rz {
+                 let low = Complex64::new(c, f64::from(matrix[(0, 0)].im));
+                 let high =
+                     Complex64::new(f64::from(matrix[(1, 1)].re), f64::from(matrix[(1, 1)].im));
+-                update_pairs_and_sum::<true>(values, stride, 1, tiles, |_, lo, hi| {
++                update_pairs_and_sum(values, stride, 1, tiles, |_, lo, hi| {
+                     rotate_pairs(lo, hi, input_norm, |a, b| {
+                         // The matrix accumulator starts at +0; retain its signed zeros.
+                         (Complex64::ZERO + low * a, Complex64::ZERO + high * b)
+@@ -151,7 +149,7 @@
+                 })
+             } else if op.id == Gate::Rx {
+                 let s = f64::from(matrix[(0, 1)].im);
+-                update_pairs_and_sum::<false>(values, stride, 1, tiles, |_, lo, hi| {
++                update_pairs_and_sum(values, stride, 1, tiles, |_, lo, hi| {
+                     rotate_pairs(lo, hi, input_norm, |a, b| {
+                         (
+                             Complex64::new(c * a.re - s * b.im, c * a.im + s * b.re),
+@@ -161,7 +159,7 @@
+                 })
+             } else {
+                 let s = f64::from(matrix[(1, 0)].re);
+-                update_pairs_and_sum::<false>(values, stride, 1, tiles, ry(c, s, input_norm))
++                update_pairs_and_sum(values, stride, 1, tiles, ry(c, s, input_norm))
+             }
+         };
+         Some(squared_norm)
+@@ -173,58 +171,6 @@
+     use super::*;
+     use crate::core::gates::registry::GateRegistry;
+     use crate::types::GateMatrix;
+-
+-    #[test]
+-    fn matrix_origin_zero_signs_survive_small_pair_norms() {
+-        let registry = GateRegistry::new_with_standard_gates();
+-        let tiny = f64::from_bits(1);
+-        let input = [-0.0, 0.0, tiny, -tiny, 0.125, -0.125, 0.375, -0.375];
+-        for width in [6, 10, 15] {
+-            for gate in [Gate::H, Gate::Rz, Gate::Rx, Gate::Ry, Gate::CX] {
+-                let mut op = Operation::new(gate, vec![0], vec![]);
+-                if op.id == Gate::CX {
+-                    op.qubits.push(width - 1);
+-                }
+-                if matches!(op.id, Gate::Rx | Gate::Ry | Gate::Rz) {
+-                    op.params.push(crate::types::Param::Scalar(-4.25));
+-                }
+-                let Some(GateMatrix::BigEndian(matrix)) =
+-                    registry.eval(&op.id, &op.params, &op.qubits)
+-                else {
+-                    panic!()
+-                };
+-                for divisor in [1., 2.5] {
+-                    let values: Vec<_> = (0..1usize << width)
+-                        .map(|i| Complex64::new(input[i % 8], input[(i / 8 + i) % 8]))
+-                        .collect();
+-                    let mut tested = Factor {
+-                        order: 0,
+-                        wires: (0..width).collect(),
+-                        state: FactorState::Group(values),
+-                    };
+-                    let mut expected = tested.clone();
+-                    if let FactorState::Group(v) = &mut expected.state {
+-                        for x in v {
+-                            *x /= divisor;
+-                        }
+-                    }
+-                    expected.apply_matrix_entries(&op, &matrix);
+-                    let sum = tested
+-                        .apply_dense_pairs(&op, &matrix, divisor, &mut Default::default())
+-                        .unwrap();
+-                    let mut want = 0.;
+-                    for (x, y) in tested.amplitudes().iter().zip(expected.amplitudes()) {
+-                        assert_eq!(
+-                            (x.re.to_bits(), x.im.to_bits()),
+-                            (y.re.to_bits(), y.im.to_bits())
+-                        );
+-                        want += y.norm_sqr();
+-                    }
+-                    assert_eq!(sum.to_bits(), want.to_bits());
+-                }
+-            }
+-        }
+-    }
+ 
+     #[test]
+     fn parallel_cx_norm_matches_address_order_for_low_and_high_strides() {
+--- a/crates/quantsim_core/src/core/grouped/matrix_pairs.rs
++++ b/crates/quantsim_core/src/core/grouped/matrix_pairs.rs
+@@ -39,7 +39,7 @@
+     #[inline(always)]
+     fn apply(&self, lo: &mut [Complex64], hi: &mut [Complex64], norm: f64) {
+         // The portable norm pass restores positive zero for every output.
+-        // Native rows include it here, allowing a read-only norm.
++        // Native tiles require the first product to include it here.
+         #[inline]
+         fn first(z: Complex64) -> Complex64 {
+             if cfg!(target_arch = "wasm32") {
+@@ -113,7 +113,7 @@
+             let FactorState::Group(values) = &mut self.state else {
+                 return None;
+             };
+-            return Some(dense::update_pairs_and_sum::<true>(
++            return Some(dense::update_pairs_and_sum(
+                 values,
+                 stride,
+                 1,
+@@ -175,7 +175,7 @@
+                 }
+             }
+         };
+-        Some(dense::update_pairs_and_sum::<true>(
++        Some(dense::update_pairs_and_sum(
+             values,
+             stride,
+             (flip + 1).next_power_of_two(),

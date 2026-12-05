@@ -1,0 +1,19 @@
+--- a/crates/quantsim_core/src/core/compact/blocks/plan.rs
++++ b/crates/quantsim_core/src/core/compact/blocks/plan.rs
+@@ -92,7 +92,15 @@
+         let start=std::time::Instant::now();
+         self.remaining_probes -= self.unique.len();
+         self.scratch.clear();
+-        self.scratch.extend(self.unique.iter().map(|&v| v & mask));
++        let mut prev=!(self.unique[0]&mask);
++        for &a in &self.unique{
++            let k=a&mask;
++            if k!=prev {
++                self.scratch.insert(k);
++                if self.scratch.len()==upper {break;}
++                prev=k;
++            }
++        }
+         let count = self.scratch.len();
+         self.nanos+=start.elapsed().as_nanos();
+         self.counts.insert(mask, count);

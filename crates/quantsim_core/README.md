@@ -36,6 +36,26 @@ assert!(result.diagnostics.is_empty());
 assert!((result.final_probabilities[0b11] - 0.5).abs() < 1e-6);
 ```
 
+### Independent circuit evaluations (current checkout)
+
+Use `evaluate_batch` when the inputs are available together. Each callback receives its input index and circuit, and can choose a solver, prefix, seed and readout. Results stay in input order, including per-circuit errors. Native execution shares the current Rayon pool and limits the number of active callbacks. Individual solvers can use other workers in the pool. WebAssembly executes sequentially.
+
+```rust
+use quantsim_core::circuit::{Circuit, evaluate_batch};
+use std::num::NonZeroUsize;
+
+let circuits = [Circuit::new(4), Circuit::new(8)];
+let results = evaluate_batch(
+    &[&circuits[0], &circuits[1]], NonZeroUsize::new(2).unwrap(),
+    |_, circuit| circuit.run_compact_prefix_with_method(circuit.steps.len()),
+);
+assert!(results.iter().all(Result::is_ok));
+```
+
+This example retains both final states. To limit temporary memory, return the desired readout from the callback and release the state there. The concurrency limit does not bound the size of the returned results.
+
+For independent frames of conditional Ry angles, `ry_preparation::RyPreparation::evaluate_batch` accepts borrowed angle slices and the same concurrency limit. Each lane reuses its Ry/CX layout across frames of equal width within the call. The callback can return a state or readout. Invalid frames return an error at their original index. For a sequence where each input depends on the preceding output, keep one `RyPreparation` and call `update` as each frame becomes available.
+
 ### Compact circuit readout (current checkout)
 
 `Circuit::run` and `run_prefix` use a dense state vector. For a wide circuit, select one of the compact methods below. For example, the [512-wire phase echo](https://github.com/benschneider/quantum_algorithm_simulator/blob/735b481d5659d03b5f8a9a919480ac9a9cd60f43/crates/quantsim_core/circuits/phase_echo_512.json) works with `run_product_prefix`, and the [1,024-wire entangled blocks](https://github.com/benschneider/quantum_algorithm_simulator/blob/735b481d5659d03b5f8a9a919480ac9a9cd60f43/crates/quantsim_core/circuits/grouped_blocks_1024.json) work with `run_grouped_prefix`.

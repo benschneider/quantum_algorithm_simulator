@@ -1,0 +1,185 @@
+--- a/crates/quantsim_core/src/core/grouped/split.rs
++++ b/crates/quantsim_core/src/core/grouped/split.rs
+@@ -32,13 +32,6 @@
+                     self.wire_locations[single.wires[0] as usize] = self.factors.len() as u32;
+                     self.next_order += 1;
+                     self.factors.push(single);
+-                    let remaining = &self.factors[index];
+-                    // A split changes both indices and rounded values. Probe
+-                    // the new factor before searching for a second pivot.
+-                    if !super::needs_split_check(remaining.amplitudes(), remaining.wires.len(), 1.)
+-                    {
+-                        break;
+-                    }
+                 }
+                 None => break,
+             }
+@@ -107,12 +100,11 @@
+ }
+ 
+ // Insert the selected wire bit into each compressed column address.
+-fn row_index(i: usize, mask: usize, side: usize) -> usize {
+-    let low = i & (mask - 1);
+-    ((i - low) << 1) | side | low
+-}
+ fn row_indices(len: usize, mask: usize, side: usize) -> impl Iterator<Item = usize> {
+-    (0..len / 2).map(move |i| row_index(i, mask, side))
++    (0..len / 2).map(move |i| {
++        let low = i & (mask - 1);
++        ((i - low) << 1) | side | low
++    })
+ }
+ 
+ // Append the pivot row in address order. The lowest bit selects alternating
+@@ -181,8 +173,6 @@
+     // A column with either entry nonzero is covered by projecting both rows.
+     let i = if let Some(m) = occupied.filter(|_| ratio.re.is_finite() && ratio.im.is_finite()) {
+         m.ranges().find_map(|r| r.map(project).find(differs))
+-    } else if values.len() >= 1 << super::MIN_PROBE_WIRES {
+-        dense_mismatch(values, mask, side, ratio)
+     } else {
+         row_indices(values.len(), mask, side).find(differs)
+     }?;
+@@ -191,73 +181,6 @@
+     } else {
+         i
+     })
+-}
+-
+-// Reject early before dispatching a longer scan. The block scan still
+-// compares every rounded product exactly and returns the first mismatch.
+-fn dense_mismatch(
+-    values: &[Complex64],
+-    mask: usize,
+-    side: usize,
+-    ratio: Complex64,
+-) -> Option<usize> {
+-    const BLOCK: usize = 8;
+-    let scalar = |j| {
+-        (j..j + BLOCK)
+-            .map(|i| row_index(i, mask, side))
+-            .find(|&i| values[i] * ratio != values[i ^ mask])
+-    };
+-    if let Some(i) = scalar(0) {
+-        return Some(i);
+-    }
+-    // M is the contiguous run length, capped at BLOCK. For a low wire
+-    // each run skips M entries of the opposite row. For higher wires the
+-    // block is contiguous. All starts align to BLOCK logical columns.
+-    fn blocks<const M: usize>(
+-        values: &[Complex64],
+-        mask: usize,
+-        side: usize,
+-        ratio: Complex64,
+-        lo: usize,
+-        hi: usize,
+-    ) -> Option<usize> {
+-        for j in (lo..hi).step_by(BLOCK) {
+-            let i = row_index(j, mask, side);
+-            let k = i ^ mask;
+-            let span = 2 * BLOCK - M;
+-            let a = &values[i..i + span];
+-            let b = &values[k..k + span];
+-            let mut differs = false;
+-            for lane in 0..BLOCK {
+-                let p = lane + (lane & !(M - 1));
+-                let z = a[p] * ratio;
+-                differs |= (z.re != b[p].re) | (z.im != b[p].im);
+-            }
+-            if differs {
+-                return Some(j);
+-            }
+-        }
+-        None
+-    }
+-    let check = |lo, hi| match mask {
+-        1 => blocks::<1>(values, mask, side, ratio, lo, hi),
+-        2 => blocks::<2>(values, mask, side, ratio, lo, hi),
+-        4 => blocks::<4>(values, mask, side, ratio, lo, hi),
+-        _ => blocks::<BLOCK>(values, mask, side, ratio, lo, hi),
+-    };
+-    let end = values.len() / 2;
+-    #[cfg(not(target_arch = "wasm32"))]
+-    if values.len() >= super::schedule::PARALLEL_MIN
+-        && super::schedule::parallel_update(values.len())
+-    {
+-        use rayon::prelude::*;
+-        const COLUMNS: usize = 8192;
+-        let block = (0..end / COLUMNS)
+-            .into_par_iter()
+-            .find_map_first(|t| check((t * COLUMNS).max(BLOCK), (t + 1) * COLUMNS))?;
+-        return scalar(block);
+-    }
+-    scalar(check(BLOCK, end)?)
+ }
+ 
+ // Cover all occupied addresses with at most 64 equal blocks. Stop probing
+@@ -494,68 +417,11 @@
+                 super::super::append_tensor(low, high, &mut out);
+                 assert_eq!(out.as_ptr(), ptr);
+                 assert_bits(&out, &expected);
+-            }
+-        }
+-    }
+-
+-    fn check_dense_row(len: usize, masks: &[usize], positions: &[usize]) {
+-        let ratio = Complex64::new(-0.25, 0.5);
+-        let mut values = transfer_fixture(len);
+-        for &mask in masks {
+-            for side in [0, mask] {
+-                let indices: Vec<_> = row_indices(len, mask, side).collect();
+-                for &i in &indices {
+-                    values[i ^ mask] = values[i] * ratio;
+-                }
+-                assert_eq!(dense_mismatch(&values, mask, side, ratio), None);
+-                for &pos in positions {
+-                    let i = indices[pos];
+-                    let saved = values[i ^ mask];
+-                    values[i ^ mask].im = saved.im.next_up();
+-                    assert_eq!(dense_mismatch(&values, mask, side, ratio), Some(i));
+-                    values[i ^ mask] = saved;
+-                }
+-                // Multiple counterexamples must retain the first address.
+-                for pos in [len / 2 - 1, len / 4, 9] {
+-                    values[indices[pos] ^ mask] = Complex64::new(f64::NAN, 0.);
+-                }
+-                assert_eq!(dense_mismatch(&values, mask, side, ratio), Some(indices[9]));
+-                for pos in [len / 2 - 1, len / 4, 9] {
+-                    let i = indices[pos];
+-                    values[i ^ mask] = values[i] * ratio;
+-                }
+             }
+         }
+     }
+ 
+     #[test]
+-    fn dense_check_matches_the_scalar_first_mismatch_at_every_position() {
+-        check_dense_row(
+-            512,
+-            &[1, 2, 4, 8, 16, 32, 64, 128, 256],
+-            &(0..256).collect::<Vec<_>>(),
+-        );
+-    }
+-
+-    #[cfg(not(target_arch = "wasm32"))]
+-    #[test]
+-    fn dense_checks_keep_first_mismatch_across_worker_tiles() {
+-        for threads in [1, 2, 4] {
+-            rayon::ThreadPoolBuilder::new()
+-                .num_threads(threads)
+-                .build()
+-                .unwrap()
+-                .install(|| {
+-                    check_dense_row(
+-                        1 << 18,
+-                        &[1, 8, 1 << 17],
+-                        &[0, 7, 8, 8191, 8192, 8193, 65536, 131071],
+-                    );
+-                });
+-        }
+-    }
+-
+-    #[test]
+     fn occupied_blocks_cover_subnormals_and_preserve_last_maximum() {
+         let mut v = vec![Complex64::new(-0., 0.); 4096];
+         assert_eq!(Occupied::probe(&v).unwrap().bits, 0);

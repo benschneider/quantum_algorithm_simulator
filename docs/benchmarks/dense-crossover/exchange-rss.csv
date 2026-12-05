@@ -1,0 +1,9 @@
+trial,threads,build,peak_MiB
+0,1,base,42.78125
+0,1,final,38.9375
+0,4,base,39.125
+0,4,final,37.21875
+1,1,final,38.890625
+1,1,base,38.84375
+1,4,final,39.125
+1,4,base,37.09375

@@ -101,18 +101,11 @@ where
             coefficient
         })
         .collect();
-    let mut stride = 1;
-    while stride < values.len() {
-        for block in values.chunks_exact_mut(2 * stride) {
-            let (lo, hi) = block.split_at_mut(stride);
-            for (a, b) in lo.iter_mut().zip(hi) {
-                for (x, y) in a.iter_mut().zip(b) {
-                    (*x, *y) = (*x + *y, *x - *y);
-                }
-            }
+    crate::core::walsh::transform(&mut values, |a, b| {
+        for (x, y) in a.iter_mut().zip(b) {
+            (*x, *y) = (*x + *y, *x - *y);
         }
-        stride *= 2;
-    }
+    });
     values.into_boxed_slice()
 }
 

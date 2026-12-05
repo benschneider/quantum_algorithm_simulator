@@ -1,0 +1,133 @@
+--- a/crates/quantsim_core/src/core/compact/blocks.rs
++++ b/crates/quantsim_core/src/core/compact/blocks.rs
+@@ -35,11 +35,11 @@
+     if budget_ns < 1_000_000.0 {
+         return None;
+     }
+-    let pass = match plan::search(&leaves, addresses, budget_ns, plan::Pass::Original) {
++    match plan::search(&leaves, addresses, budget_ns, false) {
+         Ok((merges, peak)) => return Some(evaluate::evaluate(&leaves, &merges, addresses, peak)),
+         Err(plan::Decline::Structure) => return None,
+-        Err(plan::Decline::Cost { spent_ns }) => plan::Pass::Reduced { spent_ns },
+-    };
++        Err(plan::Decline::Cost) => {}
++    }
+     let count = leaves.len();
+     drop(leaves);
+     let boundary = network::peel(circuit, depth, addresses)?;
+@@ -47,7 +47,7 @@
+         return None;
+     }
+     let (merges, peak) =
+-        plan::search(&boundary.leaves, &boundary.addresses, budget_ns, pass).ok()?;
++        plan::search(&boundary.leaves, &boundary.addresses, budget_ns, true).ok()?;
+     let mut values = evaluate::evaluate(&boundary.leaves, &merges, &boundary.addresses, peak);
+     for (v, f) in values.iter_mut().zip(boundary.factors) {
+         *v *= f;
+--- a/crates/quantsim_core/src/core/compact/blocks/plan.rs
++++ b/crates/quantsim_core/src/core/compact/blocks/plan.rs
+@@ -376,25 +376,7 @@
+ 
+ pub(super) enum Decline {
+     Structure,
+-    Cost { spent_ns: f64 },
+-}
+-
+-#[derive(Clone, Copy)]
+-pub(super) enum Pass {
+-    Original,
+-    Reduced { spent_ns: f64 },
+-}
+-
+-impl Pass {
+-    fn exhausted(self, attempt: usize, ns_per_tree: f64, cutoff: f64, accepted: bool) -> bool {
+-        let spent = match self {
+-            Self::Original => 0.0,
+-            // Preserve the incumbent returned by the original twelve-order retry.
+-            Self::Reduced { .. } if attempt == 12 && accepted => return true,
+-            Self::Reduced { spent_ns } => spent_ns,
+-        };
+-        attempt >= 12 && spent + (attempt + 1) as f64 * ns_per_tree > 0.04 * cutoff
+-    }
++    Cost,
+ }
+ 
+ #[cfg(test)]
+@@ -403,14 +385,14 @@
+     addresses: &[u128],
+     budget: f64,
+ ) -> Option<(Vec<Merge>, usize)> {
+-    search(leaves, addresses, budget, Pass::Original).ok()
++    search(leaves, addresses, budget, false).ok()
+ }
+ 
+ pub(super) fn search(
+     leaves: &[Leaf],
+     addresses: &[u128],
+     budget: f64,
+-    pass: Pass,
++    retry: bool,
+ ) -> Result<(Vec<Merge>, usize), Decline> {
+     if leaves.is_empty()
+         || leaves.len() > MAX_LEAVES
+@@ -423,10 +405,10 @@
+     // Before the first successful order, the budget fixes the attempt
+     // count. A structural failure is independent of address projections.
+     let ns_per_tree = 2_000.0 * leaves.len() as f64;
+-    let retry = matches!(pass, Pass::Reduced { .. });
+-    let attempts = (12..96)
+-        .find(|&i| pass.exhausted(i, ns_per_tree, budget, false))
+-        .unwrap_or(96);
++    let limit = |attempt: usize, cutoff: f64| {
++        attempt >= 12 && (attempt + 1) as f64 * ns_per_tree > 0.04 * cutoff
++    };
++    let attempts = (12..96).find(|&i| limit(i, budget)).unwrap_or(96);
+     let bits = usize::BITS - (addresses.len() - 1).leading_zeros();
+     if !retry && failure::known(leaves, bits, attempts) {
+         return Err(Decline::Structure);
+@@ -441,8 +423,9 @@
+         Priority::ShrinkInput,
+         Priority::WorkPerInput,
+     ];
+-    for attempt in 0..attempts {
+-        if pass.exhausted(attempt, ns_per_tree, cutoff, best.is_some()) {
++    // Limit the additional search to the usual minimum of twelve orders.
++    for attempt in 0..if retry { 12 } else { attempts } {
++        if limit(attempt, cutoff) {
+             break;
+         }
+         let (priority, seed) = if retry {
+@@ -472,10 +455,7 @@
+         failure::remember(leaves, bits, attempts);
+     }
+     best.ok_or(if completed {
+-        // When no order beats the budget, no early break can occur.
+-        Decline::Cost {
+-            spent_ns: attempts as f64 * ns_per_tree,
+-        }
++        Decline::Cost
+     } else {
+         Decline::Structure
+     })
+@@ -484,21 +464,6 @@
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-
+-    #[test]
+-    fn reduced_search_charges_prior_orders_and_preserves_accepted_plans() {
+-        let pass = Pass::Reduced { spent_ns: 80.0 };
+-        // The minimum of twelve orders is preserved even without spare budget.
+-        assert!(!pass.exhausted(11, 2.0, 100.0, false));
+-        assert!(pass.exhausted(12, 2.0, 100.0, false));
+-        // 4% of 3000 = 120, exactly enough for 20 further orders.
+-        assert!(!pass.exhausted(19, 2.0, 3000.0, false));
+-        assert!(pass.exhausted(20, 2.0, 3000.0, false));
+-        assert!(!Pass::Original.exhausted(20, 2.0, 3000.0, false));
+-        // Both the original successful retry and a lowered cutoff stop expansion.
+-        assert!(pass.exhausted(12, 2.0, 3000.0, true));
+-        assert!(pass.exhausted(16, 2.0, 2600.0, true));
+-    }
+ 
+     #[test]
+     fn parallel_edges_and_disconnected_roots_keep_axis_order() {

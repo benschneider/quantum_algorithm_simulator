@@ -1,0 +1,58 @@
+--- a/crates/quantsim_core/src/core/pauli_response/contract/reachable.rs
++++ b/crates/quantsim_core/src/core/pauli_response/contract/reachable.rs
+@@ -37,6 +37,7 @@
+             }
+             future[i / 3].union(b);
+         }
++        let (mut peak, mut width) = (0, 0);
+         let mut seen = Bits::unit(0);
+         let mut t = Self::empty();
+         let mut cache = Box::new([0; 1 << CACHE_BITS]);
+@@ -52,12 +53,14 @@
+                 return Err("Pauli response invalid prefix basis");
+             }
+             seen.union(start);
++            width = width.max(seen.ones().count() - 1);
+             let branches = if start.empty() { 1 } else { 2 };
+             let sin = Term::new(t.push(Op::Trig(k, true)), 0);
+             let cos = Term::new(t.push(Op::Trig(k, false)), 0);
+             let phase = 1 + f.phase(k + 1);
+             t.work += states.len() * branches;
+             if t.work > MAX_WORK {
++                eprintln!("profile work {width} {peak} {}", t.work);
+                 return Err(LIMIT);
+             }
+             next.clear();
+@@ -72,14 +75,17 @@
+                     };
+                     if weight != Term::ZERO {
+                         if next.len() >= MAX_ENTRIES {
++                            eprintln!("profile entries {width} {peak} {}", t.work);
+                             return Err(LIMIT);
+                         }
++                        peak = peak.max(next.len() + 1);
+                         next.push((key.and(future[k + 1]), t.mul(value, weight, &mut cache)));
+                     }
+                     key.xor(start);
+                 }
+             }
+             if next.is_empty() {
++                eprintln!("profile empty {width} {peak} {}", t.work);
+                 return t.finish(Term::ZERO);
+             }
+             // Once an assignment has had its last effect, its two
+@@ -96,12 +102,14 @@
+                 });
+                 t.work += before - next.len();
+                 if t.work > MAX_WORK {
++                    eprintln!("profile work {width} {peak} {}", t.work);
+                     return Err(LIMIT);
+                 }
+                 seen = seen.and(future[k + 1]);
+             }
+             std::mem::swap(&mut states, &mut next);
+         }
++        eprintln!("profile done {width} {peak} {}", t.work);
+         match states.as_slice() {
+             [(_, root)] => t.finish(*root),
+             _ => Err("Pauli response invalid final boundary"),

@@ -1,6 +1,7 @@
 //! Local binary tensors for a known batch of output addresses.
 mod evaluate;
 mod network;
+mod pin;
 mod plan;
 
 use super::Circuit;
@@ -35,6 +36,52 @@ pub(super) fn try_batch(
     if budget_ns < 1_000_000.0 {
         return None;
     }
-    let (merges, tree_peak) = plan::select(&leaves, addresses, budget_ns)?;
-    Some(evaluate::evaluate(&leaves, &merges, addresses, tree_peak))
+    let spent_ns = match plan::search(&leaves, addresses, budget_ns, plan::Pass::Original) {
+        Ok((merges, peak)) => return Some(evaluate::evaluate(&leaves, &merges, addresses, peak)),
+        Err(plan::Decline::Structure) => return None,
+        Err(plan::Decline::Cost { spent_ns }) => spent_ns,
+    };
+    let Some(boundary) =
+        network::peel(circuit, depth, addresses).filter(|b| b.leaves.len() < leaves.len())
+    else {
+        return pinned(leaves, addresses, budget_ns, spent_ns);
+    };
+    drop(leaves);
+    let mut values = match plan::search(
+        &boundary.leaves,
+        &boundary.addresses,
+        budget_ns,
+        plan::Pass::Reduced { spent_ns },
+    ) {
+        Ok((merges, peak)) => {
+            evaluate::evaluate(&boundary.leaves, &merges, &boundary.addresses, peak)
+        }
+        Err(plan::Decline::Structure) => return None,
+        Err(plan::Decline::Cost { spent_ns }) => {
+            pinned(boundary.leaves, &boundary.addresses, budget_ns, spent_ns)?
+        }
+    };
+    for (v, f) in values.iter_mut().zip(boundary.factors) {
+        *v *= f;
+    }
+    Some(values)
+}
+
+fn pinned(
+    mut leaves: Vec<Leaf>,
+    addresses: &[u128],
+    budget_ns: f64,
+    spent_ns: f64,
+) -> Option<Vec<Complex64>> {
+    if spent_ns >= 0.04 * budget_ns || pin::simplify(&mut leaves) == 0 {
+        return None;
+    }
+    let (merges, peak) = plan::search(
+        &leaves,
+        addresses,
+        budget_ns,
+        plan::Pass::Pinned { spent_ns },
+    )
+    .ok()?;
+    Some(evaluate::evaluate(&leaves, &merges, addresses, peak))
 }

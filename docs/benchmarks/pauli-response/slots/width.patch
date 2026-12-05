@@ -1,0 +1,10 @@
+--- a/crates/quantsim_core/src/core/pauli_response/contract/reachable.rs
++++ b/crates/quantsim_core/src/core/pauli_response/contract/reachable.rs
+@@ -78,6 +78,7 @@
+     let mut result = Vec::with_capacity(steps.len());
+     for st in steps {
+         for i in st.start.ones() {
++            if i >= 64 { return None; }
+             if occupied == u64::MAX {
+                 return None;
+             }

@@ -1,0 +1,39 @@
+--- a/crates/quantsim_core/src/core/compact/blocks/plan.rs
++++ b/crates/quantsim_core/src/core/compact/blocks/plan.rs
+@@ -441,10 +441,17 @@
+         Priority::ShrinkInput,
+         Priority::WorkPerInput,
+     ];
++    let mut tried=0;
++    let mut valid=0;
++    let mut win=0;
++    let mut first=0;
++    let mut low=f64::INFINITY;
++    let mut at12=f64::INFINITY;
+     for attempt in 0..attempts {
+         if pass.exhausted(attempt, ns_per_tree, cutoff, best.is_some()) {
+             break;
+         }
++        tried+=1;
+         let (priority, seed) = if retry {
+             (Priority::RelativeGrowth, attempt as u64)
+         } else {
+@@ -461,6 +468,10 @@
+             &mut projections,
+             cutoff,
+         ) {
++            valid+=1;
++            if score < low {low=score;win=attempt+1;}
++            if attempt < 12 {at12=at12.min(score);}
++            if first==0 && score < budget {first=attempt+1;}
+             completed = true;
+             if score < cutoff {
+                 cutoff = score;
+@@ -468,6 +479,7 @@
+             }
+         }
+     }
++    eprintln!("TRACE,{retry},{},{budget},{attempts},{tried},{valid},{first},{win},{},{}",leaves.len(),at12/budget,low/budget);
+     if !completed && !retry {
+         failure::remember(leaves, bits, attempts);
+     }

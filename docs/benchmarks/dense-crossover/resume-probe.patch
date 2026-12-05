@@ -1,0 +1,57 @@
+--- a/crates/quantsim_core/src/core/grouped/ordered_norm.rs
++++ b/crates/quantsim_core/src/core/grouped/ordered_norm.rs
+@@ -271,6 +271,25 @@
+                     });
+             });
+     }
++    let mut mismatch = 0;
++    let mut crosses = 0;
++    let mut add = 0;
++    let mut incoming = 0.0;
++    for (tile, chunk) in sums.iter().zip(values.chunks(TILE)) {
++        let expected = accumulate(incoming, chunk);
++        match tile.transfer {
++            Transfer::Add(m) if m != 0. && incoming != 0. => add += 1,
++            Transfer::FixedSpacing { base, .. } if base != incoming.to_bits() & !FRACTION => {
++                mismatch += 1
++            }
++            _ => match tile.transfer.apply(incoming) {
++                None => crosses += 1,
++                Some(x) => assert_eq!(x.to_bits(), expected.to_bits()),
++            },
++        }
++        incoming = expected;
++    }
++    let mut fallback = 0;
+     let mut prefix = 0.0;
+     let mut repairs = Vec::new();
+     for (i, tile) in sums.iter_mut().enumerate() {
+@@ -290,17 +309,23 @@
+             repairs.push((i, start, tile));
+         }
+     }
++    let required = repairs.len();
+     repairs.into_par_iter().for_each(|(i, start, tile)| {
+         tile.transfer = Transfer::measure(start, tile.mass, &values[i * TILE..(i + 1) * TILE]);
+     });
+-    sums.iter_mut()
++    let result = sums
++        .iter_mut()
+         .zip(values.chunks(TILE))
+         .fold(0.0, |acc, (tile, chunk)| {
+             tile.previous_prefix = acc;
+-            tile.transfer
+-                .apply(acc)
+-                .unwrap_or_else(|| accumulate(acc, chunk))
+-        })
++            tile.transfer.apply(acc).unwrap_or_else(|| {
++                fallback += 1;
++                accumulate(acc, chunk)
++            })
++        });
++    eprintln!("{count},{stride},{required},{mismatch},{crosses},{add},{fallback}");
++    assert_eq!(result.to_bits(), incoming.to_bits());
++    result
+ }
+ 
+ fn from_tile_sums(values: &[Complex64], sums: Vec<f64>) -> f64 {

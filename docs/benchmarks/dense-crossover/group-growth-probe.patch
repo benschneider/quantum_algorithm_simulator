@@ -1,0 +1,34 @@
+--- a/crates/quantsim_core/src/core/grouped.rs
++++ b/crates/quantsim_core/src/core/grouped.rs
+@@ -479,7 +479,7 @@
+         let retained = if self.dense_budget.is_some() {
+             self.join_storage(&inputs, width, gate, operands)?
+         } else {
+-            None
++            self.grow_input(&inputs,width)
+         };
+         let mut wires = SmallVec::new();
+         wires
+--- a/crates/quantsim_core/src/core/grouped/rejoin.rs
++++ b/crates/quantsim_core/src/core/grouped/rejoin.rs
+@@ -2,6 +2,20 @@
+ use super::{Complex64, FactorState, GroupedState, SmallVec};
+ 
+ impl GroupedState {
++    pub(super) fn grow_input(&mut self, inputs:&[u32], width:usize)->Option<(usize,usize)>{
++        if width<16{return None}
++        let len=1usize.checked_shl(u32::try_from(width).ok()?)?;
++        for &q in inputs{
++            let slot=self.factor_index(q);
++            if let FactorState::Group(v)=&mut self.factors[slot].state {
++                if v.len()>=len/2 && v.try_reserve_exact(len-v.len()).is_ok(){
++                    return Some((slot,len))
++                }
++            }
++        }
++        None
++    }
++
+     pub(super) fn retained_input(&self, inputs: &[u32], width: usize) -> Option<(usize, usize)> {
+         let len = 1usize.checked_shl(u32::try_from(width).ok()?)?;
+         for &wire in inputs {

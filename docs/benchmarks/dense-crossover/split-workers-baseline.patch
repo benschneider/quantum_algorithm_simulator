@@ -1,0 +1,186 @@
+--- a/crates/quantsim_core/src/core/grouped.rs
++++ b/crates/quantsim_core/src/core/grouped.rs
+@@ -76,30 +76,10 @@
+ // Populate a reserved two-factor join without initializing and revisiting
+ // the output. Retain the original left-to-right complex multiplication.
+ fn append_tensor(low: &[Complex64], high: &[Complex64], out: &mut Vec<Complex64>) {
+-    #[cfg(not(target_arch = "wasm32"))]
+-    use rayon::prelude::*;
+-    #[cfg(not(target_arch = "wasm32"))]
+-    let len = low.len() * high.len();
+     if let &[a, b] = low {
+         let (a, b) = (Complex64::ONE * a, Complex64::ONE * b);
+-        #[cfg(not(target_arch = "wasm32"))]
+-        if ordered_norm::uses_parallel_tiles(len) {
+-            // Share the rounded lower products across every output row.
+-            let pair = [a, b];
+-            out.par_extend((0..len).into_par_iter().map(|i| pair[i & 1] * high[i >> 1]));
+-            return;
+-        }
+         out.extend(high.iter().flat_map(|&z| [a * z, b * z]));
+     } else {
+-        #[cfg(not(target_arch = "wasm32"))]
+-        if ordered_norm::uses_parallel_tiles(len) {
+-            out.par_extend(
+-                (0..len)
+-                    .into_par_iter()
+-                    .map(rejoin::pair_entries(low, high)),
+-            );
+-            return;
+-        }
+         for &h in high {
+             out.extend(low.iter().map(|&l| (Complex64::ONE * l) * h));
+         }
+@@ -469,6 +449,13 @@
+         if let &[high_wire, low_wire] = inputs {
+             let low = self.factors[self.factor_index(low_wire)].amplitudes();
+             let high = self.factors[self.factor_index(high_wire)].amplitudes();
++            #[cfg(not(target_arch = "wasm32"))]
++            if ordered_norm::uses_parallel_tiles(len) {
++                use rayon::prelude::*;
++                let entry = rejoin::pair_entries(low, high);
++                (0..len).into_par_iter().map(entry).collect_into_vec(values);
++                return;
++            }
+             append_tensor(low, high, values);
+             return;
+         }
+--- a/crates/quantsim_core/src/core/grouped/split.rs
++++ b/crates/quantsim_core/src/core/grouped/split.rs
+@@ -129,16 +129,6 @@
+     scale: f64,
+     out: &mut Vec<Complex64>,
+ ) {
+-    #[cfg(not(target_arch = "wasm32"))]
+-    if super::ordered_norm::uses_parallel_tiles(values.len()) {
+-        use rayon::prelude::*;
+-        out.par_extend(
+-            (0..values.len() / 2)
+-                .into_par_iter()
+-                .map(|i| values[row_index(i, mask, side)] * scale),
+-        );
+-        return;
+-    }
+     if mask == 1 {
+         let side = side & 1;
+         out.extend(values.as_chunks::<2>().0.iter().map(|v| v[side] * scale));
+@@ -289,36 +279,19 @@
+         }
+         debug_assert!(values.len().is_power_of_two());
+         let len = values.len() / 64;
+-        let occupied = |block: &[Complex64]| {
+-            block.as_chunks::<8>().0.iter().any(|lane| {
++        let mut bits = 0u64;
++        for (i, block) in values.chunks_exact(len).enumerate() {
++            if block.as_chunks::<8>().0.iter().any(|lane| {
+                 // Discard only the sign bits. Subnormal components count.
+                 lane.iter()
+                     .fold(0u64, |m, z| m | z.re.to_bits() | z.im.to_bits())
+                     << 1
+                     != 0
+-            })
+-        };
+-        let mut bits = 0u64;
+-        for (i, block) in values.chunks_exact(len).enumerate() {
+-            if occupied(block) {
++            }) {
+                 bits |= 1 << i;
+                 if bits.count_ones() > 16 {
+                     return None;
+                 }
+-                continue;
+-            }
+-            // A full empty block required a scan. Share the remaining
+-            // blocks on large factors. Dense prefixes keep the early exit.
+-            #[cfg(not(target_arch = "wasm32"))]
+-            if super::ordered_norm::uses_parallel_tiles(values.len()) {
+-                use rayon::prelude::*;
+-                let start = i + 1;
+-                bits |= values[start * len..]
+-                    .par_chunks_exact(len)
+-                    .enumerate()
+-                    .map(|(j, block)| u64::from(occupied(block)) << (start + j))
+-                    .reduce(|| 0, |a, b| a | b);
+-                return (bits.count_ones() <= 16).then_some(Self { bits, len });
+             }
+         }
+         Some(Self { bits, len })
+@@ -613,78 +586,9 @@
+         v[15 * 64] = Complex64::new(0., f64::from_bits(1));
+         assert!(Occupied::probe(&v).is_none());
+         assert!(Occupied::probe(&v[..256]).is_none());
+-    }
+-
+-    #[cfg(not(target_arch = "wasm32"))]
+-    #[test]
+-    fn large_occupancy_map_preserves_prefix_and_last_block() {
+-        rayon::ThreadPoolBuilder::new()
+-            .num_threads(4)
+-            .build()
+-            .unwrap()
+-            .install(|| {
+-                let n = 1 << 18;
+-                let mut v = vec![Complex64::new(-0., 0.); n];
+-                assert_eq!(Occupied::probe(&v).unwrap().bits, 0);
+-                let tiny = Complex64::new(-f64::from_bits(1), -0.);
+-                v[n - 1] = tiny;
+-                let mut expected = 1 << 63;
+-                for bit in 0..15 {
+-                    v[(bit + 1) * (n / 64) - 1] = tiny;
+-                    expected |= 1 << bit;
+-                    assert_eq!(Occupied::probe(&v).unwrap().bits, expected);
+-                }
+-                v[n / 2] = tiny;
+-                assert!(Occupied::probe(&v).is_none());
+-                v.fill(tiny);
+-                assert!(Occupied::probe(&v).is_none());
+-            });
+     }
+ 
+-    #[cfg(not(target_arch = "wasm32"))]
+     #[test]
+-    fn large_transfers_keep_reserved_storage_and_ordered_bits() {
+-        rayon::ThreadPoolBuilder::new()
+-            .num_threads(4)
+-            .build()
+-            .unwrap()
+-            .install(|| {
+-                let n = 1 << 18;
+-                let high = transfer_fixture(n / 2);
+-                let low = [
+-                    Complex64::new(-0., -0.),
+-                    Complex64::new(-0.4, f64::from_bits(1)),
+-                ];
+-                let expected: Vec<_> = (0..n)
+-                    .map(|i| (Complex64::ONE * low[i % 2]) * high[i / 2])
+-                    .collect();
+-                let mut out = Vec::with_capacity(n);
+-                let ptr = out.as_ptr();
+-                super::super::append_tensor(&low, &high, &mut out);
+-                assert_bits(&out, &expected);
+-                assert_eq!(ptr, out.as_ptr());
+-                let values = transfer_fixture(n);
+-                for bit in [0, 1, 2, 3, 9, 17] {
+-                    let mask = 1 << bit;
+-                    for side in [0, mask] {
+-                        for scale in [1., 1.0f64.next_up(), 2.0f64.sqrt()] {
+-                            let expected: Vec<_> = values
+-                                .iter()
+-                                .enumerate()
+-                                .filter(|(i, _)| i & mask == side)
+-                                .map(|(_, z)| *z * scale)
+-                                .collect();
+-                            out.clear();
+-                            append_row(&values, mask, side, scale, &mut out);
+-                            assert_bits(&out, &expected);
+-                            assert_eq!(ptr, out.as_ptr());
+-                        }
+-                    }
+-                }
+-            });
+-    }
+-
+-    #[test]
+     fn sparse_rows_match_full_check_for_every_wire_and_orientation() {
+         // Compare each row decision against the full column traversal.
+         let mut rng = 311u64;

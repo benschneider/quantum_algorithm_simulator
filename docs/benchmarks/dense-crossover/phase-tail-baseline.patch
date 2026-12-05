@@ -1,0 +1,186 @@
+--- a/crates/quantsim_core/src/core/grouped/ordered_norm.rs
++++ b/crates/quantsim_core/src/core/grouped/ordered_norm.rs
+@@ -1,6 +1,5 @@
+ //! Parallel tiles that reproduce the sequential f64 sum of squared magnitudes.
+ use super::mass::{ordered_sum, FRACTION};
+-use super::schedule::{parallel_update, PARALLEL_MIN};
+ use num_complex::Complex64;
+ use rayon::prelude::*;
+ 
+@@ -9,6 +8,7 @@
+ }
+ 
+ const TILE: usize = 1024;
++const PARALLEL_MIN: usize = 1 << 18;
+ 
+ // Inside a single normal binary exponent, adding a nonnegative term rounds
+ // to a fixed lattice. Translation by an even number of lattice units also
+@@ -193,6 +193,7 @@
+ #[derive(Default)]
+ pub(super) struct GateTiles {
+     tiles: Vec<Tile>,
++    pub(super) parallel_pair: bool,
+ }
+ 
+ pub(super) fn uses_parallel_tiles(len: usize) -> bool {
+@@ -208,7 +209,13 @@
+     cache: &mut GateTiles,
+     update: impl Fn(usize, &mut [Complex64], &mut [Complex64]) + Sync,
+ ) -> f64 {
+-    if !parallel_update(values.len()) {
++    let eligible =
++        values.len() >= (1 << super::DENSE_FACTOR_WIRES) && rayon::current_num_threads() > 1;
++    cache.parallel_pair |= eligible;
++    // For medium factors, fuse the update and reduction only when
++    // distributing work from within the pool. Keep the first external
++    // update and short tails on their established path.
++    if !eligible || (values.len() < PARALLEL_MIN && rayon::current_thread_index().is_none()) {
+         crate::core::engine::QuantumState::visit_pair_spans(values, stride, min_span, update);
+         return sum(values);
+     }
+@@ -457,6 +464,7 @@
+                             rotate(0, lo, hi);
+                         }
+                         let got = update_pairs_and_sum(&mut values, stride, 1, &mut tiles, rotate);
++                        assert_eq!(tiles.parallel_pair, fused);
+                         assert_eq!(tiles.tiles.len(), if fused { len / TILE } else { 0 });
+                         assert_eq!(got.to_bits(), accumulate(0., &expected).to_bits());
+                         let bits = |z: &Complex64| (z.re.to_bits(), z.im.to_bits());
+--- a/crates/quantsim_core/src/core/grouped/phase_update.rs
++++ b/crates/quantsim_core/src/core/grouped/phase_update.rs
+@@ -1,6 +1,6 @@
+ //! Applying an all-ones phase to the active operands in a grouped state.
+ #[cfg(not(target_arch = "wasm32"))]
+-use super::schedule::parallel_update;
++use super::DENSE_FACTOR_WIRES;
+ use super::{needs_split_check, z_eigenvalue, FactorState, Gate, GroupedState, Wire};
+ use num_complex::Complex64;
+ use smallvec::SmallVec;
+@@ -24,9 +24,9 @@
+         }
+     };
+     #[cfg(not(target_arch = "wasm32"))]
+-    if parallel_update(values.len()) {
++    if values.len() >= 1 << DENSE_FACTOR_WIRES && rayon::current_num_threads() > 1 {
+         use rayon::prelude::*;
+-        const CHUNK: usize = 1024;
++        const CHUNK: usize = 4096;
+         values
+             .par_chunks_mut(CHUNK)
+             .enumerate()
+--- a/crates/quantsim_core/src/core/grouped/schedule.rs
++++ b/crates/quantsim_core/src/core/grouped/schedule.rs
+@@ -1,20 +1,8 @@
+-//! Keep successive native updates on large factors in the same Rayon pool.
++//! Keep successive native tile updates in the same Rayon pool.
+ #[cfg(not(target_arch = "wasm32"))]
+ use super::DENSE_FACTOR_WIRES;
+ use super::{Circuit, EvolutionScratch, GroupedState, ValidationError};
+ 
+-#[cfg(not(target_arch = "wasm32"))]
+-pub(super) const PARALLEL_MIN: usize = 1 << 18;
+-
+-// Medium factors amortize task dispatch once the caller enters the pool.
+-// Larger factors can justify a parallel update on the first external call.
+-#[cfg(not(target_arch = "wasm32"))]
+-pub(super) fn parallel_update(len: usize) -> bool {
+-    len >= 1 << DENSE_FACTOR_WIRES
+-        && (len >= PARALLEL_MIN || rayon::current_thread_index().is_some())
+-        && rayon::current_num_threads() > 1
+-}
+-
+ impl Circuit {
+     pub(super) fn evolve_grouped(
+         &self,
+@@ -26,18 +14,13 @@
+         #[cfg(not(target_arch = "wasm32"))]
+         if self.num_qubits >= DENSE_FACTOR_WIRES {
+             let mut columns = self.steps.iter().take(depth).enumerate();
+-            // Inspect only the factors touched by this operation after any
+-            // joins and splits. Finish its authored column before handing
+-            // off. The decision is independent of the gate implementation.
++            // Stop between authored columns after the first eligible pair
++            // update. No pre-scan, and no pool entry for independent wires.
+             let handoff = std::cell::Cell::new(false);
+             let prefix = std::iter::from_fn(|| if handoff.get() { None } else { columns.next() });
+             self.execute_compact_columns(prefix, "Grouped", checked, |op| {
+                 state.apply(op, &self.registry, scratch)?;
+-                if op.qubits.iter().any(|&q| {
+-                    state.factors[state.factor_index(q)].wires.len() >= DENSE_FACTOR_WIRES
+-                }) {
+-                    handoff.set(true);
+-                }
++                handoff.set(scratch.tiles.parallel_pair);
+                 Ok(())
+             })?;
+             if columns.len() == 0 {
+@@ -51,10 +34,7 @@
+             };
+             // Nested Rayon kernels can distribute work directly from a
+             // pool worker. Keep using the caller's pool when already inside.
+-            return if short
+-                || rayon::current_thread_index().is_some()
+-                || rayon::current_num_threads() == 1
+-            {
++            return if short || rayon::current_thread_index().is_some() {
+                 tail()
+             } else {
+                 rayon::scope(|_| tail())
+@@ -118,57 +98,6 @@
+     }
+ 
+     #[test]
+-    fn phase_handoff_uses_local_factors_and_preserves_authored_errors() {
+-        let mut c = Circuit::new(18);
+-        for q in 0..=16 {
+-            c.steps.push(vec![Operation::new(Gate::H, vec![q], vec![])]);
+-        }
+-        for q in 1..=15 {
+-            c.steps
+-                .push(vec![Operation::new(Gate::CZ, vec![q, 0], vec![])]);
+-        }
+-        // Remaining operands of this column must finish before handoff.
+-        let last = c.steps.len() - 1;
+-        c.steps[last].push(Operation::new(Gate::X, vec![17], vec![]));
+-        c.steps
+-            .push(vec![Operation::new(Gate::CZPow, vec![0, 1], vec![0.25])]);
+-        c.steps.push(vec![]);
+-        c.steps
+-            .push(vec![Operation::new(Gate::CZ, vec![0, 16], vec![])]);
+-        let serial = pool(1);
+-        let parallel = pool(2);
+-        for depth in [last, last + 1, last + 2, c.steps.len()] {
+-            let run = || c.run_grouped_prefix(depth).unwrap();
+-            let expected = serial.install(run);
+-            for actual in [run(), parallel.install(run)] {
+-                assert_eq!(expected.sample_wide(128, 197), actual.sample_wide(128, 197));
+-                for i in (0..1u128 << 18).step_by(13) {
+-                    let a = actual.amplitude(i).unwrap();
+-                    let b = expected.amplitude(i).unwrap();
+-                    assert_eq!(
+-                        (a.re.to_bits(), a.im.to_bits()),
+-                        (b.re.to_bits(), b.im.to_bits())
+-                    );
+-                }
+-            }
+-        }
+-        let end = c.steps.len() - 1;
+-        let error = c
+-            .run_grouped_prefix_with_budget(end + 1, Some(2 << 20))
+-            .unwrap_err();
+-        assert_eq!((error.step, error.op_index), (end, 0));
+-        assert!(error.message.contains("grouped dense-buffer limit"));
+-        for column in [last, end] {
+-            let mut c = c.clone();
+-            let slot = c.steps[column].len();
+-            c.steps[column].push(Operation::new(Gate::H, vec![0], vec![]));
+-            let error = c.run_grouped_prefix(end + 1).unwrap_err();
+-            assert_eq!((error.step, error.op_index), (column, slot));
+-            assert!(error.message.contains("more than once"));
+-        }
+-    }
+-
+-    #[test]
+     fn validation_and_budget_report_authored_indices_after_tiled_update() {
+         let c = example();
+         let e = c

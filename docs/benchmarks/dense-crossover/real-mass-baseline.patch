@@ -1,0 +1,151 @@
+--- a/crates/quantsim_core/src/core/grouped/mass.rs
++++ b/crates/quantsim_core/src/core/grouped/mass.rs
+@@ -12,33 +12,27 @@
+ // increment also fits at the true starting point. Always consume the iterator,
+ // as the caller may also be updating the amplitudes.
+ #[inline(always)]
+-pub(super) fn independent_units<const N: usize>(
++pub(super) fn independent_units(
+     base: u64,
+-    blocks: impl Iterator<Item = [f64; N]>,
++    blocks: impl Iterator<Item = [f64; LANES]>,
+ ) -> Option<u64> {
+-    const { assert!(N == 2 || N == 4) };
+-    let mut even = [f64::from_bits(base); N];
+-    let mut odd = [f64::from_bits(base + 1); N];
++    let mut even = [f64::from_bits(base); LANES];
++    let mut odd = [f64::from_bits(base + 1); LANES];
+     for terms in blocks {
+-        for i in 0..N {
++        for i in 0..LANES {
+             even[i] += terms[i];
+             odd[i] += terms[i];
+         }
+     }
+-    // With two lanes combine the exponent and adjacency checks before
+-    // branching. A failed lane may wrap its increment, which is discarded.
+-    // Each accepted increment fits in 52 bits. Four lanes keep early exit.
+     let mut units = 0u64;
+-    let mut invalid = 0u64;
+     for (even, odd) in even.into_iter().zip(odd) {
+         let end = even.to_bits();
+-        invalid |= ((odd.to_bits() ^ base) & !FRACTION) | (end.wrapping_add(1) ^ odd.to_bits());
+-        if N > 2 && invalid != 0 {
++        if odd.to_bits() & !FRACTION != base || end.wrapping_add(1) != odd.to_bits() {
+             return None;
+         }
+-        units = units.wrapping_add(end.wrapping_sub(base));
++        units += end - base;
+     }
+-    (invalid == 0).then_some(units)
++    Some(units)
+ }
+ 
+ fn term<const CANONICALIZE: bool>(z: &mut Complex64) -> f64 {
+@@ -120,7 +114,7 @@
+     sum: f64,
+     values: &mut [Complex64],
+ ) -> f64 {
+-    sum_by::<_, BLOCK, LANES>(
++    sum_by::<_, BLOCK>(
+         sum,
+         values,
+         term::<CANONICALIZE>,
+@@ -135,28 +129,22 @@
+         *x += 0.0;
+         *x * *x
+     }
+-    // Two f64s fit a NEON vector. Keep the previous width elsewhere.
+-    const REAL_LANES: usize = if cfg!(all(target_arch = "aarch64", target_feature = "neon")) {
+-        2
+-    } else {
+-        LANES
+-    };
+-    sum_by::<_, 32, REAL_LANES>(0.0, values, square, |v| v.each_mut().map(square), |x| x * x)
++    sum_by::<_, 32>(0.0, values, square, |v| v.each_mut().map(square), |x| x * x)
+ }
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(super) fn resume_real(start: f64, values: &mut [f64]) -> f64 {
+-    sum_by::<_, 32, LANES>(start, values, |x| *x * *x, |v| v.map(|x| x * x), |x| x * x)
++    sum_by::<_, 32>(start, values, |x| *x * *x, |v| v.map(|x| x * x), |x| x * x)
+ }
+ 
+-fn sum_by<T, const BLOCK: usize, const N: usize>(
++fn sum_by<T, const BLOCK: usize>(
+     mut sum: f64,
+     values: &mut [T],
+     term: impl Fn(&mut T) -> f64,
+-    terms: impl Fn(&mut [T; N]) -> [f64; N],
++    terms: impl Fn(&mut [T; LANES]) -> [f64; LANES],
+     stored: impl Fn(&T) -> f64,
+ ) -> f64 {
+-    const { assert!(BLOCK > 0 && BLOCK.is_multiple_of(N)) };
++    const { assert!(BLOCK > 0 && BLOCK.is_multiple_of(LANES)) };
+     let (blocks, tail) = values.as_chunks_mut::<BLOCK>();
+     // A successful certificate guarantees the same exponent on exit.
+     // Reuse its base until a scalar fold can change the spacing.
+@@ -167,7 +155,7 @@
+             base = sum.to_bits() & !FRACTION;
+             continue;
+         }
+-        let terms = block.as_chunks_mut::<N>().0.iter_mut().map(&terms);
++        let terms = block.as_chunks_mut::<LANES>().0.iter_mut().map(&terms);
+         if let Some(units) = independent_units(base, terms) {
+             if units <= FRACTION - (sum.to_bits() & FRACTION) {
+                 sum = f64::from_bits(sum.to_bits() + units);
+@@ -183,54 +171,6 @@
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-
+-    #[cfg(not(target_arch = "wasm32"))]
+-    #[test]
+-    fn packed_real_sum_matches_serial_squares_and_zero_signs() {
+-        let check = |mut values: Vec<f64>| {
+-            let mut reference = values.clone();
+-            let expected = reference.iter_mut().fold(0., |s, x| {
+-                *x += 0.;
+-                s + *x * *x
+-            });
+-            let actual = real_sum(&mut values);
+-            assert_eq!(actual.to_bits(), expected.to_bits());
+-            for (x, y) in values.iter().zip(reference) {
+-                assert_eq!(x.to_bits(), y.to_bits());
+-            }
+-        };
+-        // Squaring 2^-27 gives a half-ULP at a running total of 0.5.
+-        // Place it in every position with both incoming parities.
+-        for i in 0..64 {
+-            for odd in [false, true] {
+-                let mut values = vec![-0.; 131];
+-                values[0] = 0.5;
+-                values[1] = -0.5;
+-                if odd {
+-                    values[2] = f64::EPSILON.sqrt() * std::f64::consts::FRAC_1_SQRT_2;
+-                }
+-                values[64 + i] = 2f64.powi(-27);
+-                values[130] = f64::from_bits(1);
+-                check(values);
+-            }
+-        }
+-        let mut rng = 311u64;
+-        for exponent in [-550, -537, -511, -40, 0, 100, 500, 511] {
+-            let row: Vec<_> = (0..4099)
+-                .map(|i| {
+-                    rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+-                    if i % 7 == 0 {
+-                        -0.
+-                    } else {
+-                        rng as i64 as f64 * 2f64.powi(exponent - 63)
+-                    }
+-                })
+-                .collect();
+-            for len in [0, 1, 15, 31, 32, 33, 64, 65, 512, 4099] {
+-                check(row[..len].to_vec());
+-            }
+-        }
+-    }
+ 
+     #[cfg(not(target_arch = "wasm32"))]
+     #[test]

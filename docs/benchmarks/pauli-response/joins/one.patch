@@ -1,0 +1,11 @@
+--- a/crates/quantsim_core/src/core/pauli_response/contract/reachable.rs
++++ b/crates/quantsim_core/src/core/pauli_response/contract/reachable.rs
+@@ -140,7 +140,7 @@
+                 // ordinary layer. Bit zero is the affine constant.
+                 let n = rest
+                     .iter()
+-                    .position(|st| st.keep.ones().count() - 1 <= MAX_ENTRIES.ilog2() as usize)
++                    .position(|st| st.keep.ones().count() - 1 <= 1)
+                     .ok_or("Pauli response invalid final boundary")?
+                     + 1;
+                 t.batches(&mut rest[..n], &mut states, &mut cache)?;

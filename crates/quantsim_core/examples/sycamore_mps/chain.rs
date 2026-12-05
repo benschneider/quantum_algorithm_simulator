@@ -230,7 +230,19 @@ impl ColumnMps {
         bit: usize,
         gate: &DMatrix<Complex64>,
     ) -> Result<(), &'static str> {
-        self.apply_legs(column, &[(bit, gate)])
+        self.apply_leg_with_limit(column, bit, gate, usize::MAX)
+    }
+
+    // A speculative caller discards the whole trial on rejection. Keep
+    // this separate from cut_caps, which requests Schmidt truncation.
+    pub(super) fn apply_leg_with_limit(
+        &mut self,
+        column: usize,
+        bit: usize,
+        gate: &DMatrix<Complex64>,
+        rank_limit: usize,
+    ) -> Result<(), &'static str> {
+        self.apply_legs(column, &[(bit, gate)], rank_limit)
     }
 
     /// Apply both horizontal gates across a cut before a single factorization.
@@ -241,7 +253,7 @@ impl ColumnMps {
         top: &DMatrix<Complex64>,
         bottom: &DMatrix<Complex64>,
     ) -> Result<(), &'static str> {
-        self.apply_legs(column, &[(0, top), (1, bottom)])
+        self.apply_legs(column, &[(0, top), (1, bottom)], usize::MAX)
     }
 
     /// Apply a CZ across a leg and leave the orthogonality center on the left.
@@ -286,7 +298,7 @@ impl ColumnMps {
             mut r,
             permutation,
             discarded,
-        } = retained_pivoted_qr(core.adjoint(), PHYSICAL * left.max(right))?;
+        } = retained_pivoted_qr(core.adjoint(), PHYSICAL * left.max(right), usize::MAX)?;
         let rank = q.ncols();
         permutation.inv_permute_columns(&mut r);
         let mut center = DMatrix::zeros(4 * left, rank);
@@ -310,6 +322,7 @@ impl ColumnMps {
         &mut self,
         column: usize,
         gates: &[(usize, &DMatrix<Complex64>)],
+        rank_limit: usize,
     ) -> Result<(), &'static str> {
         assert!(column < self.sites.len() - 1);
         assert!(gates
@@ -328,7 +341,7 @@ impl ColumnMps {
             mut r,
             permutation,
             mut discarded,
-        } = retained_pivoted_qr(pair, dim)?;
+        } = retained_pivoted_qr(pair, dim, rank_limit)?;
         let rank = q.ncols();
         let cap = self.cut_caps[column];
         let mut center = if rank > cap {
@@ -410,39 +423,127 @@ struct RetainedQr {
 }
 
 /// Clear column i and select the next pivot from the updated trailing block.
-fn clear_column_and_find_pivot(packed: &mut DMatrix<Complex64>, i: usize) -> (Complex64, usize) {
-    let (mut left, mut right) = packed.columns_range_pair_mut(i, i + 1..);
-    let mut axis = left.rows_range_mut(i..);
+fn clear_column_and_find_pivot(
+    packed: &mut DMatrix<Complex64>,
+    i: usize,
+    workers: usize,
+) -> (Complex64, usize) {
+    let rows = packed.nrows();
+    let cols = packed.ncols() - i - 1;
+    let (left, right) = packed.as_mut_slice().split_at_mut((i + 1) * rows);
+    let mut axis = nalgebra::DVectorViewMut::from_slice(&mut left[i * rows + i..], rows - i);
     let (norm, nonzero) = householder::reflection_axis_mut(&mut axis);
     if !nonzero {
-        return (norm, i + 1 + right.rows_range(i + 1..).icamax_full().1);
+        return (
+            norm,
+            i + 1 + packed.view_range(i + 1.., i + 1..).icamax_full().1,
+        );
     }
     let sign = norm.signum().conj();
     let reflector = Reflection::new(Unit::new_unchecked(axis), Complex64::ZERO);
-    let mut best = 0.0;
-    let mut next = i + 1;
-    for (j, mut col) in right.rows_range_mut(i..).column_iter_mut().enumerate() {
-        reflector.reflect_with_sign(&mut col, sign);
-        // Row i belongs to R. Only the rows below it can select the next pivot.
-        let tail = &col.as_slice()[1..];
-        // Seed and break ties in the same column order as icamax_full.
-        if j == 0 {
-            best = tail[0].norm1();
+    let reflect_block = |block: &mut [Complex64], first: usize| {
+        let mut best = 0.0;
+        let mut next = first;
+        for (j, col) in block.chunks_exact_mut(rows).enumerate() {
+            let mut active = nalgebra::DVectorViewMut::from_slice(&mut col[i..], rows - i);
+            reflector.reflect_with_sign(&mut active, sign);
+            // Row i belongs to R. Match icamax_full's seed and first-column tie rule.
+            let tail = &col[i + 1..];
+            if first == 0 && j == 0 {
+                best = tail[0].norm1();
+            }
+            let peak = tail.iter().map(|z| z.norm1()).fold(0.0, f64::max);
+            if peak > best {
+                best = peak;
+                next = first + j;
+            }
         }
-        let peak = tail.iter().map(|z| z.norm1()).fold(0.0, f64::max);
-        if peak > best {
-            best = peak;
-            next = i + 1 + j;
+        (best, next)
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    if workers > 1 && (rows - i) * cols >= QR_PARALLEL_AREA {
+        use rayon::prelude::*;
+        // Four coarse blocks bound per-reflector synchronization on these dense columns.
+        let mut peaks = [(0.0, 0); 4];
+        let block_cols = cols.div_ceil(workers.min(peaks.len()));
+        let blocks = cols.div_ceil(block_cols);
+        right
+            .par_chunks_mut(rows * block_cols)
+            .zip(&mut peaks[..blocks])
+            .enumerate()
+            .for_each(|(b, (block, peak))| *peak = reflect_block(block, b * block_cols));
+        let (mut best, mut next) = peaks[0];
+        for &(peak, j) in &peaks[1..blocks] {
+            if peak > best {
+                best = peak;
+                next = j;
+            }
         }
+        return (norm, i + 1 + next);
     }
-    (norm, next)
+    let _ = (workers, cols);
+    (norm, i + 1 + reflect_block(right, 0).1)
 }
 
-/// Factor the whole matrix to measure the trailing residual, then materialize
-/// just the columns of Q that contribute to the retained bond.
+#[cfg(not(target_arch = "wasm32"))]
+const QR_PARALLEL_AREA: usize = 12_288;
+
+// A rank-k approximation captures at most k * ||A||_2^2 of the
+// squared Frobenius norm. Bound ||A||_2^2 by ||A||_1 * ||A||_inf,
+// using |re| + |im| as an upper bound on each complex modulus.
+// Decline only when even the best rank-limit approximation would lose
+// over half the weight. This large margin separates the test from the
+// QR roundoff cutoff. Inconclusive cases still use the ordinary QR.
+fn exceeds_rank_by_mass(a: &DMatrix<Complex64>, limit: usize) -> bool {
+    let twice = limit.saturating_mul(2);
+    if a.nrows().min(a.ncols()) <= twice {
+        return false;
+    }
+    let mut rows = vec![0.; a.nrows()];
+    let mut largest_col = 0f64;
+    let mut mass = 0.;
+    for col in a.as_slice().chunks_exact(a.nrows()) {
+        let mut sum = 0.;
+        for (z, row) in col.iter().zip(&mut rows) {
+            let x = z.norm1();
+            sum += x;
+            *row += x;
+            mass += z.norm_sqr();
+        }
+        largest_col = largest_col.max(sum);
+    }
+    let bound = largest_col * rows.into_iter().fold(0., f64::max);
+    mass.is_normal() && bound.is_normal() && mass > twice as f64 * bound
+}
+
+/// Once the mass check passes, measure the trailing residual with full QR
+/// and materialize only the Q columns needed for an admissible bond.
 fn retained_pivoted_qr(
+    packed: DMatrix<Complex64>,
+    cutoff_dimension: usize,
+    rank_limit: usize,
+) -> Result<RetainedQr, &'static str> {
+    if exceeds_rank_by_mass(&packed, rank_limit) {
+        return Err("retained bond exceeds speculative limit");
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if packed.len() >= QR_PARALLEL_AREA {
+        let workers = rayon::current_num_threads();
+        if workers > 1 {
+            // Enter the pool once for the whole sequence of dependent pivots.
+            return rayon::scope(|_| {
+                retained_qr_inner(packed, cutoff_dimension, rank_limit, workers)
+            });
+        }
+    }
+    retained_qr_inner(packed, cutoff_dimension, rank_limit, 1)
+}
+
+fn retained_qr_inner(
     mut packed: DMatrix<Complex64>,
     cutoff_dimension: usize,
+    rank_limit: usize,
+    workers: usize,
 ) -> Result<RetainedQr, &'static str> {
     let width = packed.nrows().min(packed.ncols());
     let mut perm = PermutationSequence::identity_generic(Dyn(width));
@@ -457,7 +558,7 @@ fn retained_pivoted_qr(
         packed.swap_columns(i, pivot);
         perm.append_permutation(i, pivot);
         if i + 1 < width {
-            let (norm, next) = clear_column_and_find_pivot(&mut packed, i);
+            let (norm, next) = clear_column_and_find_pivot(&mut packed, i, workers);
             diagonal.push(norm);
             pivot = next;
         } else {
@@ -467,12 +568,40 @@ fn retained_pivoted_qr(
     let mut r = packed.rows(0, width).upper_triangle();
     r.set_partial_diagonal(diagonal.iter().map(|z| Complex64::from(z.norm())));
     let (rank, discarded) = roundoff_rank(&r, cutoff_dimension)?;
+    if rank > rank_limit {
+        return Err("retained bond exceeds speculative limit");
+    }
     let mut q = DMatrix::identity(packed.nrows(), rank);
     // Reflectors starting below row rank leave the leading identity columns fixed.
-    for i in (0..rank).rev() {
-        let axis = Unit::new_unchecked(packed.view_range(i.., i));
-        let reflector = Reflection::new(axis, Complex64::ZERO);
-        reflector.reflect_with_sign(&mut q.view_range_mut(i.., i..), diagonal[i].signum());
+    let rows = q.nrows();
+    let form_q = |first: usize, data: &mut [Complex64]| {
+        let cols = data.len() / rows;
+        let mut block = DMatrixViewMut::from_slice(data, rows, cols);
+        for i in (0..first + cols).rev() {
+            let axis = Unit::new_unchecked(packed.view_range(i.., i));
+            let reflector = Reflection::new(axis, Complex64::ZERO);
+            reflector.reflect_with_sign(
+                &mut block.view_range_mut(i.., i.saturating_sub(first)..),
+                diagonal[i].signum(),
+            );
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let parallel_q = workers > 1 && rank >= 8 && rank.saturating_mul(q.len()) >= 65_536;
+    #[cfg(target_arch = "wasm32")]
+    let parallel_q = false;
+    if parallel_q {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use rayon::prelude::*;
+            let cols = rank.div_ceil(workers * 4).max(2);
+            q.as_mut_slice()
+                .par_chunks_mut(cols * rows)
+                .enumerate()
+                .for_each(|(b, block)| form_q(b * cols, block));
+        }
+    } else {
+        form_q(0, q.as_mut_slice());
     }
     if rank < width {
         r.resize_vertically_mut(rank, Complex64::ZERO);
@@ -643,28 +772,61 @@ mod tests {
     #[test]
     fn next_pivot_uses_trailing_rows_and_keeps_the_first_tied_column() {
         let i = 1;
-        for entry in [Complex64::ZERO, Complex64::new(0.0, 2.0)] {
-            let mut packed = DMatrix::zeros(4, 6);
-            packed[(i, i)] = entry;
-            packed[(i, 2)] = Complex64::from(100.0);
-            packed[(3, 3)] = Complex64::new(3.0, -4.0);
-            packed[(2, 4)] = Complex64::from(6.0);
-            packed[(2, 5)] = Complex64::new(0.0, 7.0);
+        for workers in [1, 4] {
+            for entry in [Complex64::ZERO, Complex64::new(0.0, 2.0)] {
+                let mut packed = DMatrix::zeros(128, 144);
+                packed[(i, i)] = entry;
+                packed[(i, 2)] = Complex64::from(100.0);
+                packed[(3, 3)] = Complex64::new(3.0, -4.0);
+                packed[(2, 4)] = Complex64::from(6.0);
+                packed[(2, 142)] = Complex64::new(0.0, 7.0);
 
-            let mut reference = packed.clone();
-            let expected_norm = householder::clear_column_unchecked(&mut reference, i, 0, None);
-            let expected_pivot = i + 1 + reference.view_range(i + 1.., i + 1..).icamax_full().1;
-            assert_eq!(expected_pivot, 3);
+                let mut reference = packed.clone();
+                let expected_norm = householder::clear_column_unchecked(&mut reference, i, 0, None);
+                let expected_pivot = i + 1 + reference.view_range(i + 1.., i + 1..).icamax_full().1;
+                assert_eq!(expected_pivot, 3);
 
-            let (norm, pivot) = clear_column_and_find_pivot(&mut packed, i);
-            assert_eq!((norm, pivot), (expected_norm, expected_pivot));
-            assert_eq!(packed, reference);
+                let (norm, pivot) = clear_column_and_find_pivot(&mut packed, i, workers);
+                assert_eq!((norm, pivot), (expected_norm, expected_pivot));
+                assert_eq!(packed, reference);
+            }
+        }
+    }
+
+    #[test]
+    fn mass_bound_only_declines_well_separated_rank_overflow() {
+        for rank in [32, 64, 65, 128, 129, 192] {
+            let a = DMatrix::from_fn(192, 192, |i, j| {
+                if j < rank && i == (j * 5) % 192 {
+                    Complex64::I
+                } else {
+                    Complex64::ZERO
+                }
+            });
+            assert_eq!(exceeds_rank_by_mass(&a, 64), rank > 128);
+            assert!(!exceeds_rank_by_mass(&a, usize::MAX));
+            let full = retained_pivoted_qr(a.clone(), 192, usize::MAX).unwrap();
+            assert_eq!(full.q.ncols(), rank);
+            assert_eq!(retained_pivoted_qr(a, 192, 64).is_ok(), rank <= 64);
+        }
+        for x in [f64::NAN, f64::INFINITY, f64::MAX, f64::from_bits(1), 0.] {
+            let a = DMatrix::from_diagonal_element(9, 9, Complex64::from(x));
+            assert!(!exceeds_rank_by_mass(&a, 3));
         }
     }
 
     #[test]
     fn retained_q_matches_full_pivoted_qr_for_complex_rectangular_inputs() {
-        for (rows, cols, rank) in [(1, 1, 1), (13, 7, 3), (5, 12, 1), (6, 11, 6), (9, 5, 5)] {
+        for (rows, cols, rank) in [
+            (1, 1, 1),
+            (13, 7, 3),
+            (5, 12, 1),
+            (6, 11, 6),
+            (9, 5, 5),
+            (128, 144, 32),
+            (144, 128, 32),
+            (160, 144, 64),
+        ] {
             let matrix = DMatrix::from_fn(rows, cols, |i, j| {
                 let k = j % rank;
                 let x = (1 + i + k * rows) as f64;
@@ -679,7 +841,8 @@ mod tests {
             let (full_q, full_r, perm) = matrix.clone().col_piv_qr().unpack();
             let (expected_rank, lost) = roundoff_rank(&full_r, dim).unwrap();
             assert_eq!(expected_rank, rank);
-            let kept = retained_pivoted_qr(matrix, dim).unwrap();
+            assert!(retained_pivoted_qr(matrix.clone(), dim, rank - 1).is_err());
+            let kept = retained_pivoted_qr(matrix, dim, rank).unwrap();
             assert_eq!(kept.discarded, lost);
             assert_eq!(kept.q, full_q.columns(0, rank));
             assert_eq!(kept.r, full_r.rows(0, rank));
@@ -689,7 +852,7 @@ mod tests {
             kept.permutation.inv_permute_columns(&mut actual);
             assert_eq!(actual, expected);
         }
-        assert!(retained_pivoted_qr(DMatrix::zeros(3, 4), 4).is_err());
+        assert!(retained_pivoted_qr(DMatrix::zeros(3, 4), 4, usize::MAX).is_err());
     }
 
     #[test]

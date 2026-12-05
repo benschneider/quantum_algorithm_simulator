@@ -1,5 +1,7 @@
 # Stretching the hydrogen molecule
 
+The [angle batch comparison](angle-batch.md) measures per-lane layout reuse on recorded H₂ trials and verifies the resulting optimizer sequence.
+
 This reference calculation follows two electrons in two spatial orbitals as two fixed hydrogen nuclei move apart. It uses the ground-state singlet sector of the published Bravyi–Kitaev Hamiltonian in the minimal STO-6G basis. Symmetries reduce the four spin orbitals to two register qubits. Distances and six Pauli coefficients come from nine rows of O’Malley et al., Table I, with the Hamiltonian defined in Eq. A6. The identity coefficient includes the geometry-dependent proton–proton repulsion in the total energy. The table rounds its coefficients to four decimal places. [Paper and Table I](https://arxiv.org/pdf/1512.06860#page=13) · [Publication](https://doi.org/10.1103/PhysRevX.6.031007) · [Input coefficients](h2_terms.csv)
 
 ![Hydrogen bond-stretch potential energies](h2-stretch.png)
@@ -36,6 +38,8 @@ For the energy to stretch H₂ from 0.75 to 1.50 Å, the choice of orbital basis
 PySCF 2.10.0 included both electrons and every orbital in each basis. Direct application of the integral Hamiltonian to its returned eigenvector gave a residual below 5.5 × 10⁻¹² Eh across both bases. Regenerating the minimal-basis integrals changed this energy difference by 0.00023445 Eh. Enlarging the orbital basis changed it by 0.03305 Eh, about 21 times the paper's illustrative chemical-accuracy target of 0.0016 Eh. This second calculation measures sensitivity to basis choice. A physical prediction at that tolerance would need evidence of basis convergence and a model appropriate to the intended observable. [O’Malley et al., corrected Hamiltonian and target](https://arxiv.org/abs/1512.06860v2) · [PySCF full CI](https://pyscf.org/user/ci.html)
 
 The [orbital-basis sweep](basis-sweep.md) compares the same stretch with a published fixed-nuclei reference. The [orbital-pair experiment](pair-orbitals.md) measures how much of the larger-basis accuracy survives in a Quantsim circuit.
+
+The nine-geometry sweep measures the cost of reusing an Ry/CX circuit across trial states and distributing bond lengths across workers for 28 and 60 orbitals. [Generation, memory and CPU use by process](workspace-loads.md) · [Previous sweep](workspace-current.md) · [Original comparison](trial-sweep.md)
 
 ## Replay
 

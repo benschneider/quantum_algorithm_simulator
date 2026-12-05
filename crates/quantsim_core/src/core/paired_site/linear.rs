@@ -231,10 +231,9 @@ impl ExecutionBudget {
         let before = pair_entries(state);
         // All incoming bonds are <= 64, so this uncapped QR operates on at
         // most a 256 x 256 matrix. Never truncate a rank to satisfy the budget.
-        state.apply_leg(site, bit, matrix).ok()?;
-        if state.tensors()[site].ncols() > 1 << MAX_BOND_LOG2 {
-            return None;
-        }
+        state
+            .apply_leg_with_limit(site, bit, matrix, 1 << MAX_BOND_LOG2)
+            .ok()?;
         *entries = *entries - before + pair_entries(state);
         if *entries > max_entries {
             // Moving the center can also shrink bonds outside this pair.

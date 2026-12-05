@@ -1,0 +1,66 @@
+--- a/crates/quantsim_core/src/core/grouped/split.rs
++++ b/crates/quantsim_core/src/core/grouped/split.rs
+@@ -174,6 +174,63 @@
+     scale: f64,
+     transfer: Option<TransferMap>,
+ ) {
++    if values.len() >= 512 {
++        let width = values.len() / 64;
++        let key = |z: Complex64| (z.re.to_bits(), z.im.to_bits());
++        let mut numeric = 0u64;
++        let mut dirty = 0u64;
++        let mut uniform = 0u64;
++        let mut runs = 0;
++        for (b, row) in values.chunks_exact(width).enumerate() {
++            if row.iter().any(|&z| z != Complex64::ZERO) {
++                numeric |= 1 << b;
++            }
++            if row.iter().any(|&z| key(z) != (0, 0)) {
++                dirty |= 1 << b;
++            }
++            let changes = row.windows(2).filter(|p| key(p[0]) != key(p[1])).count();
++            runs += changes + 1;
++            if changes == 0 {
++                uniform |= 1 << b;
++            }
++        }
++        let mut unchanged = 0u32;
++        let mut result_uniform = 0u32;
++        let mut entries = 0;
++        let mut clear = 0u32;
++        let mut samples = Vec::new();
++        for b in 0..32 {
++            let start = b * width;
++            let output = |i| key(values[row_index(i, mask, side)] * scale);
++            let first = output(start);
++            let mut changed = 0;
++            let mut constant = true;
++            let mut pattern = [0u64; 4];
++            for i in start..start + width {
++                let k = output(i);
++                changed += usize::from(k != key(values[i]));
++                constant &= k == first;
++                pattern[((k.0 >> 63) + 2 * (k.1 >> 63)) as usize] += 1;
++            }
++            if b < 4 || (b % 8 == 0) {
++                samples.push(pattern);
++            }
++            entries += changed;
++            if changed == 0 {
++                unchanged |= 1 << b;
++            }
++            if constant {
++                result_uniform |= 1 << b;
++                if first == (0, 0) {
++                    clear |= 1 << b;
++                }
++            }
++        }
++        eprintln!("{},{mask},{side},{scale},{numeric:x},{dirty:x},{uniform:x},{runs},{unchanged:x},{result_uniform:x},{entries},{clear:x}",values.len());
++        if std::env::var_os("PATTERN").is_some() {
++            eprintln!("{samples:?}");
++        }
++    }
+     let half = values.len() / 2;
+     let transfer = transfer.filter(|_| scale.is_finite() && scale > 0.);
+     let width = transfer.map_or(half, |_| values.len() / 64);

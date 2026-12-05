@@ -1,0 +1,49 @@
+--- a/crates/quantsim_core/src/core/compact/blocks/plan.rs
++++ b/crates/quantsim_core/src/core/compact/blocks/plan.rs
+@@ -464,10 +464,17 @@
+     } else {
+         &priorities[..3]
+     };
++    let mut tried=0;
++    let mut valid=0;
++    let mut win=0;
++    let mut first=0;
++    let mut low=f64::INFINITY;
++    let mut at12=f64::INFINITY;
+     for attempt in 0..attempts {
+         if pass.exhausted(attempt, ns_per_tree, cutoff, best.is_some()) {
+             break;
+         }
++        tried+=1;
+         let (priority, seed) = if matches!(pass, Pass::Reduced { .. }) {
+             (Priority::RelativeGrowth, attempt as u64)
+         } else {
+@@ -484,6 +491,10 @@
+             &mut projections,
+             cutoff,
+         ) {
++            valid+=1;
++            if score < low {low=score;win=attempt+1;}
++            if attempt < 12 {at12=at12.min(score);}
++            if first==0 && score < budget {first=attempt+1;}
+             completed = true;
+             if score < cutoff {
+                 cutoff = score;
+@@ -491,6 +502,7 @@
+             }
+         }
+     }
++    eprintln!("TRACE,{original},{pinned},{},{budget},{attempts},{tried},{valid},{first},{win},{},{}",leaves.len(),at12/budget,low/budget);
+     if !completed && original {
+         failure::remember(leaves, bits, attempts);
+     }
+--- a/crates/quantsim_core/src/core/compact/blocks/pin.rs
++++ b/crates/quantsim_core/src/core/compact/blocks/pin.rs
+@@ -85,6 +85,7 @@
+         }
+     }
+     leaves.retain(|x| !x.values.is_empty());
++    eprintln!("PINS,{pinned}");
+     pinned
+ }
+ 

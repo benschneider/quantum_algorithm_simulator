@@ -71,3 +71,5 @@ python3 "$B/run.py" "$OUT" "$OUT/results" verify
 python3 "$B/run.py" "$OUT" "$OUT/results" time --trials 5
 python3 "$B/run.py" "$OUT" "$OUT/results" editor --trials 3
 ```
+
+[Current pressure tests and speculative rank checks](pressure.md) · [Wide MaxCut application](../maxcut/README.md)

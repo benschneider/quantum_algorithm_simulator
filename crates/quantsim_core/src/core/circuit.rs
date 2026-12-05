@@ -7,6 +7,9 @@
 pub(super) mod fourier;
 pub(super) mod phase;
 pub use phase::PhaseIndex;
+mod batch;
+pub use batch::evaluate_batch;
+pub(crate) use batch::map_with_workspace;
 mod layout;
 mod sections;
 pub use fourier::forward_qft_steps;

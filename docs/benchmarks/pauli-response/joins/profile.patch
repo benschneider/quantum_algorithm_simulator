@@ -1,0 +1,98 @@
+--- a/crates/quantsim_core/src/core/pauli_response/contract/reachable.rs
++++ b/crates/quantsim_core/src/core/pauli_response/contract/reachable.rs
+@@ -5,6 +5,32 @@
+ use super::super::span;
+ use super::{Bits, Frame, Op, Result, Tape, Term, CACHE_BITS, LIMIT, MAX_WORK};
+ 
++#[derive(Default)]
++struct Stats {
++    splits: usize,
++    chunks: usize,
++    max_bits: usize,
++    peak: usize,
++    held: usize,
++    work: usize,
++    insertions: usize,
++    merges: usize,
++}
++thread_local! {static STATS:std::cell::RefCell<Stats>=Default::default();}
++fn note(f: impl FnOnce(&mut Stats)) {
++    STATS.with(|v| f(&mut v.borrow_mut()))
++}
++struct Report;
++impl Drop for Report {
++    fn drop(&mut self) {
++        note(|s| {
++            eprintln!(
++                "join {} {} {} {} {} {} {}",
++                s.splits, s.chunks, s.max_bits, s.peak, s.work, s.insertions, s.merges
++            )
++        })
++    }
++}
+ const MAX_ENTRIES: usize = 1 << 14;
+ 
+ // Keep factors with connected selection dependencies together. The
+@@ -76,6 +102,8 @@
+         basis: &[Bits],
+         zx: &[Bits],
+     ) -> Result<Self> {
++        note(|p| *p = Stats::default());
++        let _report = Report;
+         let mut factors = Vec::with_capacity(f.anti.len());
+         let mut past = Bits::unit(0);
+         for (k, &a) in f.anti.iter().enumerate() {
+@@ -156,6 +184,7 @@
+     }
+     fn charge(&mut self, n: usize) -> Result<()> {
+         self.work += n;
++        note(|p| p.work = self.work);
+         if self.work > MAX_WORK {
+             Err(LIMIT)
+         } else {
+@@ -195,6 +224,11 @@
+                     key.xor(st.start);
+                 }
+             }
++            note(|p| {
++                p.peak = p
++                    .peak
++                    .max(p.held + size_of::<Entry>() * (states.capacity() + next.capacity()))
++            });
+             if next.is_empty() {
+                 states.clear();
+                 break;
+@@ -243,7 +277,16 @@
+         let size = cap.checked_shr(peak as u32).unwrap_or(0).max(1);
+         let mut current = Vec::with_capacity(cap);
+         let mut next = Vec::with_capacity(cap);
++        note(|p| {
++            p.splits += 1;
++            p.max_bits = p.max_bits.max(coords.len());
++            p.held = states.capacity() * size_of::<Entry>() + join.capacity() * size_of::<Term>();
++            p.peak = p
++                .peak
++                .max(p.held + (current.capacity() + next.capacity()) * size_of::<Entry>());
++        });
+         for part in states.chunks(size) {
++            note(|p| p.chunks += 1);
+             current.clear();
+             current.extend_from_slice(part);
+             if self.advance(steps, &mut current, &mut next, cap, cache)? != steps.len() {
+@@ -256,13 +299,16 @@
+                     .rev()
+                     .fold(0, |acc, &i| (acc << 1) | usize::from(key.has(i)));
+                 if join[idx] == Term::ZERO {
++                    note(|p| p.insertions += 1);
+                     join[idx] = v;
+                 } else {
+                     self.charge(1)?;
++                    note(|p| p.merges += 1);
+                     join[idx] = self.add(join[idx], v, cache);
+                 }
+             }
+         }
++        note(|p| p.held = 0);
+         drop(current);
+         drop(next);
+         states.clear();

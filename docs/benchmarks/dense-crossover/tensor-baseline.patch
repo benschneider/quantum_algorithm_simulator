@@ -1,0 +1,233 @@
+--- a/crates/quantsim_core/src/core/grouped.rs
++++ b/crates/quantsim_core/src/core/grouped.rs
+@@ -62,19 +62,6 @@
+         layout.size()
+     ))?;
+     Ok((len, amplitudes))
+-}
+-
+-// Populate a reserved two-factor join without initializing and revisiting
+-// the output. Retain the original left-to-right complex multiplication.
+-fn append_tensor(low: &[Complex64], high: &[Complex64], out: &mut Vec<Complex64>) {
+-    if let &[a, b] = low {
+-        let (a, b) = (Complex64::ONE * a, Complex64::ONE * b);
+-        out.extend(high.iter().flat_map(|&z| [a * z, b * z]));
+-    } else {
+-        for &h in high {
+-            out.extend(low.iter().map(|&l| (Complex64::ONE * l) * h));
+-        }
+-    }
+ }
+
+ #[derive(Debug, Clone)]
+@@ -455,20 +442,19 @@
+     // Tensor the sources into the already reserved buffer, in factor append
+     // order. Multiplying by ONE first preserves the original signed zeros.
+     fn populate_join(&self, inputs: &[u32], len: usize, values: &mut Vec<Complex64>) {
++        #[cfg(not(target_arch = "wasm32"))]
+         if let &[high_wire, low_wire] = inputs {
+-            let low = self.factors[self.factor_index(low_wire)].amplitudes();
+-            let high = self.factors[self.factor_index(high_wire)].amplitudes();
+-            #[cfg(not(target_arch = "wasm32"))]
+             if ordered_norm::uses_parallel_tiles(len) {
+                 use rayon::prelude::*;
++                let low = self.factors[self.factor_index(low_wire)].amplitudes();
++                let high = self.factors[self.factor_index(high_wire)].amplitudes();
+                 let shift = low.len().trailing_zeros();
+-                let entry =
+-                    |i: usize| (Complex64::ONE * low[i & (low.len() - 1)]) * high[i >> shift];
+-                (0..len).into_par_iter().map(entry).collect_into_vec(values);
++                (0..len)
++                    .into_par_iter()
++                    .map(|i| (Complex64::ONE * low[i & (low.len() - 1)]) * high[i >> shift])
++                    .collect_into_vec(values);
+                 return;
+             }
+-            append_tensor(low, high, values);
+-            return;
+         }
+         values.resize(len, Complex64::ONE);
+         let mut shift = 0;
+--- a/crates/quantsim_core/src/core/grouped/split.rs
++++ b/crates/quantsim_core/src/core/grouped/split.rs
+@@ -64,6 +64,7 @@
+                 failed_address = Some(address);
+                 continue;
+             }
++            let row = row_indices(values.len(), mask, pivot_bit);
+             let scale = 1.0_f64.hypot(ratio.norm());
+             let mut pair = [Complex64::from(1.0 / scale), ratio / scale];
+             if pivot_bit != 0 {
+@@ -72,18 +73,24 @@
+             // The pivot branch of the detached wire is real and positive.
+             // Its original phase stays in the remaining amplitudes.
+             if in_place {
+-                compact_row(values, mask, pivot_bit, scale);
+-            } else if self.wires.len() == 2 {
+-                let mut rest =
+-                    row_indices(values.len(), mask, pivot_bit).map(|i| values[i] * scale);
+-                self.state = FactorState::Single(Wire::from_factor([
+-                    rest.next().expect("two-entry row"),
+-                    rest.next().expect("two-entry row"),
+-                ]));
++                // Each source index is >= its destination. Preserve factor
++                // order, arithmetic and the sampler without another allocation.
++                for (dest, source) in row.enumerate() {
++                    values[dest] = values[source] * scale;
++                }
++                values.truncate(values.len() / 2);
+             } else {
+-                let (_, mut remainder) = reserve_group(self.wires.len() - 1)?;
+-                append_row(values, mask, pivot_bit, scale, &mut remainder);
+-                self.state = FactorState::Group(remainder);
++                let mut rest = row.map(|i| values[i] * scale);
++                self.state = if self.wires.len() == 2 {
++                    FactorState::Single(Wire::from_factor([
++                        rest.next().expect("two-entry row"),
++                        rest.next().expect("two-entry row"),
++                    ]))
++                } else {
++                    let (_, mut remainder) = reserve_group(self.wires.len() - 1)?;
++                    remainder.extend(rest);
++                    FactorState::Group(remainder)
++                };
+             }
+             return Ok(Some(Factor {
+                 order,
+@@ -101,51 +108,6 @@
+         let low = i & (mask - 1);
+         ((i - low) << 1) | side | low
+     })
+-}
+-
+-// Append the pivot row in address order. The lowest bit selects alternating
+-// entries. Higher bits select contiguous runs from each pair of runs.
+-fn append_row(
+-    values: &[Complex64],
+-    mask: usize,
+-    side: usize,
+-    scale: f64,
+-    out: &mut Vec<Complex64>,
+-) {
+-    if mask == 1 {
+-        let side = side & 1;
+-        out.extend(values.as_chunks::<2>().0.iter().map(|v| v[side] * scale));
+-    } else if mask < 8 {
+-        out.extend(row_indices(values.len(), mask, side).map(|i| values[i] * scale));
+-    } else {
+-        for chunk in values.chunks_exact(2 * mask) {
+-            let run = &chunk[side..side + mask];
+-            if scale == 1.0 {
+-                out.extend_from_slice(run);
+-            } else {
+-                out.extend(run.iter().map(|&z| z * scale));
+-            }
+-        }
+-    }
+-}
+-
+-// Retain capacity under a tight budget. Each destination ends before the next
+-// unread source. The first run in the low branch is already in position.
+-fn compact_row(values: &mut Vec<Complex64>, mask: usize, side: usize, scale: f64) {
+-    let len = values.len();
+-    if mask >= 8 && scale == 1.0 {
+-        for dest in (0..len / 2).step_by(mask) {
+-            let start = 2 * dest + side;
+-            if dest != start {
+-                values.copy_within(start..start + mask, dest);
+-            }
+-        }
+-    } else {
+-        for (dest, source) in row_indices(len, mask, side).enumerate() {
+-            values[dest] = values[source] * scale;
+-        }
+-    }
+-    values.truncate(len / 2);
+ }
+
+ // Return an address in a column that fails the original exact test. Recheck
+@@ -338,84 +300,6 @@
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-
+-    fn transfer_fixture(n: usize) -> Vec<Complex64> {
+-        let scalars = [
+-            0.0,
+-            -0.0,
+-            f64::from_bits(1),
+-            -f64::from_bits(1),
+-            0.3,
+-            -0.4,
+-            f64::MIN_POSITIVE,
+-        ];
+-        (0..n)
+-            .map(|i| Complex64::new(scalars[i % 7], scalars[(i / 7 + 4) % 7]))
+-            .collect()
+-    }
+-
+-    fn assert_bits(a: &[Complex64], b: &[Complex64]) {
+-        assert_eq!(a.len(), b.len());
+-        for (x, y) in a.iter().zip(b) {
+-            assert_eq!(
+-                (x.re.to_bits(), x.im.to_bits()),
+-                (y.re.to_bits(), y.im.to_bits())
+-            );
+-        }
+-    }
+-
+-    #[test]
+-    fn transfers_preserve_every_row_bit_and_capacity() {
+-        let v = transfer_fixture(4096);
+-        for bit in 0..12 {
+-            let mask = 1 << bit;
+-            for side in [0, mask] {
+-                for scale in [1., 1.0f64.next_up(), 2.0f64.sqrt()] {
+-                    let expected: Vec<_> = v
+-                        .iter()
+-                        .enumerate()
+-                        .filter(|(i, _)| i & mask == side)
+-                        .map(|(_, z)| *z * scale)
+-                        .collect();
+-                    let mut out = Vec::with_capacity(expected.len());
+-                    let ptr = out.as_ptr();
+-                    append_row(&v, mask, side, scale, &mut out);
+-                    assert_bits(&out, &expected);
+-                    assert_eq!(out.as_ptr(), ptr);
+-                    let mut compact = v.clone();
+-                    let ptr = compact.as_ptr();
+-                    let cap = compact.capacity();
+-                    compact_row(&mut compact, mask, side, scale);
+-                    assert_bits(&compact, &expected);
+-                    assert_eq!(compact.as_ptr(), ptr);
+-                    assert_eq!(compact.capacity(), cap);
+-                }
+-            }
+-        }
+-    }
+-
+-    #[test]
+-    fn direct_tensor_matches_ordered_product_in_reserved_buffer() {
+-        let data = transfer_fixture(256);
+-        for (h, l) in [(2, 2), (128, 2), (2, 128), (4, 8), (64, 64)] {
+-            for start in 0..49 {
+-                let low = &data[start..start + l];
+-                let high = &data[..h];
+-                let mut expected = vec![Complex64::ONE; l * h];
+-                for (i, z) in expected.iter_mut().enumerate() {
+-                    *z *= low[i % l];
+-                }
+-                for (i, z) in expected.iter_mut().enumerate() {
+-                    *z *= high[i / l];
+-                }
+-                let mut out = Vec::with_capacity(l * h);
+-                let ptr = out.as_ptr();
+-                super::super::append_tensor(low, high, &mut out);
+-                assert_eq!(out.as_ptr(), ptr);
+-                assert_bits(&out, &expected);
+-            }
+-        }
+-    }
+
+     #[test]
+     fn occupied_blocks_cover_subnormals_and_preserve_last_maximum() {

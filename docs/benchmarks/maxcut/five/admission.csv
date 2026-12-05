@@ -1,0 +1,5 @@
+n,depth,seed,classes,declined_edges_before,declined_edges_after,unchanged_classes,recovered_classes,largest_recovered_arena_bytes
+4096,5,311,411,3,0,408,3,32277824
+4096,5,809,432,6,2,427,3,33386368
+4096,5,1259,414,13,6,402,6,30431360
+8192,5,311,188,0,0,188,0,0

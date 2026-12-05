@@ -1,0 +1,176 @@
+--- a/crates/quantsim_core/src/core/grouped/split.rs
++++ b/crates/quantsim_core/src/core/grouped/split.rs
+@@ -8,7 +8,6 @@
+         index: usize,
+         mut pivot: Option<usize>,
+     ) -> Result<(), String> {
+-        let mut maps = (None, None);
+         loop {
+             let factor = &mut self.factors[index];
+             let tight = self.dense_budget.is_some_and(|budget| {
+@@ -21,7 +20,7 @@
+             }
+             let before = self.dense_budget.map(|_| factor.state.dense_bytes());
+             // A successful split changes the remaining factor's indices and amplitudes.
+-            match factor.split_singleton(pivot.take(), self.next_order, tight, &mut maps)? {
++            match factor.split_singleton(pivot.take(), self.next_order, tight)? {
+                 Some(single) => {
+                     #[cfg(not(target_arch = "wasm32"))]
+                     {
+@@ -59,7 +58,6 @@
+         pivot: Option<usize>,
+         order: usize,
+         in_place: bool,
+-        maps: &mut SplitMaps,
+     ) -> Result<Option<Factor>, String> {
+         let FactorState::Group(values) = &mut self.state else {
+             return Ok(None);
+@@ -67,9 +65,7 @@
+         // Each wire defines a 2 x N matrix, with one row for each bit value.
+         // A largest-amplitude pivot lies in a nonzero row and bounds the
+         // magnitude of the other row's candidate multiplier by one.
+-        let (occupied, transfer) = if maps.0.is_some() {
+-            *maps
+-        } else if in_place {
++        let (occupied, transfer) = if in_place {
+             Occupied::probe_maps::<true>(values)
+         } else {
+             (Occupied::probe(values), None)
+@@ -109,7 +105,6 @@
+                 append_row(values, mask, pivot_bit, scale, &mut remainder);
+                 self.state = FactorState::Group(remainder);
+             }
+-            *maps = project_maps((occupied, transfer), mask, pivot_bit, scale);
+             return Ok(Some(Factor {
+                 order,
+                 wires: SmallVec::from_buf([self.wires.remove(bit)]),
+@@ -357,49 +352,7 @@
+ struct Occupied {
+     bits: u64,
+     len: usize,
+-}
+-
+-// These maps live only for the consecutive splits following one gate.
+-// They may include empty blocks, but must cover all possible nonzeros.
+-type SplitMaps = (Option<Occupied>, Option<TransferMap>);
+-
+-fn project_maps(maps: SplitMaps, mask: usize, side: usize, scale: f64) -> SplitMaps {
+-    let (Some(occupied), transfer) = maps else {
+-        return (None, None);
+-    };
+-    // Keep at least eight entries per block and require positive zeros
+-    // to remain positive zeros when the selected row is scaled.
+-    let len = occupied.len / 2;
+-    if len < 8 || !scale.is_finite() || scale <= 0. {
+-        return (None, None);
+-    }
+-    let project = |bits: u64| {
+-        if mask < occupied.len {
+-            // Each old block contributes its selected half in place.
+-            return bits;
+-        }
+-        // The bit selects whole old blocks. Each selected block covers
+-        // two adjacent new blocks because the block length has halved.
+-        let mask = mask / occupied.len;
+-        let side = side / occupied.len;
+-        let mut out = 0u64;
+-        for i in 0..32 {
+-            if bits & (1 << row_index(i, mask, side)) != 0 {
+-                out |= 3 << (2 * i);
+-            }
+-        }
+-        out
+-    };
+-    let bits = project(occupied.bits);
+-    if bits.count_ones() > 16 {
+-        return (None, None);
+-    }
+-    let transfer = transfer
+-        .map(|m| TransferMap(project(m.0)))
+-        .filter(|m| m.0.count_ones() <= 16);
+-    (Some(Occupied { bits, len }), transfer)
+ }
+-
+ impl Occupied {
+     fn probe(values: &[Complex64]) -> Option<Self> {
+         Self::probe_maps::<false>(values).0
+@@ -593,79 +546,6 @@
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-
+-    #[test]
+-    fn projected_blocks_cover_rounded_rows_and_signed_zeros() {
+-        for width in [10, 13, 16] {
+-            let n = 1 << width;
+-            let block = n / 64;
+-            let mut source = vec![Complex64::ZERO; n];
+-            for i in [0, 1, 7, 31, 32, 63] {
+-                source[i * block..(i + 1) * block].copy_from_slice(&transfer_fixture(block));
+-            }
+-            source[22 * block].im = -0.0;
+-            source[41 * block + 1].re = f64::from_bits(1);
+-            let maps = Occupied::probe_maps::<true>(&source);
+-            for bit in 0..width {
+-                let mask = 1 << bit;
+-                for side in [0, mask] {
+-                    for scale in [1., 2.0_f64.sqrt()] {
+-                        let row: Vec<_> = row_indices(n, mask, side)
+-                            .map(|i| source[i] * scale)
+-                            .collect();
+-                        let (numeric, transfer) = project_maps(maps, mask, side, scale);
+-                        let numeric = numeric.unwrap();
+-                        let transfer = transfer.unwrap();
+-                        assert_eq!(numeric.len * 64, row.len());
+-                        for (i, z) in row.iter().enumerate() {
+-                            let flag = 1 << (i / numeric.len);
+-                            if *z != Complex64::ZERO {
+-                                assert_ne!(numeric.bits & flag, 0);
+-                            }
+-                            if z.re.to_bits() | z.im.to_bits() != 0 {
+-                                assert_ne!(transfer.0 & flag, 0);
+-                            }
+-                        }
+-                        let pivot = numeric.pivot(&row);
+-                        assert_eq!(pivot, largest_amplitude(&row));
+-                        for k in 0..width - 1 {
+-                            let m = 1 << k;
+-                            let ratio = row[pivot ^ m] / row[pivot];
+-                            let test =
+-                                |map| mismatch(&row, m, pivot & m, ratio, map, None).is_none();
+-                            assert_eq!(test(Some(numeric)), test(None));
+-                        }
+-                        let m = 1 << (bit % (width - 1));
+-                        let expect: Vec<_> = row_indices(row.len(), m, pivot & m)
+-                            .map(|i| row[i] * scale)
+-                            .collect();
+-                        let mut actual = row;
+-                        compact_row(&mut actual, m, pivot & m, scale, Some(transfer));
+-                        assert_bits(&actual, &expect);
+-                    }
+-                }
+-            }
+-        }
+-    }
+-
+-    #[test]
+-    fn projection_falls_back_for_small_dense_or_invalid_rows() {
+-        let map = |bits, len| (Some(Occupied { bits, len }), Some(TransferMap(bits)));
+-        for (maps, scale) in [
+-            ((None, None), 1.),
+-            (map(1, 8), 1.),
+-            (map(0x1ff, 16), 1.),
+-            (map(1, 16), f64::NAN),
+-            (map(1, 16), f64::INFINITY),
+-            (map(1, 16), -0.),
+-            (map(1, 16), -1.),
+-        ] {
+-            assert!(matches!(project_maps(maps, 512, 0, scale), (None, None)));
+-        }
+-        let (numeric, transfer) = project_maps((map(1, 16).0, map(0x1ff, 16).1), 512, 0, 1.);
+-        assert_eq!(numeric.unwrap().bits, 3);
+-        assert!(transfer.is_none());
+-    }
+ 
+     fn transfer_fixture(n: usize) -> Vec<Complex64> {
+         let scalars = [

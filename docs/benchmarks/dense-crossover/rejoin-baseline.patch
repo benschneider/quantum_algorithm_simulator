@@ -1,0 +1,93 @@
+--- a/crates/quantsim_core/src/core/grouped.rs
++++ b/crates/quantsim_core/src/core/grouped.rs
+@@ -28,7 +28,6 @@
+ mod phase_layer;
+ mod phase_prefix;
+ mod readout;
+-mod rejoin;
+ mod split;
+
+ #[cfg(not(target_arch = "wasm32"))]
+@@ -118,25 +117,14 @@
+         })
+     }
+
+-    // Prefer a fresh reservation when it fits. Keeping a larger retained
+-    // capacity in that case could change admission at a later gate.
+-    fn join_storage(
+-        &self,
+-        width: usize,
+-        gate: &Gate,
+-        operands: &[u32],
+-        retained: impl FnOnce() -> Option<(usize, usize)>,
+-    ) -> Result<Option<(usize, usize)>, String> {
++    fn check_join(&self, width: usize, gate: &Gate, operands: &[u32]) -> Result<(), String> {
+         // A width can exceed the addressable bit count on either target.
+         let requested = u32::try_from(width)
+             .ok()
+             .and_then(|w| 1u128.checked_shl(w))
+             .and_then(|n| n.checked_mul(size_of::<Complex64>() as u128));
+         if requested.is_some_and(|n| n <= u128::from(self.limit - self.live)) {
+-            return Ok(None);
+-        }
+-        if let Some(input) = retained() {
+-            return Ok(Some(input));
++            return Ok(());
+         }
+         let requested = requested.map_or_else(
+             || format!("2^{width} × {} bytes", size_of::<Complex64>()),
+@@ -372,8 +360,6 @@
+     /// Limit simultaneous heap storage for grouped dense complex amplitudes
+     /// during evolution, including the inputs and output of a join. Inline
+     /// wire states, gate scratch, metadata, and subsequent readout use additional memory.
+-    /// A join may reuse capacity retained by an earlier in-place split when
+-    /// a fresh allocation would exceed the limit.
+     /// A limit of zero allows execution while all factors stay inline.
+     pub fn run_grouped_prefix_with_budget(
+         &self,
+@@ -512,25 +498,16 @@
+             .iter()
+             .map(|&q| self.factors[self.factor_index(q)].wires.len())
+             .sum::<usize>();
+-        let retained = if let Some(budget) = &self.dense_budget {
+-            budget.join_storage(width, gate, operands, || {
+-                self.retained_input(&inputs, width)
+-            })?
+-        } else {
+-            None
+-        };
++        if let Some(budget) = &self.dense_budget {
++            budget.check_join(width, gate, operands)?;
++        }
++        let (len, mut values) = reserve_group(width)
++            .map_err(|reason| format!("Gate {gate} on {operands:?}: {reason}"))?;
+         let mut wires = SmallVec::new();
+         wires
+             .try_reserve_exact(width)
+             .map_err(|_| format!("Could not reserve wire indices for a {width}-qubit group."))?;
+-        let values = if let Some((slot, len)) = retained {
+-            self.expand_input(&inputs, slot, len)
+-        } else {
+-            let (len, mut values) = reserve_group(width)
+-                .map_err(|reason| format!("Gate {gate} on {operands:?}: {reason}"))?;
+-            self.populate_join(&inputs, len, &mut values);
+-            values
+-        };
++        self.populate_join(&inputs, len, &mut values);
+         // Concatenate the local wire lists. Each source amplitude depends on
+         // just its contiguous field of bits in the new factor.
+         for &representative in inputs.iter().rev() {
+@@ -551,12 +528,7 @@
+         }
+         let state = FactorState::Group(values);
+         if let Some(budget) = &mut self.dense_budget {
+-            // The moved capacity is still counted in live. Its retired slot
+-            // had zero capacity, so the removal loop did not subtract it.
+-            if retained.is_none() {
+-                budget.live += state.dense_bytes();
+-            }
+-            debug_assert!(budget.live <= budget.limit);
++            budget.live += state.dense_bytes();
+         }
+         self.factors.push(Factor {
+             order: self.next_order,

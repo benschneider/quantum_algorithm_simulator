@@ -1,0 +1,136 @@
+--- a/crates/quantsim_core/src/core/grouped/mass.rs
++++ b/crates/quantsim_core/src/core/grouped/mass.rs
+@@ -150,25 +150,16 @@
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(super) fn real_sum(values: &mut [f64]) -> f64 {
+-    // Tuned for the read-only fold across a packed real factor.
+-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+-    {
+-        real_blocks::<24>(0., values)
++    fn square(x: &mut f64) -> f64 {
++        *x += 0.0;
++        *x * *x
+     }
+-    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+-    {
+-        resume_real(0., values)
+-    }
++    sum_by::<_, 32, REAL_LANES>(0.0, values, square, |v| v.each_mut().map(square), |x| x * x)
+ }
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(super) fn resume_real(start: f64, values: &mut [f64]) -> f64 {
+-    real_blocks::<32>(start, values)
+-}
+-
+-#[cfg(not(target_arch = "wasm32"))]
+-fn real_blocks<const BLOCK: usize>(start: f64, values: &mut [f64]) -> f64 {
+-    sum_by::<_, BLOCK, REAL_LANES>(start, values, |x| *x * *x, |v| v.map(|x| x * x), |x| x * x)
++    sum_by::<_, 32, REAL_LANES>(start, values, |x| *x * *x, |v| v.map(|x| x * x), |x| x * x)
+ }
+ 
+ fn sum_by<T, const BLOCK: usize, const N: usize>(
+@@ -256,10 +247,13 @@
+ 
+     #[cfg(not(target_arch = "wasm32"))]
+     #[test]
+-    fn packed_real_sum_matches_serial_squares_without_changing_input_bits() {
++    fn packed_real_sum_matches_serial_squares_and_zero_signs() {
+         let check = |mut values: Vec<f64>| {
+-            let reference = values.clone();
+-            let expected = reference.iter().fold(0., |s, x| s + *x * *x);
++            let mut reference = values.clone();
++            let expected = reference.iter_mut().fold(0., |s, x| {
++                *x += 0.;
++                s + *x * *x
++            });
+             let actual = real_sum(&mut values);
+             assert_eq!(actual.to_bits(), expected.to_bits());
+             for (x, y) in values.iter().zip(reference) {
+--- a/crates/quantsim_core/src/core/grouped/real_run.rs
++++ b/crates/quantsim_core/src/core/grouped/real_run.rs
+@@ -36,21 +36,6 @@
+     unsafe { std::slice::from_raw_parts_mut(values.as_mut_ptr().cast(), values.len() * 2) }
+ }
+ 
+-// Small factors restore +0 after each gate. Within a packed H/Ry/CX
+-// run, changing a zero sign can only affect other zero signs: coefficients
+-// are finite and pending divisors are positive. Squared magnitudes agree.
+-// Restore the original bits on observation, before dividing by a pending
+-// norm (which can itself underflow to a signed zero). Large factors retain
+-// signed zeros throughout.
+-#[inline]
+-fn observed(value: f64, len: usize) -> f64 {
+-    if len < 1 << DENSE_FACTOR_WIRES {
+-        value + 0.
+-    } else {
+-        value
+-    }
+-}
+-
+ impl Run {
+     pub(super) fn finish(&mut self, state: &mut GroupedState) {
+         if let Self::Packed(slot) = *self {
+@@ -59,7 +44,7 @@
+             };
+             let x = components(v);
+             for i in (0..x.len() / 2).rev() {
+-                x[2 * i] = observed(x[i], x.len() / 2);
++                x[2 * i] = x[i];
+                 x[2 * i + 1] = 0.0;
+             }
+         }
+@@ -159,9 +144,7 @@
+         if norm == 0.0 || !norm.is_finite() {
+             return Err(format!("Gate {} produced invalid amplitudes.", op.id));
+         }
+-        if mask.is_some()
+-            && !split::probe_rows(n, width, |i| Complex64::from(observed(x[i], n) / norm))
+-        {
++        if mask.is_some() && !split::probe_rows(n, width, |i| Complex64::from(x[i] / norm)) {
+             self.finish(state);
+             // Preserve the ordinary large-factor division and pivot policy.
+             let pivot = state.factors[slot].prepare_split(norm);
+@@ -180,7 +163,8 @@
+     op: impl Fn(usize, &mut [f64], &mut [f64]) + Sync,
+ ) -> f64 {
+     if tiles.use_ordered_pairs(x.len()) {
+-        super::ordered_norm::update_pairs(x, stride, 1, tiles, false, op)
++        let restore = x.len() < 1 << DENSE_FACTOR_WIRES;
++        super::ordered_norm::update_pairs(x, stride, 1, tiles, restore, op)
+     } else {
+         QuantumState::visit_pair_spans(x, stride, 1, op);
+         mass::real_sum(x)
+@@ -241,31 +225,6 @@
+     }
+ 
+     #[test]
+-    fn restores_small_zero_signs_at_every_observation() {
+-        let mut ops = vec![ry(0, 0.); WARMUP];
+-        // Negative cosine can produce negative real zeros in a sparse
+-        // factor. Exercise a relabel, a probe, and a return to complex.
+-        ops.extend([
+-            ry(0, 4.25),
+-            Operation::new(Gate::SWAP, vec![0, 2], vec![]),
+-            ry(1, -4.25),
+-            cx(2, 3),
+-            Operation::new(Gate::H, vec![3], vec![]),
+-            Operation::new(Gate::Rz, vec![2], vec![0.37]),
+-        ]);
+-        let packed = compare(&start(), &ops);
+-        assert!(packed[WARMUP]);
+-        assert!(!packed[ops.len() - 1]);
+-        for x in [-0., 0., -f64::from_bits(1), f64::from_bits(1)] {
+-            assert_eq!(
+-                observed(x, 1 << (DENSE_FACTOR_WIRES - 1)).to_bits(),
+-                (x + 0.).to_bits()
+-            );
+-            assert_eq!(observed(x, 1 << DENSE_FACTOR_WIRES).to_bits(), x.to_bits());
+-        }
+-    }
+-
+-    #[test]
+     fn follows_relabels_joins_then_leaves_on_a_phase() {
+         let mut ops = vec![ry(0, 0.123); WARMUP + 1];
+         ops.extend([

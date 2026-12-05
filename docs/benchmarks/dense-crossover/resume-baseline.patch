@@ -1,0 +1,118 @@
+--- a/crates/quantsim_core/src/core/grouped/mass.rs
++++ b/crates/quantsim_core/src/core/grouped/mass.rs
+@@ -11,7 +11,6 @@
+ // exponent if the odd endpoint stays there. The caller checks that the total
+ // increment also fits at the true starting point. Always consume the iterator,
+ // as the caller may also be updating the amplitudes.
+-#[inline(always)]
+ pub(super) fn independent_units(
+     base: u64,
+     blocks: impl Iterator<Item = [f64; LANES]>,
+@@ -98,27 +97,18 @@
+     }
+     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+     if CANONICALIZE {
+-        return sum_blocks::<CANONICALIZE, 32>(0.0, values);
++        return sum_blocks::<CANONICALIZE, 32>(values);
+     }
+-    sum_blocks::<CANONICALIZE, 128>(0.0, values)
++    sum_blocks::<CANONICALIZE, 128>(values)
+ }
+ 
+-// A tile prediction can fail at a spacing change. Check shorter blocks
+-// from the actual incoming total so only uncertain blocks need scalar replay.
+-#[cfg(not(target_arch = "wasm32"))]
+-pub(super) fn resume_ordered_sum(start: f64, values: &mut [Complex64]) -> f64 {
+-    sum_blocks::<false, 32>(start, values)
+-}
+-
+-fn sum_blocks<const CANONICALIZE: bool, const BLOCK: usize>(
+-    mut sum: f64,
+-    values: &mut [Complex64],
+-) -> f64 {
++fn sum_blocks<const CANONICALIZE: bool, const BLOCK: usize>(values: &mut [Complex64]) -> f64 {
++    let mut sum = 0.0f64;
+     const { assert!(BLOCK > 0 && BLOCK.is_multiple_of(LANES)) };
+     let (blocks, tail) = values.as_chunks_mut::<BLOCK>();
+     // A successful certificate guarantees the same exponent on exit.
+     // Reuse its base until a scalar fold can change the spacing.
+-    let mut base = sum.to_bits() & !FRACTION;
++    let mut base = 0;
+     for block in blocks {
+         if base == 0 || base >= f64::INFINITY.to_bits() {
+             sum = block
+@@ -149,46 +139,7 @@
+ mod tests {
+     use super::*;
+ 
+-    #[cfg(not(target_arch = "wasm32"))]
+     #[test]
+-    fn resumed_mass_preserves_rounding_and_inputs() {
+-        let starts = [
+-            0.,
+-            f64::from_bits(1),
+-            1.,
+-            f64::from_bits(1f64.to_bits() + 1),
+-            f64::from_bits(2f64.to_bits() - 1),
+-            f64::MAX,
+-        ];
+-        for start in starts {
+-            let mut v = vec![Complex64::new(-0., 0.); 1027];
+-            for (i, z) in v.iter_mut().enumerate().skip(32) {
+-                let a = match i {
+-                    32..=63 => 2f64.powi(-537),
+-                    64..=95 => 2f64.powi(-27),
+-                    96..=1023 => (i % 23) as f64 / 153.,
+-                    _ => 1e154,
+-                };
+-                *z = Complex64::new(a, -a);
+-            }
+-            let before = v.clone();
+-            for n in [0, 31, 32, 63, 64, 65, 95, 96, 97, 1024, 1027] {
+-                let want = before[..n].iter().fold(start, |s, z| s + z.norm_sqr());
+-                assert_eq!(
+-                    resume_ordered_sum(start, &mut v[..n]).to_bits(),
+-                    want.to_bits()
+-                );
+-            }
+-            for (a, b) in v.iter().zip(before) {
+-                assert_eq!(
+-                    (a.re.to_bits(), a.im.to_bits()),
+-                    (b.re.to_bits(), b.im.to_bits())
+-                );
+-            }
+-        }
+-    }
+-
+-    #[test]
+     fn four_terms_preserve_component_order_and_signed_zero() {
+         let z = Complex64::new;
+         // Mixed exponents and asymmetric real/imaginary values catch
+@@ -234,8 +185,8 @@
+                 }
+             }
+             let expected = data.iter().fold(0., |s, z| s + z.norm_sqr()).to_bits();
+-            assert_eq!(sum_blocks::<true, 32>(0.0, &mut data).to_bits(), expected);
+-            assert_eq!(sum_blocks::<true, 128>(0.0, &mut data).to_bits(), expected);
++            assert_eq!(sum_blocks::<true, 32>(&mut data).to_bits(), expected);
++            assert_eq!(sum_blocks::<true, 128>(&mut data).to_bits(), expected);
+             assert_eq!(canonical_sum(&mut data).to_bits(), expected);
+         }
+     }
+--- a/crates/quantsim_core/src/core/grouped/ordered_norm.rs
++++ b/crates/quantsim_core/src/core/grouped/ordered_norm.rs
+@@ -294,12 +294,12 @@
+         tile.transfer = Transfer::measure(start, tile.mass, &values[i * TILE..(i + 1) * TILE]);
+     });
+     sums.iter_mut()
+-        .zip(values.chunks_mut(TILE))
++        .zip(values.chunks(TILE))
+         .fold(0.0, |acc, (tile, chunk)| {
+             tile.previous_prefix = acc;
+             tile.transfer
+                 .apply(acc)
+-                .unwrap_or_else(|| super::mass::resume_ordered_sum(acc, chunk))
++                .unwrap_or_else(|| accumulate(acc, chunk))
+         })
+ }
+ 

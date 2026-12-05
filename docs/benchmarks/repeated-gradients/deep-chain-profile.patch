@@ -1,0 +1,240 @@
+--- a/crates/quantsim_core/src/core/paired_site.rs
++++ b/crates/quantsim_core/src/core/paired_site.rs
+@@ -18,6 +18,48 @@
+ mod expectations;
+ mod readout;
+ mod reverse;
++
++// Diagnostic instrumentation for the pinned 128-qubit chain. Times are
++// inclusive. Keep phase in each key so nested Leg/QR costs stay attributable.
++pub(crate) mod gradient_profile {
++    use std::{
++        cell::{Cell, RefCell},
++        collections::BTreeMap,
++        time::Instant,
++    };
++
++    thread_local! {
++        static PHASE: Cell<&'static str> = const { Cell::new("forward") };
++        static STAGES: RefCell<BTreeMap<(&'static str, &'static str), (u64, u128)>> = RefCell::default();
++        static EVALUATION: Cell<usize> = const { Cell::new(0) };
++    }
++
++    pub fn phase(label: &'static str) {
++        PHASE.set(label);
++    }
++
++    pub fn timed<R>(stage: &'static str, operation: impl FnOnce() -> R) -> R {
++        let start = Instant::now();
++        let result = operation();
++        let ns = start.elapsed().as_nanos();
++        STAGES.with_borrow_mut(|rows| {
++            let row = rows.entry((PHASE.get(), stage)).or_default();
++            row.0 += 1;
++            row.1 += ns;
++        });
++        result
++    }
++
++    pub fn finish() {
++        let sequence = EVALUATION.get();
++        STAGES.with_borrow_mut(|stages| {
++            for ((phase, stage), (calls, ns)) in std::mem::take(stages) {
++                eprintln!("{sequence},{phase},{stage},{calls},{ns}");
++            }
++        });
++        EVALUATION.set(sequence + 1);
++    }
++}
+ pub use readout::PairedSiteReadout;
+ pub(super) mod linear;
+ mod sampling;
+--- a/crates/quantsim_core/src/core/paired_site/reverse.rs
++++ b/crates/quantsim_core/src/core/paired_site/reverse.rs
+@@ -1,5 +1,6 @@
+ //! Reverse-mode differentiation of local unitary circuits on paired MPS sites.
+ use super::expectations::VacuumTerm;
++use super::gradient_profile as prof;
+ use super::{ColumnMps, LocalExpectationPlan, LocalPauliAction, LocalPauliTerm};
+ use nalgebra::DMatrix;
+ use num_complex::Complex64;
+@@ -79,6 +80,16 @@
+ }
+
+ impl Step {
++    fn profile_stage(&self) -> &'static str {
++        match self {
++            Self::Rotations(_) => "apply_rotation_group",
++            Self::Unitary(Location::One(_), ..) => "apply_one",
++            Self::Unitary(Location::Rung(_), ..) => "apply_rung",
++            Self::Unitary(Location::Leg(_), ..) => "apply_leg",
++            Self::LegCz(_) => "apply_leg_cz",
++        }
++    }
++
+     fn apply(
+         &self,
+         state: &mut ColumnMps,
+@@ -373,7 +384,12 @@
+             }
+             Method::Cones(plan) => Ok(plan.evaluate(&self.steps, params, self.constant)),
+             Method::Deferred => deferred::evaluate(self, params),
+-            Method::Canonical => self.evaluate_canonical(params),
++            Method::Canonical => {
++                prof::phase("forward");
++                let result = prof::timed("canonical_total", || self.evaluate_canonical(params));
++                prof::finish();
++                result
++            }
+         }
+     }
+
+@@ -382,32 +398,38 @@
+         let mut inputs = Vec::new();
+         for step in &self.steps {
+             if matches!(step, Step::Rotations(_)) {
+-                inputs.push(ket.clone());
+-            }
+-            step.apply(&mut ket, params, false)?;
+-        }
+-        let mut dual = self.action.apply(&ket)?;
++                prof::timed("checkpoint_clone", || inputs.push(ket.clone()));
++            }
++            prof::timed(step.profile_stage(), || step.apply(&mut ket, params, false))?;
++        }
++        prof::phase("terminal");
++        let mut dual = prof::timed("mpo_apply", || self.action.apply(&ket))?;
+         let mut gradient = vec![0.; params.len()];
+         // A vanishing dual has zero derivatives and cannot undergo a two-site QR.
+-        if dual.is_zero() {
++        if prof::timed("zero_check", || dual.is_zero()) {
+             return Ok((self.constant, gradient));
+         }
+         // Unitary evolution preserves norm. Correct the common scale of the
+         // contractions for roundoff in the prepared state.
+-        let norm_squared = ket.squared_norm();
+-        let energy = self.constant + overlap::overlap_real(&ket, &dual) / norm_squared;
++        let norm_squared = prof::timed("norm", || ket.squared_norm());
++        let energy = self.constant
++            + prof::timed("energy_overlap", || overlap::overlap_real(&ket, &dual)) / norm_squared;
++        prof::phase("reverse");
+         for step in self.steps.iter().rev() {
+             if inputs.is_empty() {
+                 break;
+             }
+-            step.apply(&mut dual, params, true)?;
++            prof::timed(step.profile_stage(), || step.apply(&mut dual, params, true))?;
+             if let Step::Rotations(gates) = step {
+-                let derivatives = overlap::ry_derivatives(&inputs.pop().unwrap(), &dual);
++                let derivatives = prof::timed("rotation_group_derivatives", || {
++                    overlap::ry_derivatives(&inputs.pop().unwrap(), &dual)
++                });
+                 for &(index, w) in gates {
+                     gradient[index] = derivatives[w.site][w.bit] / norm_squared;
+                 }
+             }
+         }
++        prof::phase("evaluation");
+         Ok((energy, gradient))
+     }
+ }
+--- a/crates/quantsim_core/src/core/paired_site/reverse/overlap.rs
++++ b/crates/quantsim_core/src/core/paired_site/reverse/overlap.rs
+@@ -1,4 +1,4 @@
+-use crate::core::paired_site::ColumnMps;
++use crate::core::paired_site::{gradient_profile::timed, ColumnMps};
+ use nalgebra::{DMatrix, DMatrixView, Dyn};
+ use num_complex::Complex64;
+
+@@ -37,20 +37,24 @@
+     }
+     let mut suffixes = Vec::with_capacity(primal.columns());
+     suffixes.push(Matrix::identity(1, 1));
+-    for site in (1..primal.columns()).rev() {
+-        let right = suffixes.last().unwrap();
+-        let joined = &ket_sites[site] * right;
+-        suffixes.push(unfold(&joined) * unfold(&bra_sites[site]).adjoint());
+-    }
++    timed("suffix_sweep", || {
++        for site in (1..primal.columns()).rev() {
++            let right = suffixes.last().unwrap();
++            let joined = &ket_sites[site] * right;
++            suffixes.push(unfold(&joined) * unfold(&bra_sites[site]).adjoint());
++        }
++    });
+
+     let mut gradients = Vec::with_capacity(primal.columns());
+     let mut left = Matrix::identity(1, 1);
+     for (site, (ket, bra)) in ket_sites.iter().zip(bra_sites).enumerate() {
+-        let absorbed = absorb_left(&left, ket);
+-        let center = &absorbed * suffixes.pop().unwrap();
+-        gradients.push([0, 1].map(|bit| site_ry_derivative(&center, bra, bit)));
++        let absorbed = timed("left_absorb", || absorb_left(&left, ket));
++        let center = timed("center_product", || &absorbed * suffixes.pop().unwrap());
++        timed("local_both_bits", || {
++            gradients.push([0, 1].map(|bit| site_ry_derivative(&center, bra, bit)))
++        });
+         if site + 1 < primal.columns() {
+-            left = bra.ad_mul(&absorbed);
++            left = timed("left_update", || bra.ad_mul(&absorbed));
+         }
+     }
+     gradients
+--- a/crates/quantsim_core/examples/sycamore_mps/chain.rs
++++ b/crates/quantsim_core/examples/sycamore_mps/chain.rs
+@@ -253,7 +253,9 @@
+         if self.cut_caps[column] != usize::MAX {
+             return Err("left CZ sweep requires an uncapped bond");
+         }
+-        self.move_center(self.center.clamp(column, column + 1));
++        crate::core::paired_site::gradient_profile::timed("move_center", || {
++            self.move_center(self.center.clamp(column, column + 1))
++        });
+         let a = &self.sites[column];
+         let b = right_unfold(&self.sites[column + 1]);
+         let left = a.nrows() / PHYSICAL;
+@@ -266,7 +268,10 @@
+             let projected = DMatrix::from_fn(2 * left, a.ncols(), |i, j| {
+                 a[(digit(sector, i / left) * left + i % left, j)]
+             });
+-            let (basis, factor) = projected.qr().unpack();
++            let (basis, factor) =
++                crate::core::paired_site::gradient_profile::timed("cz_sector_qr", || {
++                    projected.qr().unpack()
++                });
+             let mut product = factor * b;
+             if sector == 1 {
+                 for (j, mut col) in product.column_iter_mut().enumerate() {
+@@ -286,7 +291,9 @@
+             mut r,
+             permutation,
+             discarded,
+-        } = retained_pivoted_qr(core.adjoint(), PHYSICAL * left.max(right))?;
++        } = crate::core::paired_site::gradient_profile::timed("retained_qr", || {
++            retained_pivoted_qr(core.adjoint(), PHYSICAL * left.max(right))
++        })?;
+         let rank = q.ncols();
+         permutation.inv_permute_columns(&mut r);
+         let mut center = DMatrix::zeros(4 * left, rank);
+@@ -315,7 +322,9 @@
+         assert!(gates
+             .iter()
+             .all(|(bit, gate)| *bit < 2 && gate.shape() == (4, 4)));
+-        self.move_center(self.center.clamp(column, column + 1));
++        crate::core::paired_site::gradient_profile::timed("move_center", || {
++            self.move_center(self.center.clamp(column, column + 1))
++        });
+         let right = self.sites[column + 1].ncols();
+         let mut pair = &self.sites[column] * right_unfold(&self.sites[column + 1]);
+         for &(bit, gate) in gates {
+@@ -328,7 +337,9 @@
+             mut r,
+             permutation,
+             mut discarded,
+-        } = retained_pivoted_qr(pair, dim)?;
++        } = crate::core::paired_site::gradient_profile::timed("retained_qr", || {
++            retained_pivoted_qr(pair, dim)
++        })?;
+         let rank = q.ncols();
+         let cap = self.cut_caps[column];
+         let mut center = if rank > cap {

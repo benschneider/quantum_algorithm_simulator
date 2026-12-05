@@ -1,0 +1,58 @@
+--- a/crates/quantsim_core/src/core/pauli_response/contract.rs
++++ b/crates/quantsim_core/src/core/pauli_response/contract.rs
+@@ -194,7 +194,14 @@
+         Ok(t)
+     }
+     pub fn eval(&self, trig: &[(f64, f64)], angles: &[(usize, f64)], g: &mut [f64]) -> f64 {
+-        let mut v: Vec<C> = Vec::with_capacity(self.ops.len());
++        use std::{cell::RefCell, time::Instant};
++        thread_local! { static BUFS: RefCell<(Vec<C>,Vec<C>)> = RefCell::default(); }
++        let keep = std::env::var_os("RETAIN").is_some();
++        let a = Instant::now();
++        let (mut v, mut d) = BUFS.with(|buf| buf.take());
++        v.clear();
++        v.reserve_exact(self.ops.len());
++        let b = Instant::now();
+         for op in &self.ops {
+             v.push(match *op {
+                 Op::Constant(c) => c,
+@@ -204,7 +211,13 @@
+             });
+         }
+         // Holomorphic product rule. Take the real part at the real parameters.
+-        let mut d = vec![C::default(); v.len()];
++        let c = Instant::now();
++        if d.is_empty() {
++            d = vec![C::default(); v.len()];
++        } else {
++            d.fill(C::default());
++        }
++        let e = Instant::now();
+         d[self.result] = C::new(1., 0.);
+         for (i, op) in self.ops.iter().enumerate().rev() {
+             let x = d[i];
+@@ -224,6 +237,23 @@
+                 }
+             }
+         }
+-        v[self.result].re
++        let y = v[self.result].re;
++        let f = Instant::now();
++        if keep {
++            BUFS.with(|buf| buf.replace((v, d)));
++        } else {
++            drop(d);
++            drop(v);
++        }
++        let h = Instant::now();
++        eprintln!(
++            "{} {} {} {} {}",
++            (b - a).as_nanos(),
++            (c - b).as_nanos(),
++            (e - c).as_nanos(),
++            (f - e).as_nanos(),
++            (h - f).as_nanos()
++        );
++        y
+     }
+ }

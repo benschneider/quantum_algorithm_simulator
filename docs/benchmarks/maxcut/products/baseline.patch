@@ -1,0 +1,360 @@
+--- a/crates/quantsim_core/src/core/parity_network.rs
++++ b/crates/quantsim_core/src/core/parity_network.rs
+@@ -85,7 +85,6 @@
+ }
+ 
+ mod order;
+-mod product;
+ 
+ #[derive(Clone)]
+ struct Table {
+@@ -433,14 +432,32 @@
+                 }
+             }
+             for b in &self.buckets {
+-                b.apply::<false>(a, adj, indices, prefix);
++                b.traverse(indices, |out, ids| {
++                    let mut prod = C::ONE;
++                    for &j in ids {
++                        prod *= a[j as usize];
++                    }
++                    a[out] += prod;
++                });
+             }
+             // Differentiate the complex polynomial before taking its real part.
+             // Prefix/suffix products avoid division, including at zero angles.
+             let mult = if self.doubled { 2. } else { 1. };
+             adj[self.entries - 1] = C::from(mult);
+             for b in self.buckets.iter().rev() {
+-                b.apply::<true>(a, adj, indices, prefix);
++                b.traverse(indices, |out, ids| {
++                    let mut prod = C::ONE;
++                    for (x, &j) in prefix.iter_mut().zip(ids) {
++                        *x = prod;
++                        prod *= a[j as usize];
++                    }
++                    let mut right = adj[out];
++                    for (&left, &j) in prefix.iter().zip(ids).rev() {
++                        let j = j as usize;
++                        adj[j] += left * right;
++                        right *= a[j];
++                    }
++                });
+             }
+             for l in &self.leaves {
+                 let (_, d, slot) = l.source.values(params)?;
+@@ -460,10 +477,65 @@
+         Ok(value.re)
+     }
+ }
++impl Bucket {
++    fn traverse(&self, indices: &mut [u32], mut f: impl FnMut(usize, &[u32])) {
++        let ids = &mut indices[..self.inputs];
++        ids.copy_from_slice(&self.steps[..self.inputs]);
++        f(self.output, ids);
++        for x in 1..self.states {
++            let k = x.trailing_zeros() as usize;
++            let start = (k + 1) * self.inputs;
++            for (i, &step) in ids.iter_mut().zip(&self.steps[start..start + self.inputs]) {
++                *i = i.wrapping_add(step);
++            }
++            f(self.output + x / 2, ids);
++        }
++    }
++}
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    #[test]
++    fn absolute_steps_match_individual_bit_projections() {
++        let mut plan = ParityPlan::new(0, 0, &[], &[]).unwrap();
++        // Different input orders, unaligned starting offsets, and one
++        // conditioned variable (17) which is absent from the bucket.
++        let scope = vec![3, 2, 6, 8, 0, 9, 4, 1, 5, 7];
++        let tables = vec![
++            Table {
++                scope: vec![7, 9, 1, 5, 3],
++                offset: 29,
++            },
++            Table {
++                scope: vec![2, 17, 8, 0, 4, 6],
++                offset: MAX_ENTRIES - 64,
++            },
++            Table {
++                scope: vec![],
++                offset: 0,
++            },
++        ];
++        plan.bucket(tables.clone(), scope.clone()).unwrap();
++        let b = plan.buckets.last().unwrap();
++        let mut ids = vec![u32::MAX; tables.len()];
++        let mut x = 0;
++        b.traverse(&mut ids, |out, indices| {
++            assert_eq!(out, b.output + x / 2);
++            for (t, &idx) in tables.iter().zip(indices) {
++                let mut expected = t.offset;
++                for (bit, var) in t.scope.iter().enumerate() {
++                    if let Some(k) = scope.iter().position(|v| v == var) {
++                        expected += ((x >> k) & 1) << bit;
++                    }
++                }
++                assert_eq!(idx as usize, expected);
++            }
++            x += 1;
++        });
++        assert_eq!(x, 1 << scope.len());
++    }
++
+     #[test]
+     fn explicit_assignments_and_complement_symmetry_preserve_all_outputs() {
+         for odd_phase in [false, true] {
+--- a/crates/quantsim_core/src/core/parity_network/product.rs
++++ /dev/null
+@@ -1,246 +0,0 @@
+-//! Products and their derivatives for one variable elimination step.
+-//! Each joint assignment reads one entry per input. Two consecutive
+-//! assignments contribute to the same output, except for the final scalar.
+-use super::{Bucket, C};
+-
+-#[inline(always)]
+-fn product<const REVERSE: bool>(
+-    a: &mut [C],
+-    adj: &mut [C],
+-    out: usize,
+-    ids: &[u32],
+-    prefix: &mut [C],
+-) {
+-    // Start at the first value and retain the original multiplication order.
+-    // An empty product is one. During reverse propagation the left prefix
+-    // and the incoming derivative times the right suffix omit the current
+-    // factor. This also handles zero factors without division.
+-    if !REVERSE {
+-        let prod = if let Some((&first, rest)) = ids.split_first() {
+-            rest.iter()
+-                .fold(a[first as usize], |p, &j| p * a[j as usize])
+-        } else {
+-            C::ONE
+-        };
+-        a[out] += prod;
+-        return;
+-    }
+-    if ids.is_empty() {
+-        return;
+-    }
+-    // prefix[j] is the product of all inputs up to j, inclusive.
+-    if ids.len() >= 2 {
+-        prefix[0] = a[ids[0] as usize];
+-        for i in 1..ids.len() - 1 {
+-            prefix[i] = prefix[i - 1] * a[ids[i] as usize];
+-        }
+-    }
+-    let mut r = adj[out];
+-    for i in (1..ids.len()).rev() {
+-        let j = ids[i] as usize;
+-        adj[j] += prefix[i - 1] * r;
+-        r *= a[j];
+-    }
+-    adj[ids[0] as usize] += r;
+-}
+-impl Bucket {
+-    pub(super) fn apply<const REVERSE: bool>(
+-        &self,
+-        a: &mut [C],
+-        adj: &mut [C],
+-        indices: &mut [u32],
+-        prefix: &mut [C],
+-    ) {
+-        match self.inputs {
+-            1 => self.small::<1, REVERSE>(a, adj),
+-            2 => self.small::<2, REVERSE>(a, adj),
+-            3 => self.small::<3, REVERSE>(a, adj),
+-            4 => self.small::<4, REVERSE>(a, adj),
+-            5 => self.small::<5, REVERSE>(a, adj),
+-            _ => self.general(indices, |out, ids| {
+-                product::<REVERSE>(a, adj, out, ids, prefix)
+-            }),
+-        }
+-    }
+-    fn small<const N: usize, const REVERSE: bool>(&self, a: &mut [C], adj: &mut [C]) {
+-        self.fixed::<N>(|out, ids| product::<REVERSE>(a, adj, out, ids, &mut [C::ZERO; N]))
+-    }
+-    fn fixed<const N: usize>(&self, mut f: impl FnMut(usize, &[u32; N])) {
+-        let mut ids: [u32; N] = self.steps[..N].try_into().unwrap();
+-        // The low bits contribute the same offsets in every block. Keep
+-        // these offsets and the short prefixes on the stack. Since states
+-        // and B are powers of two, only the first block can be short.
+-        const B: usize = 4;
+-        let n = B.min(self.states);
+-        let mut lows = [[0u32; N]; B];
+-        for x in 1..n {
+-            let start = (x.trailing_zeros() as usize + 1) * N;
+-            let steps = &self.steps[start..start + N];
+-            for j in 0..N {
+-                lows[x][j] = lows[x - 1][j].wrapping_add(steps[j]);
+-            }
+-        }
+-        let mut block = |start, ids: &[u32; N], lows: &[[u32; N]]| {
+-            for (k, low) in lows.iter().enumerate() {
+-                let mut current = [0; N];
+-                for j in 0..N {
+-                    current[j] = ids[j].wrapping_add(low[j]);
+-                }
+-                f(start + k / 2, &current);
+-            }
+-        };
+-        block(self.output, &ids, &lows[..n]);
+-        // Advance from the block base to its last element, then across the
+-        // carry to the next base. Outputs and input updates stay in the
+-        // same order as the general traversal.
+-        for x in 1..self.states / B {
+-            let start = ((x * B).trailing_zeros() as usize + 1) * N;
+-            let steps = &self.steps[start..start + N];
+-            for j in 0..N {
+-                ids[j] = ids[j].wrapping_add(steps[j]).wrapping_add(lows[B - 1][j]);
+-            }
+-            block(self.output + x * B / 2, &ids, &lows);
+-        }
+-    }
+-
+-    fn general(&self, indices: &mut [u32], mut f: impl FnMut(usize, &[u32])) {
+-        let ids = &mut indices[..self.inputs];
+-        ids.copy_from_slice(&self.steps[..self.inputs]);
+-        f(self.output, ids);
+-        for x in 1..self.states {
+-            let k = x.trailing_zeros() as usize;
+-            let start = (k + 1) * self.inputs;
+-            for (i, &step) in ids.iter_mut().zip(&self.steps[start..start + self.inputs]) {
+-                *i = i.wrapping_add(step);
+-            }
+-            f(self.output + x / 2, ids);
+-        }
+-    }
+-}
+-
+-#[cfg(test)]
+-mod tests {
+-    use super::*;
+-    use crate::core::parity_network::{ParityPlan, Table, MAX_ENTRIES};
+-    #[test]
+-    fn absolute_steps_match_individual_bit_projections() {
+-        let mut plan = ParityPlan::new(0, 0, &[], &[]).unwrap();
+-        // Different input orders, unaligned starting offsets, and one
+-        // conditioned variable (17) which is absent from the bucket.
+-        let scope = vec![3, 2, 6, 8, 0, 9, 4, 1, 5, 7];
+-        let tables = vec![
+-            Table {
+-                scope: vec![7, 9, 1, 5, 3],
+-                offset: 29,
+-            },
+-            Table {
+-                scope: vec![2, 17, 8, 0, 4, 6],
+-                offset: MAX_ENTRIES - 64,
+-            },
+-            Table {
+-                scope: vec![],
+-                offset: 0,
+-            },
+-        ];
+-        plan.bucket(tables.clone(), scope.clone()).unwrap();
+-        let b = plan.buckets.last().unwrap();
+-
+-        let mut x = 0;
+-        b.fixed::<3>(|out, indices| {
+-            assert_eq!(out, b.output + x / 2);
+-            for (t, &idx) in tables.iter().zip(indices) {
+-                let mut expected = t.offset;
+-                for (bit, var) in t.scope.iter().enumerate() {
+-                    if let Some(k) = scope.iter().position(|v| v == var) {
+-                        expected += ((x >> k) & 1) << bit;
+-                    }
+-                }
+-                assert_eq!(idx as usize, expected);
+-            }
+-            x += 1;
+-        });
+-        assert_eq!(x, 1 << scope.len());
+-    }
+-
+-    // Compare both traversals to independent bit projections and the former
+-    // product rule. Exercise scalar buckets, short blocks, multiple carries,
+-    // repeated contributions, and input counts outside the specialized range.
+-    #[test]
+-    fn blocked_products_preserve_values_and_pullbacks_bit_for_bit() {
+-        let pool = [
+-            0.,
+-            -0.,
+-            f64::from_bits(1),
+-            -f64::MIN_POSITIVE,
+-            0.12,
+-            -0.41,
+-            0.97,
+-            -1.,
+-        ];
+-        let mut seed = 311u64;
+-        let mut next = || {
+-            seed ^= seed << 13;
+-            seed ^= seed >> 7;
+-            seed ^= seed << 17;
+-            pool[(seed as usize >> 4) % pool.len()]
+-        };
+-        for width in [0, 1, 2, 3, 4, 6, 10] {
+-            for count in [0, 1, 2, 3, 4, 5, 6, 9] {
+-                let mut plan = ParityPlan::new(0, 0, &[], &[]).unwrap();
+-                let scope: Vec<_> = (0..width).collect();
+-                let mut tables = vec![];
+-                for j in 0..count {
+-                    let mut vars: Vec<_> =
+-                        scope.iter().copied().filter(|x| (x + j) % 3 != 1).collect();
+-                    if j % 2 == 1 {
+-                        vars.reverse();
+-                    }
+-                    if j % 3 == 0 {
+-                        vars.push(width);
+-                    } // conditioned to zero
+-                    let offset = plan.allocate(1 << vars.len()).unwrap();
+-                    tables.push(Table {
+-                        offset,
+-                        scope: vars,
+-                    });
+-                }
+-                plan.bucket(tables.clone(), scope).unwrap();
+-                let b = plan.buckets.last().unwrap();
+-                let mut a = vec![C::ZERO; plan.entries];
+-                let mut adj = a.clone();
+-                for slot in a[..b.output].iter_mut().chain(adj[b.output..].iter_mut()) {
+-                    *slot = C::new(next(), next());
+-                }
+-                let mut want = a.clone();
+-                let mut want_adj = adj.clone();
+-                let mut ids = vec![0u32; count];
+-                let mut prefix = vec![C::ZERO; count];
+-                b.apply::<false>(&mut a, &mut adj, &mut ids, &mut prefix);
+-                b.apply::<true>(&mut a, &mut adj, &mut ids, &mut prefix);
+-                for x in 0..b.states {
+-                    let out = b.output + x / 2;
+-                    let mut prod = C::ONE;
+-                    for (i, t) in tables.iter().enumerate() {
+-                        let mut j = t.offset;
+-                        for (k, axis) in t.scope.iter().enumerate() {
+-                            j += ((x >> axis) & 1) << k;
+-                        }
+-                        ids[i] = j as u32;
+-                        prefix[i] = prod;
+-                        prod *= want[j];
+-                    }
+-                    want[out] += prod;
+-                    let mut right = want_adj[out];
+-                    for (&j, &left) in ids.iter().zip(&prefix).rev() {
+-                        want_adj[j as usize] += left * right;
+-                        right *= want[j as usize];
+-                    }
+-                }
+-                let bits = |v: C| (v.re.to_bits(), v.im.to_bits());
+-                for (&v, &w) in a.iter().chain(&adj).zip(want.iter().chain(&want_adj)) {
+-                    assert_eq!(bits(v), bits(w), "width {width}, inputs {count}");
+-                }
+-            }
+-        }
+-    }
+-}

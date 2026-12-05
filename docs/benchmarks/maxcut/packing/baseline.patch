@@ -1,0 +1,268 @@
+--- a/crates/quantsim_core/src/core/parity_network/batch.rs
++++ b/crates/quantsim_core/src/core/parity_network/batch.rs
+@@ -10,8 +10,6 @@
+ 
+ #[derive(Default)]
+ struct Lane<'a> {
+-    #[cfg(not(target_arch = "wasm32"))]
+-    offset: usize,
+     jobs: Vec<Job<'a>>,
+     indices: Vec<u32>,
+     prefix: Vec<C>,
+@@ -32,125 +30,11 @@
+         Ok(())
+     }
+ }
+-// Metadata only. Defer allocating result and scratch buffers until the
+-// schedule has been chosen. Lengths are in Complex64 entries.
+-#[derive(Default)]
+-struct Queue {
+-    ids: Vec<usize>,
+-    len: usize,
+-    work: u128,
++struct Band<'a> {
++    stride: usize,
++    lanes: Vec<Lane<'a>>,
+ }
+-#[derive(Default)]
+-struct Group {
+-    lanes: Vec<Queue>,
+-    len: usize,
+-    duration: u128,
+-}
+-impl Group {
+-    fn push(&mut self, i: usize, id: usize, p: &ParityPlan) {
+-        if i == self.lanes.len() {
+-            self.lanes.push(Queue::default());
+-        }
+-        let lane = &mut self.lanes[i];
+-        self.len += p.storage().saturating_sub(lane.len);
+-        lane.len = lane.len.max(p.storage());
+-        lane.work += p.input_visits().max(1) as u128;
+-        lane.ids.push(id);
+-        self.duration = self.duration.max(lane.work);
+-    }
+-    // Fill a gap in time and space, without extending this group.
+-    fn fit(&self, p: &ParityPlan, cap: usize, workers: usize) -> Option<usize> {
+-        let spare = cap - self.len;
+-        if self.lanes.len() < workers && p.storage() <= spare {
+-            return Some(self.lanes.len());
+-        }
+-        self.lanes
+-            .iter()
+-            .enumerate()
+-            .filter(|(_, l)| {
+-                p.storage().saturating_sub(l.len) <= spare
+-                    && l.work + p.input_visits().max(1) as u128 <= self.duration
+-            })
+-            .min_by_key(|(_, l)| l.work)
+-            .map(|(j, _)| j)
+-    }
+-}
+-fn schedule(plans: &[&ParityPlan], workers: usize, cap: usize) -> Vec<Group> {
+-    let mut jobs: Vec<_> = (0..plans.len()).collect();
+-    if workers > 1 {
+-        jobs.sort_by_key(|&i| Reverse(plans[i].input_visits()));
+-    }
+-    let mut groups = BTreeMap::<usize, Group>::new();
+-    for &i in &jobs {
+-        let p = plans[i];
+-        let width = workers.min(cap / p.storage());
+-        let b = groups.entry(width).or_default();
+-        let lane = if b.lanes.len() < width {
+-            b.lanes.len()
+-        } else {
+-            (0..width).min_by_key(|&j| b.lanes[j].work).unwrap()
+-        };
+-        b.push(lane, i, p);
+-    }
+-    let ordinary: Vec<_> = groups.into_values().collect();
+-    if ordinary.len() < 2 {
+-        return ordinary;
+-    }
+-    // First fit in descending work order. A new group lasts for the
+-    // duration of its first job. Search a bounded set of recent groups
+-    // to avoid quadratic planning on long lists of incompatible jobs.
+-    let mut packed: Vec<Group> = vec![];
+-    for i in jobs {
+-        let start = packed.len().saturating_sub(64);
+-        let p = plans[i];
+-        let slot = packed[start..]
+-            .iter()
+-            .enumerate()
+-            .find_map(|(j, g)| g.fit(p, cap, workers).map(|lane| (start + j, lane)));
+-        let (j, lane) = slot.unwrap_or_else(|| {
+-            packed.push(Group::default());
+-            (packed.len() - 1, 0)
+-        });
+-        packed[j].push(lane, i, p);
+-    }
+-    // Each job occupies its buffer throughout its lane. In visit units,
+-    // sum(work * storage) / cap bounds the duration from below, as
+-    // does sum(work) / workers. Allow extra barriers only when the
+-    // memory bound is larger. Visits are an estimate, not a clock.
+-    if packed.len() > ordinary.len() {
+-        let mut area = 0u128;
+-        let mut work = 0u128;
+-        for p in plans {
+-            let v = p.input_visits().max(1) as u128;
+-            area += v * p.storage() as u128;
+-            work += v;
+-        }
+-        if area / cap as u128 <= work / workers as u128 {
+-            return ordinary;
+-        }
+-    }
+-    // A small penalty for each fork/join avoids a proliferation of
+-    // barriers when jobs cost only a few thousand input visits.
+-    let cost = |groups: &[Group]| groups.iter().map(|g| g.duration + 8192).sum::<u128>();
+-    if cost(&packed) < cost(&ordinary) {
+-        packed
+-    } else {
+-        ordinary
+-    }
+-}
+ 
+-fn run(lanes: &mut [Lane<'_>], arena: &mut [C], params: &[f64]) -> Result<()> {
+-    #[cfg(not(target_arch = "wasm32"))]
+-    if lanes.len() > 1 {
+-        let (l, r) = lanes.split_at_mut(lanes.len() / 2);
+-        let (a, b) = arena.split_at_mut(r[0].offset - l[0].offset);
+-        let (x, y) = rayon::join(|| run(l, a, params), || run(r, b, params));
+-        return x.and(y);
+-    }
+-    debug_assert_eq!(lanes.len(), 1);
+-    lanes[0].run(params, arena)
+-}
+-
+ /// Reusable batch of independent observables evaluated at a common binding.
+ /// Plans may have different gates and readouts, with the same parameter count.
+ /// Execution order can vary. Each result retains its plan's serial arithmetic.
+@@ -171,7 +55,7 @@
+ /// }
+ /// ```
+ pub struct ParityBatch<'a> {
+-    bands: Vec<Vec<Lane<'a>>>,
++    bands: Vec<Band<'a>>,
+     positions: Vec<(usize, usize, usize)>,
+     params: Option<usize>,
+     arena: Vec<C>,
+@@ -198,52 +82,50 @@
+         };
+         #[cfg(target_arch = "wasm32")]
+         let workers = 1;
+-        let mut list = vec![];
++        let mut by_width = BTreeMap::<usize, Vec<_>>::new();
+         let mut params = None;
+-        for p in plans {
++        let mut positions = Vec::new();
++        for (i, p) in plans.into_iter().enumerate() {
+             if *params.get_or_insert(p.params) != p.params {
+                 return Err("batch parameter counts differ");
+             }
+-            if p.arena_bytes() > arena_budget_bytes {
++            // Every plan has at least the terminal scalar.
++            let width = workers.min(arena_budget_bytes / p.arena_bytes());
++            if width == 0 {
+                 return Err("plan exceeds batch arena budget");
+             }
+-            list.push(p);
++            by_width.entry(width).or_default().push((i, p));
++            positions.push((0, 0, 0));
+         }
+-        let cap = arena_budget_bytes / std::mem::size_of::<C>();
+-        let groups = schedule(&list, workers, cap);
+-        let mut positions = vec![(0, 0, 0); list.len()];
+         let mut entries = 0;
+-        let mut bands = Vec::with_capacity(groups.len());
+-        for g in groups {
+-            let mut offset = 0;
+-            let mut lanes = Vec::with_capacity(g.lanes.len());
+-            for queue in g.lanes {
+-                let mut lane = Lane {
+-                    #[cfg(not(target_arch = "wasm32"))]
+-                    offset,
+-                    jobs: Vec::with_capacity(queue.ids.len()),
+-                    ..Lane::default()
+-                };
+-                offset += queue.len;
+-                let mut n = 0;
+-                for i in queue.ids {
+-                    let p = list[i];
+-                    positions[i] = (bands.len(), lanes.len(), lane.jobs.len());
+-                    lane.jobs.push(Job {
+-                        plan: p,
+-                        value: 0.,
+-                        gradient: vec![0.; p.params],
+-                    });
+-                    n = n.max(p.max_inputs);
+-                }
++        let mut bands = Vec::new();
++        for (width, mut jobs) in by_width {
++            // Each lane can accommodate the largest plan in this band.
++            // Repartition the same arena when changing bands.
++            let stride = jobs.iter().map(|(_, p)| p.storage()).max().unwrap();
++            let width = width.min(jobs.len());
++            entries = entries.max(stride * width);
++            let mut lanes: Vec<Lane> = (0..width).map(|_| Lane::default()).collect();
++            let mut loads = vec![0u64; width];
++            if width > 1 {
++                jobs.sort_by_key(|(_, p)| Reverse(p.input_visits()));
++            }
++            for (i, p) in jobs {
++                let j = (0..width).min_by_key(|&j| loads[j]).unwrap();
++                loads[j] += p.input_visits().max(1) as u64;
++                positions[i] = (bands.len(), j, lanes[j].jobs.len());
++                lanes[j].jobs.push(Job {
++                    plan: p,
++                    value: 0.,
++                    gradient: vec![0.; p.params],
++                });
++            }
++            for lane in &mut lanes {
++                let n = lane.jobs.iter().map(|x| x.plan.max_inputs).max().unwrap();
+                 lane.indices.resize(n, 0);
+                 lane.prefix.resize(n, C::ONE);
+-                lanes.push(lane);
+             }
+-            debug_assert_eq!(offset, g.len);
+-            debug_assert!(offset <= cap);
+-            entries = entries.max(offset);
+-            bands.push(lanes);
++            bands.push(Band { stride, lanes });
+         }
+         Ok(Self {
+             bands,
+@@ -260,7 +142,7 @@
+ 
+     /// Maximum number of simultaneous evaluations in this schedule.
+     pub fn lanes(&self) -> usize {
+-        self.bands.iter().map(Vec::len).max().unwrap_or(0)
++        self.bands.iter().map(|b| b.lanes.len()).max().unwrap_or(0)
+     }
+ 
+     /// Evaluate all plans. Return rows in the original input order only after
+@@ -273,11 +155,21 @@
+             return Err("invalid parameters");
+         }
+         for b in &mut self.bands {
+-            run(b, &mut self.arena, params)?;
++            #[cfg(not(target_arch = "wasm32"))]
++            if b.lanes.len() > 1 {
++                use rayon::prelude::*;
++                b.lanes
++                    .par_iter_mut()
++                    .zip(self.arena.par_chunks_mut(b.stride))
++                    .try_for_each(|(lane, a)| lane.run(params, a))?;
++                continue;
++            }
++            debug_assert_eq!(b.lanes.len(), 1);
++            b.lanes[0].run(params, &mut self.arena[..b.stride])?;
+         }
+         let bands = &self.bands;
+         Ok(self.positions.iter().map(move |&(b, l, i)| {
+-            let job = &bands[b][l].jobs[i];
++            let job = &bands[b].lanes[l].jobs[i];
+             (job.value, job.gradient.as_slice())
+         }))
+     }

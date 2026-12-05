@@ -1,5 +1,55 @@
 # Dense versus grouped across the editor width boundary
 
+The [packed real norm comparison](real-zeros.md) measures deferred zero-sign restoration on general circuits, recorded H₂ frames and the live optimizer. Apply its baseline patch first to replay the earlier engine comparison.
+
+The [bounded batch interface](bounded-batch.md) measures automatic solver selection and immediate readout on equal and uneven batches with one shared pool.
+
+The [batch scheduling comparison](batch-workers.md) rechecks the 16-wire timing and measures how eight workers can share independent evolutions.
+
+The [earlier parallel pair comparison](early-pool.md) tests worker scheduling at 15 wires and rechecks H₂ trial generation. Apply its baseline patch first to replay the previous comparison.
+
+The [paired matrix comparison](pair-zeros.md) measures when gate outputs already have the required zero signs. It covers each width from 8 to 16 and includes larger controls. Apply its baseline patch first to replay the preceding comparison.
+
+The [wide real norm comparison](real-segments.md) extends the two-lane sum to larger factors and measures threaded evolution across three seeds at 20 and 22 wires. Apply its baseline patch first to replay the preceding comparison.
+
+The [packed real norm comparison](real-mass.md) measures repeated Ry/CX trials and checks transfer to randomly mixed circuits. Apply its baseline patch first to replay the preceding comparisons.
+
+The [consecutive split comparison](projected-coverage.md) measures reuse of occupied blocks after detaching a wire. Apply its baseline patch first to replay the full transfer comparison.
+
+The [full transfer comparison](compact-halves.md) measures parallel compaction when the sparse mask is unavailable. Apply its baseline patch first to replay the preceding results.
+
+The [bounded transfer comparison](compact-blocks.md) measures skipping unchanged blocks during in-place compaction. Apply its baseline patch before replaying the preceding results.
+
+The [split and join comparison](split-workers.md) investigates the four-worker repeated-split slowdown. Apply its baseline patch first to replay the preceding results.
+
+The [direct product comparison](direct-rows.md) measures writing joined amplitudes directly into reserved storage. Apply its baseline patch first to replay the preceding results.
+
+The [group growth comparison](group-growth.md) measures the subsequent change to native allocation during large joins. Apply its baseline patch before replaying earlier comparisons.
+
+The [fixed-pool comparison](task-size.md) measures the subsequent change to normalization tile sizes. Reverse that change first for replay of the earlier benchmarks.
+
+The [threaded comparison](wide-real.md) extends packed real updates across the 16-wire boundary and measures their worker crossover. Reverse that change first when replaying the earlier experiments.
+
+The [contiguous real amplitude comparison](real-runs.md) measures the subsequent native grouped update on H₂ and mixed circuits.
+
+The [ordered prefix comparison](tensor-prefix.md) measures the subsequent improvement to tensor products in fresh and retained storage.
+
+The [rejoin comparison](rejoin-capacity.md) covers reusing capacity after a budget-limited split.
+
+The [tensor transfer comparison](tensor-transfer.md) measures subsequent improvements to joining factors and moving amplitudes after a successful split.
+
+The [occupied region comparison](occupied-regions.md) covers the subsequent optimization for sparse factors when the two-column check is inconclusive.
+
+[Two-column separability check](split-minors.md) covers the subsequent grouped solver change and its sparse controls.
+
+The 2–16 qubit sweep measures the grouped solver's pair updates on mixed circuits and H₂ trial states. [Small factors](small-factors.md)
+
+The follow-up profiles separability checks and tests the pivot search through 20 qubits. [Pivot search](pivot-search.md)
+
+The next profile tests sharing the rounding check for ordered normalization across small and large factors, including WebAssembly and the H₂ sweep. [Ordered normalization](ordered-mass.md)
+
+The grouped solver can also recognize independent pairs from the nonzero entries of a registry matrix. [Matrix recognition and worker comparison](matrix-pairs.md) · [Division on load](matrix-division.md)
+
 Native release builds on an Apple M1 Max. The Rust core matches source commit `0cb28c8` with local 0.4.4 packaging metadata. Each row in [the raw trials](trials.csv) is one fresh process with one Rayon thread. [Medians](medians.csv) summarize three processes per cell. Routes run sequentially, rotating their order. Compare within a width and depth. Each width has its own reproducible circuit, so differences between widths also reflect the pairings.
 
 ## Results

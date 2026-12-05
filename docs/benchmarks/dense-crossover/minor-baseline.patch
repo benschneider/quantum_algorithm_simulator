@@ -1,0 +1,272 @@
+--- a/crates/quantsim_core/src/core/grouped.rs
++++ b/crates/quantsim_core/src/core/grouped.rs
+@@ -32,8 +32,6 @@
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+ const DENSE_FACTOR_WIRES: usize = 16;
+-// Minimum factor size to probe for a split before materializing normalization.
+-const MIN_PROBE_WIRES: usize = 9;
+ 
+ pub(super) fn grouped_gate_parameter(
+     op: &Operation,
+@@ -195,7 +193,7 @@
+             .or_else(|| self.apply_matrix_pairs(op, matrix, input_norm, &mut scratch.tiles))
+         {
+             #[cfg(not(target_arch = "wasm32"))]
+-            let defer = self.wires.len() >= MIN_PROBE_WIRES;
++            let defer = self.wires.len() >= DENSE_FACTOR_WIRES;
+             #[cfg(target_arch = "wasm32")]
+             let defer = false;
+             return self.finish_normalization(op, squared_norm.sqrt(), defer);
+@@ -251,20 +249,20 @@
+         let FactorState::Group(values) = &mut self.state else {
+             unreachable!("pending dense division")
+         };
+-        Self::divide_group(values, norm);
+-    }
+-
+-    fn divide_group(values: &mut [Complex64], norm: f64) {
++        Self::divide_large_group(values, norm);
++    }
++
++    fn divide_large_group(values: &mut [Complex64], norm: f64) {
+         #[cfg(not(target_arch = "wasm32"))]
+-        if values.len() >= 1 << DENSE_FACTOR_WIRES {
++        {
+             use rayon::prelude::*;
+             values.par_chunks_mut(4096).for_each(|chunk| {
+                 for value in chunk {
+                     *value /= norm;
+                 }
+             });
+-            return;
+-        }
++        }
++        #[cfg(target_arch = "wasm32")]
+         for value in values {
+             *value /= norm;
+         }
+@@ -295,9 +293,11 @@
+         if norm == 0.0 || !norm.is_finite() {
+             return Err(format!("Gate {} produced invalid amplitudes.", op.id));
+         }
+-        let check_split = op.qubits.len() > 1
+-            && (self.wires.len() < MIN_PROBE_WIRES
+-                || !split::all_wires_have_rank_two(values, self.wires.len(), norm));
++        let check_split = op.qubits.len() > 1;
++        #[cfg(not(target_arch = "wasm32"))]
++        let check_split = check_split
++            && (self.wires.len() < DENSE_FACTOR_WIRES
++                || !split::all_wires_have_conflicting_phases(values, self.wires.len(), norm));
+         let hint = if check_split {
+             FactorUpdate::CheckSplit(None)
+         } else {
+@@ -310,12 +310,18 @@
+             return Ok(FactorUpdate::DivideLater(norm));
+         }
+         #[cfg(not(target_arch = "wasm32"))]
+-        if check_split && self.wires.len() >= DENSE_FACTOR_WIRES {
+-            return Ok(FactorUpdate::CheckSplit(Some(
+-                split::divide_and_find_pivot(values, norm),
+-            )));
+-        }
+-        Self::divide_group(values, norm);
++        if self.wires.len() >= DENSE_FACTOR_WIRES {
++            if check_split {
++                return Ok(FactorUpdate::CheckSplit(Some(
++                    split::divide_and_find_pivot(values, norm),
++                )));
++            }
++            Self::divide_large_group(values, norm);
++            return Ok(hint);
++        }
++        for value in values {
++            *value /= norm;
++        }
+         Ok(hint)
+     }
+ }
+--- a/crates/quantsim_core/src/core/grouped/split.rs
++++ b/crates/quantsim_core/src/core/grouped/split.rs
+@@ -102,39 +102,46 @@
+     }
+ }
+ 
+-// A rounded proportional row has only small two-column minors. The threshold
+-// covers the two row products, both cross products and the subtraction, in
+-// either row orientation. See the derivation in the benchmark notes.
+-fn contradicts_product(a: Complex64, b: Complex64, c: Complex64, d: Complex64) -> bool {
+-    fn size(z: Complex64) -> f64 {
+-        z.re.abs() + z.im.abs() + 1e-150
+-    }
+-    let bound = (size(a) * size(d) + size(b) * size(c)) * 1e-12;
+-    let diff = a * d - b * c;
+-    diff.re.abs() + diff.im.abs() > bound
+-}
+-
+-pub(super) fn all_wires_have_rank_two(values: &[Complex64], width: usize, norm: f64) -> bool {
+-    let last = values.len() - 1;
+-    let first = values[0] / norm;
++// For a separable wire one row is a single complex multiple of the other.
++// An open quadrant shared by a pair requires a positive real part in that
++// multiplier; opposite quadrants require a negative real part. Quarter turns
++// constrain the imaginary part in the same way. Reversing the two rows
++// preserves a contradiction. These sign tests also hold for rounded complex
++// multiplication: one output component is a sum of same-sign products.
++#[cfg(not(target_arch = "wasm32"))]
++pub(super) fn all_wires_have_conflicting_phases(
++    values: &[Complex64],
++    width: usize,
++    norm: f64,
++) -> bool {
++    fn quadrant(z: Complex64) -> Option<u32> {
++        if z.re == 0.0 || z.im == 0.0 {
++            return None;
++        }
++        Some(match (z.re.is_sign_negative(), z.im.is_sign_negative()) {
++            (false, false) => 0,
++            (true, false) => 1,
++            (true, true) => 2,
++            (false, true) => 3,
++        })
++    }
++
+     (0..width).all(|bit| {
+         let mask = 1 << bit;
+-        let (mut a, mut b) = (first, values[mask] / norm);
+-        // Probe the far end, alternating bits and a spread of other columns.
+-        // An empty column cannot witness a minor. Replace it when possible.
+-        [last, last / 3, 2 * (last / 3), 3, 15, 63]
+-            .into_iter()
+-            .chain((1usize..=8).map(|j| j.wrapping_mul(0x9e3779b9) & last))
+-            .any(|i| {
+-                let c = values[(i & last) & !mask] / norm;
+-                let d = values[(i & last) | mask] / norm;
+-                if a == Complex64::ZERO && b == Complex64::ZERO {
+-                    (a, b) = (c, d);
+-                    false
+-                } else {
+-                    contradicts_product(a, b, c, d)
+-                }
+-            })
++        let mut phases = 0u8;
++        // Spread at most 32 pairs across the factor. An inconclusive wire
++        // falls back to the full pivot and proportionality check.
++        (0..32usize).any(|i| {
++            let index = i.wrapping_mul(0x9e3779b9) & (values.len() - 1);
++            let (Some(a), Some(b)) = (
++                quadrant(values[index & !mask] / norm),
++                quadrant(values[index | mask] / norm),
++            ) else {
++                return false;
++            };
++            phases |= 1 << (b.wrapping_sub(a) & 3);
++            phases & (phases >> 2) != 0
++        })
+     })
+ }
+ 
+@@ -205,63 +212,9 @@
+ mod tests {
+     use super::*;
+ 
+-    #[test]
+-    fn minors_accept_rounded_proportional_columns_in_either_orientation() {
+-        let mut seed = 311u64;
+-        let mut sample = || {
+-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+-            // Includes subnormal and normal values at a wide range of exponents.
+-            f64::from_bits(seed)
+-        };
+-        let mut checked = 0;
+-        for _ in 0..100_000 {
+-            let a = Complex64::new(sample(), sample());
+-            let c = Complex64::new(sample(), sample());
+-            let ratio = Complex64::new(sample(), sample());
+-            let b = a * ratio;
+-            let d = c * ratio;
+-            if [a, b, c, d]
+-                .iter()
+-                .all(|z| z.re.is_finite() && z.im.is_finite())
+-            {
+-                assert!(!contradicts_product(a, b, c, d));
+-                assert!(!contradicts_product(b, a, d, c));
+-                checked += 1;
+-            }
+-        }
+-        assert!(checked > 10_000);
+-        let z = Complex64::from;
+-        assert!(!contradicts_product(z(1.), z(1.), z(1.), z(1f64.next_up())));
+-        assert!(contradicts_product(z(1.), z(1.), z(1.), z(-1.)));
+-        assert!(contradicts_product(z(1.), z(0.), z(0.), z(1.)));
+-    }
+-
+-    #[test]
+-    fn sampled_minors_reject_entangled_wires_and_keep_product_wires() {
+-        let mut values = vec![Complex64::ZERO; 512];
+-        values[0] = Complex64::from(1.);
+-        values[511] = Complex64::from(-1.);
+-        assert!(all_wires_have_rank_two(&values, 9, 1.));
+-        for bit in 0..9 {
+-            for ratio in [Complex64::ZERO, Complex64::new(-0.123, 0.456)] {
+-                let mut product: Vec<_> = (0..512)
+-                    .map(|i| Complex64::new((i % 37) as f64 / 37., (i % 43) as f64 / 43.))
+-                    .collect();
+-                for j in 0..512 {
+-                    if j & (1 << bit) == 0 {
+-                        product[j | (1 << bit)] = product[j] * ratio;
+-                    }
+-                }
+-                assert!(!all_wires_have_rank_two(&product, 9, 1.));
+-            }
+-        }
+-        values[0] = Complex64::from(f64::from_bits(1));
+-        assert!(!all_wires_have_rank_two(&values, 9, 4.));
+-    }
+-
+     #[cfg(not(target_arch = "wasm32"))]
+     #[test]
+-    fn minor_witness_keeps_every_product_wire() {
++    fn quadrant_witness_keeps_every_product_wire() {
+         let z = Complex64::new;
+         let multipliers = [z(0.13, 0.97), z(-1.1, 0.3), z(-0.7, -1.3), z(0.0, -1.0)];
+         // CZ phases on neighboring occupied bits, and a quarter turn on
+@@ -273,7 +226,7 @@
+                 quadrants[(turns % 4) as usize]
+             })
+             .collect();
+-        assert!(all_wires_have_rank_two(&values, 5, 1.0));
++        assert!(all_wires_have_conflicting_phases(&values, 5, 1.0));
+         for bit in 0..5 {
+             for multiplier in multipliers {
+                 let mut product = values.clone();
+@@ -282,15 +235,14 @@
+                         product[i | (1 << bit)] = product[i] * multiplier;
+                     }
+                 }
+-                assert!(!all_wires_have_rank_two(&product, 5, 1.0));
++                assert!(!all_wires_have_conflicting_phases(&product, 5, 1.0));
+             }
+         }
+         for v in &mut values {
+-            v.re = f64::from_bits(1).copysign(v.re);
+             v.im = f64::from_bits(1).copysign(v.im);
+         }
+-        // Both components round to signed zero after division.
+-        assert!(!all_wires_have_rank_two(&values, 5, 4.0));
++        // The imaginary components round to signed zero after division.
++        assert!(!all_wires_have_conflicting_phases(&values, 5, 4.0));
+     }
+ 
+     #[cfg(not(target_arch = "wasm32"))]
+--- a/crates/quantsim_core/src/core/grouped/dense.rs
++++ b/crates/quantsim_core/src/core/grouped/dense.rs
+@@ -323,7 +323,7 @@
+                 let FactorState::Group(values) = &mut factor.state else {
+                     unreachable!()
+                 };
+-                Factor::divide_group(values, norm);
++                Factor::divide_large_group(values, norm);
+             }
+             if n < super::super::DENSE_FACTOR_WIRES || matches!(op.id, Gate::H | Gate::Rz) {
+                 for (a, b) in factor.amplitudes().iter().zip(reference.amplitudes()) {

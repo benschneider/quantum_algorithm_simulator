@@ -1,0 +1,65 @@
+--- a/crates/quantsim_core/src/core/grouped/ordered_norm.rs
++++ b/crates/quantsim_core/src/core/grouped/ordered_norm.rs
+@@ -56,24 +56,16 @@
+ }
+ 
+ const TILE: usize = 1024;
++
+ const SHORT_TILE: usize = TILE / 2;
+ 
+ // When there are few tiles per worker, the highest target bit leaves
+-// even fewer independent pairs. Shorter tiles can help, provided
+-// workers can actually run concurrently. The capacity is a scheduling
+-// hint only, sampled once per evolution when a short tile is considered.
+-fn host_parallelism() -> usize {
+-    std::thread::available_parallelism().map_or(1, |n| n.get())
+-}
+-impl GateTiles {
+-    fn update_tile(&mut self, len: usize, workers: usize) -> usize {
+-        if len / TILE <= 16 * workers
+-            && workers <= *self.capacity.get_or_insert_with(host_parallelism)
+-        {
+-            SHORT_TILE
+-        } else {
+-            TILE
+-        }
++// even fewer independent pairs. Use half tiles for the fused update.
++fn update_tile(len: usize, workers: usize) -> usize {
++    if len / TILE <= 16 * workers {
++        SHORT_TILE
++    } else {
++        TILE
+     }
+ }
+ 
+@@ -264,7 +256,6 @@
+ 
+ #[derive(Default)]
+ pub(super) struct GateTiles {
+-    capacity: Option<usize>,
+     tiles: Vec<Tile>,
+ }
+ 
+@@ -286,7 +277,7 @@
+         return sum(values);
+     }
+ 
+-    let tile_size = cache.update_tile(values.len(), rayon::current_num_threads());
++    let tile_size = update_tile(values.len(), rayon::current_num_threads());
+     let count = values.len() / tile_size;
+     // Reuse the previous output prefix at this address as the next exponent
+     // estimate. Even a different factor of the same size is safe: the new
+@@ -759,12 +750,7 @@
+ 
+     #[test]
+     fn tile_size_tracks_work_per_worker_and_preserves_order_across_resizes() {
+-        let mut cache = GateTiles {
+-            capacity: Some(8),
+-            ..Default::default()
+-        }; // exercise both policies on smaller CI hosts
+-        assert_eq!(cache.update_tile(1 << 16, 12), TILE);
+-        assert_eq!(cache.update_tile(1 << 18, 16), TILE);
++        let mut cache = GateTiles::default();
+         // The first two configurations share a tile count but differ in tile
+         // size. Stale prefixes and a later cache resize must both be safe.
+         for (width, workers, tile) in [

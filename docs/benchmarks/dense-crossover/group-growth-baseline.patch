@@ -1,0 +1,147 @@
+--- a/crates/quantsim_core/src/core/grouped.rs
++++ b/crates/quantsim_core/src/core/grouped.rs
+@@ -318,8 +318,6 @@
+     // factors.len() + their local bit, since that factor is readout-only.
+     wire_locations: Vec<u32>,
+     next_order: usize,
+-    #[cfg(not(target_arch = "wasm32"))]
+-    widest_split: usize,
+     // Compact terminal factor, in the same position as the last dense join.
+     phase: Option<Box<phase_prefix::PhaseFactor>>,
+     dense_budget: Option<DenseBudget>,
+@@ -401,8 +399,6 @@
+             factors,
+             wire_locations,
+             next_order: self.num_qubits,
+-            #[cfg(not(target_arch = "wasm32"))]
+-            widest_split: 0,
+             phase: None,
+             sampling_checkpoints: Default::default(),
+             dense_budget,
+@@ -489,8 +485,6 @@
+         wires
+             .try_reserve_exact(width)
+             .map_err(|_| format!("Could not reserve wire indices for a {width}-qubit group."))?;
+-        #[cfg(not(target_arch = "wasm32"))]
+-        let retained = retained.or_else(|| self.grow_input(&inputs, width));
+         let values = if let Some((slot, len)) = retained {
+             self.expand_input(&inputs, slot, len)
+         } else {
+--- a/crates/quantsim_core/src/core/grouped/rejoin.rs
++++ b/crates/quantsim_core/src/core/grouped/rejoin.rs
+@@ -2,27 +2,6 @@
+ use super::{Complex64, FactorState, GroupedState, SmallVec};
+ 
+ impl GroupedState {
+-    // For an unbounded join wider than any prior split, grow a donor supplying at least
+-    // a quarter of the output. Repeated growth at the same size after
+-    // splits can leave large pages resident in the allocator.
+-    #[cfg(not(target_arch = "wasm32"))]
+-    pub(super) fn grow_input(&mut self, inputs: &[u32], width: usize) -> Option<(usize, usize)> {
+-        // Below 8 MiB of output, measured savings were small.
+-        if self.dense_budget.is_some() || width <= self.widest_split || width < 19 {
+-            return None;
+-        }
+-        let len = 1usize.checked_shl(u32::try_from(width).ok()?)?;
+-        for &q in inputs {
+-            let slot = self.factor_index(q);
+-            if let FactorState::Group(v) = &mut self.factors[slot].state {
+-                if v.len() >= len / 4 && v.try_reserve_exact(len - v.len()).is_ok() {
+-                    return Some((slot, len));
+-                }
+-            }
+-        }
+-        None
+-    }
+-
+     pub(super) fn retained_input(&self, inputs: &[u32], width: usize) -> Option<(usize, usize)> {
+         let len = 1usize.checked_shl(u32::try_from(width).ok()?)?;
+         for &wire in inputs {
+@@ -97,23 +76,6 @@
+             }
+         }
+         return;
+-    }
+-    #[cfg(not(target_arch = "wasm32"))]
+-    if let (&[a, b], [low]) = (high, lows) {
+-        if low.is_empty() && super::ordered_norm::uses_parallel_tiles(out.len()) {
+-            use rayon::prelude::*;
+-            // Each input supplies one entry in both halves. Write the two
+-            // outputs together so both can use the full worker pool.
+-            let (left, right) = out.split_at_mut(retained);
+-            left.par_iter_mut()
+-                .zip(right.par_iter_mut())
+-                .for_each(|(l, r)| {
+-                    let v = Complex64::ONE * *l;
+-                    *l = v * a;
+-                    *r = v * b;
+-                });
+-            return;
+-        }
+     }
+     if !high.is_empty() {
+         let width = out.len() / high.len();
+@@ -352,38 +314,4 @@
+         state.join(&[0, 1], &Gate::CX).unwrap();
+         live(&state, 64 * 16);
+     }
+-
+-    #[test]
+-    #[cfg(not(target_arch = "wasm32"))]
+-    fn growth_checks_output_size_prior_splits_and_available_donor() {
+-        let mut c = Circuit::new(21);
+-        c.steps.push(vec![Operation::new(Gate::H, vec![0], vec![])]);
+-        for q in 1..18 {
+-            c.steps
+-                .push(vec![Operation::new(Gate::CX, vec![0, q], vec![])])
+-        }
+-        let mut s = c.run_grouped_prefix(c.steps.len()).unwrap();
+-        let slot = s.factor_index(0);
+-        let inputs = [18, 0];
+-        assert!(s.grow_input(&inputs, usize::BITS as usize).is_none());
+-        assert!(s.grow_input(&inputs, 21).is_none());
+-        assert!(s.grow_input(&[18, 19], 19).is_none());
+-        let before = s.factors[slot].amplitudes().to_vec();
+-        assert_eq!(s.grow_input(&inputs, 20), Some((slot, 1 << 20)));
+-        assert_eq!(s.factors[slot].amplitudes(), before);
+-        let mut limited = c
+-            .run_grouped_prefix_with_budget(c.steps.len(), Some(32 << 20))
+-            .unwrap();
+-        assert!(limited.grow_input(&inputs, 19).is_none());
+-        for _ in 0..2 {
+-            c.steps
+-                .push(vec![Operation::new(Gate::CX, vec![0, 18], vec![])])
+-        }
+-        let mut split = c.run_grouped_prefix(c.steps.len()).unwrap();
+-        assert_eq!(split.widest_split, 19);
+-        assert_eq!(split.largest_group_size(), 18);
+-        assert_eq!(split.stored_amplitudes(), (1 << 18) + 6);
+-        assert!(split.grow_input(&inputs, 19).is_none());
+-        assert!(split.grow_input(&[18, 19, 0], 20).is_some());
+-    }
+ }
+--- a/crates/quantsim_core/src/core/grouped/split.rs
++++ b/crates/quantsim_core/src/core/grouped/split.rs
+@@ -22,11 +22,6 @@
+             // A successful split changes the remaining factor's indices and amplitudes.
+             match factor.split_singleton(pivot.take(), self.next_order, tight)? {
+                 Some(single) => {
+-                    #[cfg(not(target_arch = "wasm32"))]
+-                    {
+-                        self.widest_split = self.widest_split.max(factor.wires.len() + 1);
+-                    }
+-
+                     if let (Some(budget), Some(before)) = (&mut self.dense_budget, before) {
+                         let after = factor.state.dense_bytes();
+                         if !tight && after != 0 {
+--- a/crates/quantsim_core/src/core/grouped/phase_prefix.rs
++++ b/crates/quantsim_core/src/core/grouped/phase_prefix.rs
+@@ -199,8 +199,6 @@
+             factors,
+             wire_locations,
+             next_order: n,
+-            #[cfg(not(target_arch = "wasm32"))]
+-            widest_split: 0,
+             // This representation has no dense factors. Its terminal phase
+             // component is readout-only; every spectator stays inline.
+             dense_budget: None,

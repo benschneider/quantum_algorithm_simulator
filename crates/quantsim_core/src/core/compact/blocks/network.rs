@@ -127,7 +127,18 @@ fn two_wire(circuit: &Circuit, op: &Operation) -> Option<Two> {
     }
 }
 
+mod boundary;
+pub(super) use boundary::peel;
+
 pub(super) fn compile(circuit: &Circuit, depth: usize) -> Option<Vec<Leaf>> {
+    compile_skipping(circuit, depth, &mut Vec::new())
+}
+
+fn compile_skipping(
+    circuit: &Circuit,
+    depth: usize,
+    skip: &mut Vec<(usize, usize)>,
+) -> Option<Vec<Leaf>> {
     let width = circuit.num_qubits;
     if !(1..=128).contains(&width) || circuit.initial_state.is_some() {
         return None;
@@ -144,9 +155,13 @@ pub(super) fn compile(circuit: &Circuit, depth: usize) -> Option<Vec<Leaf>> {
         })
         .collect();
     let mut leaves = Vec::new();
-    for column in circuit.steps.get(..depth)? {
+    for (step, column) in circuit.steps.get(..depth)?.iter().enumerate() {
         let mut occupied = 0u128;
-        for op in column {
+        for (idx, op) in column.iter().enumerate() {
+            if skip.last() == Some(&(step, idx)) {
+                skip.pop();
+                continue;
+            }
             for &q in &op.qubits {
                 if q as usize >= width || occupied & (1u128 << q) != 0 {
                     return None;
@@ -221,7 +236,7 @@ mod tests {
     use super::*;
 
     // Independent sum over every internal edge assignment on this tiny network.
-    fn amplitude(leaves: &[Leaf], address: u128) -> Complex64 {
+    pub(super) fn amplitude(leaves: &[Leaf], address: u128) -> Complex64 {
         let edges = leaves
             .iter()
             .flat_map(|v| &v.axes)

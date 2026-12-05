@@ -1,0 +1,508 @@
+--- a/crates/quantsim_core/src/core/grouped.rs
++++ b/crates/quantsim_core/src/core/grouped.rs
+@@ -281,31 +281,25 @@
+             return Err(format!("Gate {} produced invalid amplitudes.", op.id));
+         }
+         let check_split = op.qubits.len() > 1 && needs_split_check(values, self.wires.len(), norm);
+-        if check_split {
+-            return Ok(FactorUpdate::CheckSplit(self.prepare_split(norm)));
+-        }
+-        if norm != 1.0 {
+-            if can_defer {
+-                return Ok(FactorUpdate::DivideLater(norm));
+-            }
+-            Self::divide_group(values, norm);
+-        }
+-        Ok(FactorUpdate::Complete)
+-    }
+-
+-    fn prepare_split(&mut self, norm: f64) -> Option<usize> {
++        let hint = if check_split {
++            FactorUpdate::CheckSplit(None)
++        } else {
++            FactorUpdate::Complete
++        };
+         if norm == 1.0 {
+-            return None;
++            return Ok(hint);
+         }
+-        let FactorState::Group(values) = &mut self.state else {
+-            unreachable!("splitting a joined factor")
+-        };
++        if can_defer && !check_split {
++            return Ok(FactorUpdate::DivideLater(norm));
++        }
+         #[cfg(not(target_arch = "wasm32"))]
+-        if self.wires.len() >= DENSE_FACTOR_WIRES {
+-            return Some(split::divide_and_find_pivot(values, norm));
++        if check_split && self.wires.len() >= DENSE_FACTOR_WIRES {
++            return Ok(FactorUpdate::CheckSplit(Some(
++                split::divide_and_find_pivot(values, norm),
++            )));
+         }
+         Self::divide_group(values, norm);
+-        None
++        Ok(hint)
+     }
+ }
+ 
+@@ -561,13 +555,10 @@
+     ) -> Result<(), String> {
+         let param = grouped_gate_parameter(op, registry)?;
+         #[cfg(not(target_arch = "wasm32"))]
+-        if scratch.real.apply(
+-            self,
+-            op,
+-            registry,
+-            &mut scratch.division,
+-            &mut scratch.tiles,
+-        )? {
++        if scratch
++            .real
++            .apply(self, op, registry, &mut scratch.division)?
++        {
+             return Ok(());
+         }
+ 
+--- a/crates/quantsim_core/src/core/grouped/real_run.rs
++++ b/crates/quantsim_core/src/core/grouped/real_run.rs
+@@ -57,7 +57,6 @@
+         op: &Operation,
+         registry: &GateRegistry,
+         pending: &mut Option<(usize, f64)>,
+-        tiles: &mut dense::GateTiles,
+     ) -> Result<bool, String> {
+         // SWAP only relabels wires in place. It neither changes the
+         // buffers nor consumes the pending divisor.
+@@ -73,7 +72,9 @@
+         let slot = state.factor_index(t);
+         let f = &state.factors[slot];
+         let width = f.wires.len();
+-        if width < MIN_PROBE_WIRES || ctrl.is_some_and(|q| state.factor_index(q) != slot) {
++        if !(MIN_PROBE_WIRES..DENSE_FACTOR_WIRES).contains(&width)
++            || ctrl.is_some_and(|q| state.factor_index(q) != slot)
++        {
+             self.finish(state);
+             return Ok(false);
+         }
+@@ -90,12 +91,17 @@
+                     unreachable!()
+                 };
+                 // Require positive zero in every imaginary component. H,
+-                // Ry and CX preserve reality. Check the Ry coefficient
+-                // below where normalization preserves signed zeros.
++                // Ry and CX preserve reality, and canonical_sum restores
++                // positive zeros at each gate before the next division.
+                 if v.iter().any(|z| z.im.to_bits() != 0) {
+                     *self = Self::Complex(order);
+                     return Ok(false);
+                 }
++                let x = components(v);
++                for i in 0..x.len() / 2 {
++                    x[i] = x[2 * i];
++                }
++                *self = Self::Packed(slot);
+             }
+             _ => {
+                 self.finish(state);
+@@ -103,73 +109,43 @@
+                 return Ok(false);
+             }
+         }
+-        let Some(GateMatrix::BigEndian(m)) = registry.eval(&op.id, &op.params, &op.qubits) else {
+-            return Err(format!("Could not evaluate built-in gate {}.", op.id));
+-        };
+-        // Above the tiled cutoff the ordinary kernel preserves zero
+-        // signs. With +0 imaginary inputs a negative cosine in Ry can
+-        // produce -0 in one output. Expand before that gate, preserving
+-        // the pending divisor for the ordinary kernel.
+-        if width >= DENSE_FACTOR_WIRES && op.id == Gate::Ry && m[(0, 0)].re.is_sign_negative() {
+-            self.finish(state);
+-            return Ok(false);
+-        }
+         let d = state.take_input_norm(pending, Some(op));
+         let f = &mut state.factors[slot];
+         let stride = 1 << f.local_bit(t);
+         let mask = ctrl.map(|q| 1 << f.local_bit(q));
++        let Some(GateMatrix::BigEndian(m)) = registry.eval(&op.id, &op.params, &op.qubits) else {
++            return Err(format!("Could not evaluate built-in gate {}.", op.id));
++        };
+         let FactorState::Group(v) = &mut f.state else {
+             unreachable!()
+         };
+         let n = v.len();
+-        let all = components(v);
+-        if !matches!(self, Self::Packed(_)) {
+-            for i in 0..n {
+-                all[i] = all[2 * i];
+-            }
+-            *self = Self::Packed(slot);
+-        }
+-        let x = &mut all[..n];
+-
++        let x = &mut components(v)[..n];
+         let c = f64::from(m[(0, 0)].re);
+         let s = f64::from(m[(1, 0)].re);
+-        let norm = if let Some(mask) = mask {
+-            update(x, stride, tiles, dense::cx(mask, d))
++        if let Some(mask) = mask {
++            QuantumState::visit_pair_spans(x, stride, 1, dense::cx(mask, d));
+         } else if op.id == Gate::H {
+-            update(x, stride, tiles, dense::hadamard(c, d))
++            QuantumState::visit_pair_spans(x, stride, 1, dense::hadamard(c, d));
+         } else {
+-            update(x, stride, tiles, dense::ry(c, s, d))
++            QuantumState::visit_pair_spans(x, stride, 1, dense::ry(c, s, d));
+         }
+-        .sqrt();
++        let norm = mass::real_sum(x).sqrt();
+         if norm == 0.0 || !norm.is_finite() {
+             return Err(format!("Gate {} produced invalid amplitudes.", op.id));
+         }
++        if norm != 1.0 {
++            *pending = Some((slot, norm));
++        }
+         if mask.is_some() && !split::probe_rows(n, width, |i| Complex64::from(x[i] / norm)) {
+             self.finish(state);
+-            // Preserve the ordinary large-factor division and pivot policy.
+-            let pivot = state.factors[slot].prepare_split(norm);
+-            state.split_singletons(slot, pivot)?;
+-        } else if norm != 1.0 {
+-            *pending = Some((slot, norm));
++            state.take_input_norm(pending, None);
++            state.split_singletons(slot, None)?;
+         }
+         Ok(true)
+     }
+ }
+ 
+-fn update(
+-    x: &mut [f64],
+-    stride: usize,
+-    tiles: &mut dense::GateTiles,
+-    op: impl Fn(usize, &mut [f64], &mut [f64]) + Sync,
+-) -> f64 {
+-    if x.len() >= 1 << DENSE_FACTOR_WIRES {
+-        super::ordered_norm::update_pairs_and_sum(x, stride, 1, tiles, op)
+-    } else {
+-        QuantumState::visit_pair_spans(x, stride, 1, op);
+-        mass::real_sum(x)
+-    }
+-}
+-
+ #[cfg(test)]
+ mod tests {
+     use super::super::{Circuit, EvolutionScratch};
+@@ -267,13 +243,7 @@
+             };
+             v[511].im = im;
+             assert!(!run
+-                .apply(
+-                    &mut state,
+-                    &ry(0, 0.3),
+-                    &c.registry,
+-                    &mut None,
+-                    &mut Default::default()
+-                )
++                .apply(&mut state, &ry(0, 0.3), &c.registry, &mut None)
+                 .unwrap());
+             assert!(matches!(run, Run::Complex(_)));
+             assert_eq!(
+@@ -282,35 +252,4 @@
+             );
+         }
+     }
+-
+-    #[test]
+-    fn tiled_runs_preserve_signed_zeros_and_restore_the_split_pivot() {
+-        for threads in [1, 2, 4] {
+-            rayon::ThreadPoolBuilder::new()
+-                .num_threads(threads)
+-                .build()
+-                .unwrap()
+-                .install(|| {
+-                    let mut start = Circuit::new(16);
+-                    start.steps.push(vec![ry(0, 0.88)]);
+-                    for q in 1..16 {
+-                        start.steps.push(vec![cx(0, q)])
+-                    }
+-                    let mut ops = vec![ry(3, -0.0); WARMUP + 1];
+-                    ops.push(cx(0, 15));
+-                    let flags = compare(&start, &ops);
+-                    assert!(flags[WARMUP]);
+-                    assert!(!flags[WARMUP + 1]);
+-                    ops.pop();
+-                    for theta in [-4.25, 4.25] {
+-                        let mut trial = ops.clone();
+-                        trial.push(ry(4, theta));
+-                        trial.extend(vec![ry(9, 0.312); WARMUP + 1]);
+-                        let flags = compare(&start, &trial);
+-                        assert!(flags[WARMUP]);
+-                        assert!(!flags[WARMUP + 1]);
+-                    }
+-                });
+-        }
+-    }
+ }
+--- a/crates/quantsim_core/src/core/grouped/mass.rs
++++ b/crates/quantsim_core/src/core/grouped/mass.rs
+@@ -132,11 +132,6 @@
+     sum_by::<_, 32>(0.0, values, square, |v| v.each_mut().map(square), |x| x * x)
+ }
+ 
+-#[cfg(not(target_arch = "wasm32"))]
+-pub(super) fn resume_real(start: f64, values: &mut [f64]) -> f64 {
+-    sum_by::<_, 32>(start, values, |x| *x * *x, |v| v.map(|x| x * x), |x| x * x)
+-}
+-
+ fn sum_by<T, const BLOCK: usize>(
+     mut sum: f64,
+     values: &mut [T],
+--- a/crates/quantsim_core/src/core/grouped/ordered_norm.rs
++++ b/crates/quantsim_core/src/core/grouped/ordered_norm.rs
+@@ -4,57 +4,10 @@
+ use num_complex::Complex64;
+ use rayon::prelude::*;
+ 
+-// The transfer and its validation depend only on the rounded nonnegative
+-// term at each address, shared by both amplitude representations.
+-pub(super) trait Magnitude: Copy + Send + Sync {
+-    fn square(self) -> f64;
+-    fn bits(self) -> u64;
+-    fn serial(values: &mut [Self]) -> f64;
+-    fn resume(start: f64, values: &mut [Self]) -> f64;
+-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+-    fn pair(a: Self, b: Self) -> [f64; 2] {
+-        [a.square(), b.square()]
+-    }
++fn accumulate(start: f64, values: &[Complex64]) -> f64 {
++    values.iter().fold(start, |sum, z| sum + z.norm_sqr())
+ }
+ 
+-impl Magnitude for Complex64 {
+-    fn square(self) -> f64 {
+-        self.norm_sqr()
+-    }
+-    fn bits(self) -> u64 {
+-        self.re.to_bits() | self.im.to_bits()
+-    }
+-    fn serial(values: &mut [Self]) -> f64 {
+-        ordered_sum(values)
+-    }
+-    fn resume(start: f64, values: &mut [Self]) -> f64 {
+-        super::mass::resume_ordered_sum(start, values)
+-    }
+-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+-    fn pair(a: Self, b: Self) -> [f64; 2] {
+-        super::mass::norm_pair(a, b)
+-    }
+-}
+-
+-impl Magnitude for f64 {
+-    fn square(self) -> f64 {
+-        self * self
+-    }
+-    fn bits(self) -> u64 {
+-        self.to_bits()
+-    }
+-    fn serial(values: &mut [Self]) -> f64 {
+-        Self::resume(0.0, values)
+-    }
+-    fn resume(start: f64, values: &mut [Self]) -> f64 {
+-        super::mass::resume_real(start, values)
+-    }
+-}
+-
+-fn accumulate<V: Magnitude>(start: f64, values: &[V]) -> f64 {
+-    values.iter().fold(start, |sum, z| sum + z.square())
+-}
+-
+ const TILE: usize = 1024;
+ 
+ // Inside a single normal binary exponent, adding a nonnegative term rounds
+@@ -69,7 +22,7 @@
+ }
+ 
+ impl Transfer {
+-    fn measure<V: Magnitude>(estimate: f64, tile_sum: f64, values: &[V]) -> Self {
++    fn measure(estimate: f64, tile_sum: f64, values: &[Complex64]) -> Self {
+         if estimate == 0.0 || tile_sum == 0.0 {
+             return Self::Add(tile_sum);
+         }
+@@ -77,7 +30,7 @@
+         let mut even = f64::from_bits(base);
+         let mut odd = f64::from_bits(base + 1);
+         for z in values {
+-            let term = z.square();
++            let term = z.norm_sqr();
+             even += term;
+             odd += term;
+         }
+@@ -106,9 +59,9 @@
+     }
+ }
+ 
+-pub(super) fn sum<V: Magnitude>(values: &mut [V]) -> f64 {
++pub(super) fn sum(values: &mut [Complex64]) -> f64 {
+     if !uses_parallel_tiles(values.len()) {
+-        return V::serial(values);
++        return ordered_sum(values);
+     }
+     // The estimates select exponents only. A wrong estimate or an exponent
+     // crossing replays that tile from the actual running total.
+@@ -129,7 +82,7 @@
+ }
+ 
+ impl Tile {
+-    fn predict<V: Magnitude>(&mut self, values: &[V]) {
++    fn predict(&mut self, values: &[Complex64]) {
+         let base = self.previous_prefix.to_bits() & !FRACTION;
+         if base == 0 {
+             self.mass = accumulate(0.0, values);
+@@ -144,8 +97,12 @@
+             values[values.len() - 1],
+         ]
+         .iter()
+-        .all(|z| z.bits() << 1 == 0)
+-            && values.iter().fold(0u64, |bits, z| bits | z.bits()) << 1 == 0
++        .all(|z| *z == Complex64::ZERO)
++            && values
++                .iter()
++                .fold(0u64, |bits, z| bits | z.re.to_bits() | z.im.to_bits())
++                << 1
++                == 0
+         {
+             self.mass = 0.0;
+             self.transfer = Transfer::Add(0.0);
+@@ -162,7 +119,7 @@
+         let mut odd = f64::from_bits(base + 1);
+         let mut mass = 0.0;
+         for z in values {
+-            let term = z.square();
++            let term = z.norm_sqr();
+             mass += term;
+             even += term;
+             odd += term;
+@@ -176,14 +133,14 @@
+ }
+ 
+ #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+-fn predicted_ends<V: Magnitude>(base: u64, values: &[V]) -> Option<[u64; 2]> {
++fn predicted_ends(base: u64, values: &[Complex64]) -> Option<[u64; 2]> {
+     use super::mass::{independent_units, LANES};
+     debug_assert_eq!(values.len() % LANES, 0);
+     let blocks = values
+         .as_chunks::<LANES>()
+         .0
+         .iter()
+-        .map(|v| v.map(|z| z.square()));
++        .map(|v| v.map(|z| z.norm_sqr()));
+     let units = independent_units(base, blocks)?;
+     // When all increments vanished this exponent cannot certify zero mass.
+     (0 < units && units < FRACTION).then(|| [base + units, base + units + 1])
+@@ -197,7 +154,7 @@
+ // two endpoints. Compose their increments in address order, choosing
+ // the parity at the *start of each segment*. This includes ties.
+ #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+-fn segment_ends<V: Magnitude>(base: u64, values: &[V]) -> Option<[u64; 2]> {
++fn segment_ends(base: u64, values: &[Complex64]) -> Option<[u64; 2]> {
+     const SEGMENTS: usize = 8;
+     const LEN: usize = TILE / SEGMENTS;
+     const { assert!(TILE.is_multiple_of(SEGMENTS) && SEGMENTS.is_multiple_of(2)) };
+@@ -205,12 +162,12 @@
+         return None;
+     }
+     debug_assert_eq!(base & FRACTION, 0);
+-    let block: &[V; TILE] = values.try_into().ok()?;
++    let block: &[Complex64; TILE] = values.try_into().ok()?;
+     let mut even = [f64::from_bits(base); SEGMENTS];
+     let mut odd = [f64::from_bits(base + 1); SEGMENTS];
+     for i in 0..LEN {
+         for k in (0..SEGMENTS).step_by(2) {
+-            let [a, b] = V::pair(block[k * LEN + i], block[(k + 1) * LEN + i]);
++            let [a, b] = super::mass::norm_pair(block[k * LEN + i], block[(k + 1) * LEN + i]);
+             even[k] += a;
+             odd[k] += a;
+             even[k + 1] += b;
+@@ -244,12 +201,12 @@
+ 
+ /// Finish each output tile's gate update and measure its mass on the same
+ /// worker, while its amplitudes are still in cache. The sums stay in address order.
+-pub(super) fn update_pairs_and_sum<V: Magnitude>(
+-    values: &mut [V],
++pub(super) fn update_pairs_and_sum(
++    values: &mut [Complex64],
+     stride: usize,
+     min_span: usize,
+     cache: &mut GateTiles,
+-    update: impl Fn(usize, &mut [V], &mut [V]) + Sync,
++    update: impl Fn(usize, &mut [Complex64], &mut [Complex64]) + Sync,
+ ) -> f64 {
+     if !parallel_update(values.len()) {
+         crate::core::engine::QuantumState::visit_pair_spans(values, stride, min_span, update);
+@@ -335,11 +292,11 @@
+             tile.previous_prefix = acc;
+             tile.transfer
+                 .apply(acc)
+-                .unwrap_or_else(|| V::resume(acc, chunk))
++                .unwrap_or_else(|| super::mass::resume_ordered_sum(acc, chunk))
+         })
+ }
+ 
+-fn from_tile_sums<V: Magnitude>(values: &[V], sums: Vec<f64>) -> f64 {
++fn from_tile_sums(values: &[Complex64], sums: Vec<f64>) -> f64 {
+     let mut prefix = 0.0;
+     let estimates = sums
+         .into_iter()
+@@ -674,51 +631,4 @@
+         values[9 * TILE].im = f64::NAN;
+         check(&mut values);
+     }
+-
+-    #[test]
+-    fn real_tiles_match_ordered_fold_and_preserve_signed_values() {
+-        for t in [1, 2, 4, 8] {
+-            rayon::ThreadPoolBuilder::new()
+-                .num_threads(t)
+-                .build()
+-                .unwrap()
+-                .install(|| {
+-                    let mut cache = GateTiles::default();
+-                    // Switch representations with identical cache length and stale hints.
+-                    let mut previous = vec![Complex64::new(1e-6, -0.125); 1 << 16];
+-                    update_pairs_and_sum(&mut previous, 1, 1, &mut cache, |_, _, _| {});
+-                    let mut values = vec![-0.0f64; 1 << 16];
+-                    for (i, v) in values.iter_mut().enumerate().skip(2048) {
+-                        *v = match i % 8192 {
+-                            0..=1023 => -0.,
+-                            1024..=2047 => f64::from_bits(1),
+-                            2048..=3071 => 2f64.powi(-537),
+-                            3072 => 1.,
+-                            3073..=4095 => 2f64.powi(-26),
+-                            _ => (i % 23) as f64 / 817.,
+-                        };
+-                    }
+-                    let mut baseline = values.clone();
+-                    for stride in [1, 4096, 1024, 1 << 15] {
+-                        let got = update_pairs_and_sum(
+-                            &mut values,
+-                            stride,
+-                            1,
+-                            &mut cache,
+-                            |_, lo, hi| lo.swap_with_slice(hi),
+-                        );
+-                        for chunk in baseline.chunks_exact_mut(2 * stride) {
+-                            let (lo, hi) = chunk.split_at_mut(stride);
+-                            lo.swap_with_slice(hi);
+-                        }
+-                        let want = baseline.iter().fold(0.0, |s, x| s + x * x);
+-                        assert_eq!(got.to_bits(), want.to_bits());
+-                        assert!(baseline
+-                            .iter()
+-                            .zip(&values)
+-                            .all(|(a, b)| a.to_bits() == b.to_bits()));
+-                    }
+-                });
+-        }
+-    }
+ }

@@ -1,0 +1,35 @@
+--- a/crates/quantsim_core/src/core/grouped.rs
++++ b/crates/quantsim_core/src/core/grouped.rs
+@@ -124,6 +124,12 @@
+     CheckSplit(Option<usize>),
+     Complete,
+     DivideLater(f64),
++}
++
++// A large two-column minor on every wire rules out the existing
++// exact singleton split. A failed probe always keeps the full test.
++fn needs_split_check(values: &[Complex64], width: usize, norm: f64) -> bool {
++    width < MIN_PROBE_WIRES || !split::all_wires_have_rank_two(values, width, norm)
+ }
+ 
+ impl Factor {
+@@ -267,9 +273,7 @@
+         if norm == 0.0 || !norm.is_finite() {
+             return Err(format!("Gate {} produced invalid amplitudes.", op.id));
+         }
+-        let check_split = op.qubits.len() > 1
+-            && (self.wires.len() < MIN_PROBE_WIRES
+-                || !split::all_wires_have_rank_two(values, self.wires.len(), norm));
++        let check_split = op.qubits.len() > 1 && needs_split_check(values, self.wires.len(), norm);
+         let hint = if check_split {
+             FactorUpdate::CheckSplit(None)
+         } else {
+@@ -562,7 +566,7 @@
+                         *value *= phase;
+                     }
+                 }
+-                if active.len() > 1 {
++                if active.len() > 1 && needs_split_check(values, factor.wires.len(), 1.) {
+                     self.split_singletons(index, None)?;
+                 }
+             }

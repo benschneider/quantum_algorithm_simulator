@@ -1,0 +1,79 @@
+--- a/crates/quantsim_core/src/core/pauli_response/contract/reachable.rs
++++ b/crates/quantsim_core/src/core/pauli_response/contract/reachable.rs
+@@ -50,6 +50,7 @@
+     trig: Option<(Term, Term)>,
+     branch: bool,
+     merge: bool,
++    checks: Vec<(Packed<N>, Packed<N>)>,
+ }
+ impl<const N: usize> Step<N> {
+     fn weight(&self, key: Packed<N>, anti: bool, sin: Term, cos: Term) -> Term {
+@@ -109,6 +110,7 @@
+             trig: st.trig,
+             branch: st.branch,
+             merge: st.merge,
++            checks: st.checks.iter().map(|&(s, a)| (map(s), map(a))).collect(),
+         });
+     }
+     Some(result)
+@@ -166,11 +168,33 @@
+                 pulse: perm[k],
+                 phase: 1 + f.phase(perm[k] + 1),
+                 trig: None,
++                checks: Vec::new(),
+                 branch: !start.empty(),
+                 merge: seen.and(future[k + 1]) != seen,
+             });
+             seen = seen.and(future[k + 1]);
+         }
++        let mut first = [0; MAX_LABELS];
++        for k in 0..steps.len() {
++            let st = &steps[k];
++            for i in st.start.ones() {
++                first[i] = k;
++            }
++            let (s, a) = (st.s, st.a);
++            // constant true anti, constant false selection, s==a tautology
++            if s.empty() || a == Bits::unit(0) || s == a {
++                continue;
++            }
++            let time = s
++                .ones()
++                .chain(a.ones())
++                .map(|i| first[i])
++                .max()
++                .unwrap_or(0);
++            if time + 1 < k {
++                steps[time].checks.push((s, a));
++            }
++        }
+         if let Some(compact) = narrow(&steps) {
+             drop(steps);
+             Self::walk(compact, f.phase(0))
+@@ -243,7 +267,17 @@
+                 let anti = key.dot(st.a);
+                 for _ in 0..=usize::from(st.branch) {
+                     let weight = st.weight(key, anti, sin, cos);
+-                    if weight != Term::ZERO {
++                    let mut ok = weight != Term::ZERO;
++                    if ok {
++                        for &(s, a) in &st.checks {
++                            self.charge(1)?;
++                            if key.dot(s) && !key.dot(a) {
++                                ok = false;
++                                break;
++                            }
++                        }
++                    }
++                    if ok {
+                         next.push((key.and(st.keep), self.mul(value, weight, cache)));
+                     }
+                     key.xor(st.start);
+@@ -343,6 +377,7 @@
+             pulse: 0,
+             phase: 0,
+             trig: None,
++            checks: Vec::new(),
+             branch: true,
+             merge: !keep.has(i),
+         }

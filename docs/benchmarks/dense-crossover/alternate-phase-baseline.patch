@@ -1,0 +1,250 @@
+--- a/crates/quantsim_core/src/core/grouped/phase_batch.rs
++++ b/crates/quantsim_core/src/core/grouped/phase_batch.rs
+@@ -122,106 +122,22 @@
+         return None;
+     }
+     let prepared = circuit.execute_grouped_prefix(start, true, None).ok()?;
+-    let mut pairs = Vec::with_capacity(n);
+-    for q in 0..n {
+-        let wire = prepared.singleton(q as u32)?;
+-        if touched & (1 << q) != 0 && wire.basis_bit().is_some() {
++    for q in bits(touched) {
++        if prepared.singleton(q as u32)?.basis_bit().is_some() {
+             return None;
+         }
+-        pairs.push(wire.amplitudes);
+     }
+     let mut points = Vec::with_capacity(size);
+     points.push(0);
+-    for (q, &m) in anchors.iter().enumerate() {
++    for (q, m) in anchors.into_iter().enumerate() {
+         let bit = 1u128 << q;
+         points.extend([bit, m & !bit, m]);
+     }
+     let offset = points.len();
+     points.extend(addresses);
+-    let initial = evaluate(&pairs, &phases, &points, offset, |v, q| {
+-        let i = 1 + 3 * q;
+-        contradicts_product(v[0], v[i], v[i + 1], v[i + 2])
+-    });
+-    let (step, q) = match initial {
+-        Ok(result) => return Some(result),
+-        Err(failed) => failed,
+-    };
+-    // With just one interaction mask on q so far, there is no
+-    // alternative from its history to try.
+-    if !phases[..=step]
+-        .iter()
+-        .any(|p| p.mask & (1 << q) != 0 && p.mask != anchors[q] && p.mask.count_ones() > 1)
+-    {
+-        return None;
+-    }
+-    let columns = repack(&mut points[..offset], &anchors, &phases);
+-    if columns[q].len() < 2 {
+-        return None;
+-    }
+-    evaluate(&pairs, &phases, &points, offset, |v, q| {
+-        columns[q]
+-            .iter()
+-            .any(|&(lo, hi)| contradicts_product(v[0], v[1 + q], v[lo], v[hi]))
+-    })
+-    .ok()
+-}
+-
+-// Reuse the original probe slots. Pair interactions share their singleton
+-// points and both operands can use the same joint point. Keep every original
+-// column, then fit as many distinct alternatives as the budget permits.
+-fn repack(probes: &mut [u128], anchors: &[u128], phases: &[Phase]) -> Vec<Vec<(usize, usize)>> {
+-    let n = anchors.len();
++    let mut factors = Vec::with_capacity(n);
+     for q in 0..n {
+-        probes[1 + q] = 1 << q;
+-    }
+-    let mut used = 1 + n;
+-    let mut columns = vec![Vec::new(); n];
+-    let mut insert = |q: usize, mask: u128| {
+-        let low = mask & !(1 << q);
+-        let lo = probes[..used].iter().position(|&x| x == low);
+-        let hi = probes[..used].iter().position(|&x| x == mask);
+-        if used + usize::from(lo.is_none()) + usize::from(hi.is_none()) > probes.len() {
+-            return;
+-        }
+-        let mut append = |x| {
+-            probes[used] = x;
+-            used += 1;
+-            used - 1
+-        };
+-        let pair = (
+-            lo.unwrap_or_else(|| append(low)),
+-            hi.unwrap_or_else(|| append(mask)),
+-        );
+-        if !columns[q].contains(&pair) {
+-            columns[q].push(pair);
+-        }
+-    };
+-    for (q, &mask) in anchors.iter().enumerate() {
+-        if mask != 0 {
+-            insert(q, mask);
+-        }
+-    }
+-    for phase in phases {
+-        if phase.mask.count_ones() > 1 {
+-            for q in bits(phase.mask) {
+-                insert(q, phase.mask);
+-            }
+-        }
+-    }
+-    columns
+-}
+-
+-// Every column pair differs only at the tested wire. Projection to a
+-// factor preserves this property even before all mask operands have joined.
+-fn evaluate(
+-    pairs: &[[Complex64; 2]],
+-    phases: &[Phase],
+-    points: &[u128],
+-    offset: usize,
+-    witnessed: impl Fn(&[Complex64], usize) -> bool,
+-) -> Result<Vec<Complex64>, (usize, usize)> {
+-    let mut factors = Vec::with_capacity(pairs.len());
+-    for (q, pair) in pairs.iter().enumerate() {
++        let pair = prepared.singleton(q as u32)?.amplitudes;
+         let bit = 1u128 << q;
+         factors.push(Factor {
+             wires: bit,
+@@ -231,29 +147,33 @@
+                 .collect(),
+         });
+     }
+-    for (step, &Phase { mask, weight }) in phases.iter().enumerate() {
++    for Phase { mask, weight } in phases {
+         let factor = join(&mut factors, mask);
+-        for (v, i) in factor.values.iter_mut().zip(points) {
++        for (v, i) in factor.values.iter_mut().zip(&points) {
+             if i & mask == mask {
+                 *v *= weight;
+             }
+         }
+         if mask.count_ones() > 1 {
+             let v = &factor.values;
++            // For each wire use the other operands of its first interaction
++            // as a second column, with all remaining bits zero. At every
++            // successful join the anchor wires stay in this component.
+             for q in bits(factor.wires) {
+-                if !witnessed(v, q) {
+-                    return Err((step, q));
++                let i = 1 + 3 * q;
++                if !contradicts_product(v[0], v[i], v[i + 1], v[i + 2]) {
++                    return None;
+                 }
+             }
+         }
+     }
+-    let mut result = vec![Complex64::ONE; points.len() - offset];
++    let mut result = vec![Complex64::ONE; queries];
+     for f in factors {
+         for (v, r) in result.iter_mut().zip(&f.values[offset..]) {
+             *v *= r;
+         }
+     }
+-    Ok(result)
++    Some(result)
+ }
+ 
+ #[cfg(test)]
+@@ -379,78 +299,8 @@
+     }
+ 
+     #[test]
+-    fn alternative_columns_survive_repeated_cancellations_and_triple_interactions() {
+-        let mut c = star(14);
+-        gate(&mut c, Gate::CZ, &[2, 1], &[]);
+-        gate(&mut c, Gate::CCZPow, &[4, 3, 1], &[0.28]);
+-        gate(&mut c, Gate::CZ, &[1, 0], &[]);
+-        gate(&mut c, Gate::CZ, &[1, 2], &[]);
+-        gate(&mut c, Gate::CRz, &[9, 7], &[-0.7]);
+-        gate(&mut c, Gate::ZPow, &[2], &[-0.34]);
+-        let depth = c.steps.len();
+-        let expected = c.run_grouped_prefix(depth).unwrap();
+-        assert_eq!(expected.largest_group_size(), 14);
+-        for start in (0..1u128 << 14).step_by(256) {
+-            let mut points: Vec<_> = (start..start + 256).rev().collect();
+-            points.push(start + 3);
+-            let requested: Vec<_> = points.iter().map(|&x| BasisIndex::from(x)).collect();
+-            let batch = c.amplitudes_prefix(depth, &requested).unwrap();
+-            assert_eq!(batch.method(), AmplitudeBatchMethod::ProjectedPhase);
+-            for (i, &z) in points.into_iter().zip(batch.amplitudes()) {
+-                assert_eq!(bits(z), bits(expected.amplitude(i).unwrap()));
+-            }
+-        }
+-    }
+-
+-    #[test]
+-    fn true_detachment_after_successful_alternative_still_declines() {
+-        let mut c = star(16);
+-        gate(&mut c, Gate::CZ, &[1, 2], &[]);
+-        gate(&mut c, Gate::CZ, &[0, 1], &[]);
+-        assert!(try_batch(&c, c.steps.len(), &[3]).is_some());
+-        gate(&mut c, Gate::CZ, &[1, 2], &[]);
+-        // Later reconnection cannot justify skipping the intermediate split check.
+-        gate(&mut c, Gate::CZ, &[1, 3], &[]);
+-        assert!(try_batch(&c, c.steps.len(), &[3]).is_none());
+-    }
+-
+-    #[test]
+-    fn crowded_probe_budget_retains_original_columns_and_valid_alternatives() {
+-        let n = 16;
+-        let anchors: Vec<_> = (0..n).map(|q| 1 | (1 << q.max(1))).collect();
+-        let mut phases = Vec::new();
+-        for mask in 1u128..(1 << n) {
+-            if (2..=3).contains(&mask.count_ones()) {
+-                phases.push(Phase {
+-                    mask,
+-                    weight: -Complex64::ONE,
+-                });
+-            }
+-        }
+-        let mut points = vec![0; 1 + 3 * n];
+-        let columns = repack(&mut points, &anchors, &phases);
+-        for (q, cols) in columns.iter().enumerate() {
+-            assert_eq!(points[cols[0].1], anchors[q]);
+-            for &(lo, hi) in cols {
+-                assert_eq!(points[lo] & (1 << q), 0);
+-                assert_eq!(points[lo] ^ points[hi], 1 << q);
+-            }
+-        }
+-        assert_eq!(
+-            points
+-                .iter()
+-                .collect::<std::collections::HashSet<_>>()
+-                .len(),
+-            points.len()
+-        );
+-    }
+-
+-    #[test]
+     fn wide_star_matches_independent_scalar_ordered_product() {
+-        for (n, ring) in [32, 64, 100, 128]
+-            .into_iter()
+-            .flat_map(|n| [(n, false), (n, true)])
+-        {
++        for n in [32, 64, 100, 128] {
+             let mut c = star(n);
+             let end = n as u32 - 1;
+             // Same 128 seeded interactions as the public timing fixture.
+@@ -460,15 +310,6 @@
+                 (seed >> 32) as u32
+             };
+             let mut pairs = Vec::new();
+-            if ring {
+-                for (a, b) in (1..=end)
+-                    .map(|q| (q, q % end + 1))
+-                    .chain((1..end).map(|q| (0, q)))
+-                {
+-                    gate(&mut c, Gate::CZ, &[a, b], &[]);
+-                    pairs.push((a, b, z_eigenvalue(1.)));
+-                }
+-            }
+             for _ in 0..128 {
+                 let a = next() % n as u32;
+                 let b = (a + 1 + next() % end) % n as u32;

@@ -1,0 +1,5 @@
+circuit,binding,comparison,max_bond,terms,gradients,reference_energy,energy_error,max_gradient_error,worst_slot
+brickwork-8-d8-s443,0,spatial-vs-dense-60digit,16,12,64,0.063782714932748465,1.23369202168e-16,4.13833065572e-16,28
+brickwork-8-d8-s443,1,spatial-vs-dense-60digit,16,12,64,0.4355032511080794,9.57811336708e-17,5.71506201547e-16,36
+brickwork-128-d8-s443,0,observed-vs-spatial-complex128,16,192,1024,-0.72250276412924197,2.2315482795e-14,4.35207425653e-14,918
+brickwork-128-d8-s443,1,observed-vs-spatial-complex128,16,192,1024,-1.5748204977832914,5.15143483426e-14,4.61852778244e-14,24

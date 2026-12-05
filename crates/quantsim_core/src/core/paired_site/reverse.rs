@@ -396,16 +396,21 @@ impl MpsReversePlan {
         // contractions for roundoff in the prepared state.
         let norm_squared = ket.squared_norm();
         let energy = self.constant + overlap::overlap_real(&ket, &dual) / norm_squared;
+        let mut environments = overlap::Environments::new(self.sites);
         for step in self.steps.iter().rev() {
             if inputs.is_empty() {
                 break;
             }
             step.apply(&mut dual, params, true)?;
+            environments.invalidate(step);
             if let Step::Rotations(gates) = step {
-                let derivatives = overlap::ry_derivatives(&inputs.pop().unwrap(), &dual);
-                for &(index, w) in gates {
-                    gradient[index] = derivatives[w.site][w.bit] / norm_squared;
-                }
+                environments.write_derivatives(
+                    &inputs.pop().unwrap(),
+                    &dual,
+                    gates,
+                    norm_squared,
+                    &mut gradient,
+                );
             }
         }
         Ok((energy, gradient))

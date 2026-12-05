@@ -199,6 +199,8 @@ impl Circuit {
             factors,
             wire_locations,
             next_order: n,
+            #[cfg(not(target_arch = "wasm32"))]
+            widest_split: 0,
             // This representation has no dense factors. Its terminal phase
             // component is readout-only; every spectator stays inline.
             dense_budget: None,

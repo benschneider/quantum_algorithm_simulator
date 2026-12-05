@@ -11,26 +11,38 @@ use smallvec::SmallVec;
 use std::alloc::Layout;
 
 mod bound;
+mod budget;
 pub use bound::amplitude_bound;
 pub(super) use bound::{estimated_factor_visits, may_form_large_group};
+pub(super) use budget::DenseBudget;
 
-#[cfg(not(target_arch = "wasm32"))]
 mod dense;
 mod independent;
 mod independent_cdf;
 mod independent_sum;
 mod layer_cdf;
 mod leaf_product;
+mod mass;
+mod matrix_pairs;
 #[cfg(not(target_arch = "wasm32"))]
 mod ordered_norm;
 mod phase;
+pub(in crate::core) mod phase_batch;
 mod phase_layer;
 mod phase_prefix;
+mod phase_update;
 mod readout;
+mod real_rows;
+#[cfg(not(target_arch = "wasm32"))]
+mod real_run;
+mod rejoin;
+mod schedule;
 mod split;
 
 #[cfg(not(target_arch = "wasm32"))]
 const DENSE_FACTOR_WIRES: usize = 16;
+// Minimum factor size to probe before a full singleton split check.
+const MIN_PROBE_WIRES: usize = 9;
 
 pub(super) fn grouped_gate_parameter(
     op: &Operation,
@@ -61,6 +73,39 @@ fn reserve_group(width: usize) -> Result<(usize, Vec<Complex64>), String> {
     Ok((len, amplitudes))
 }
 
+// Populate a reserved two-factor join without initializing and revisiting
+// the output. Retain the original left-to-right complex multiplication.
+fn append_tensor(low: &[Complex64], high: &[Complex64], out: &mut Vec<Complex64>) {
+    #[cfg(not(target_arch = "wasm32"))]
+    use rayon::prelude::*;
+    #[cfg(not(target_arch = "wasm32"))]
+    let len = low.len() * high.len();
+    if let &[a, b] = low {
+        let (a, b) = (Complex64::ONE * a, Complex64::ONE * b);
+        #[cfg(not(target_arch = "wasm32"))]
+        if ordered_norm::uses_parallel_tiles(len) {
+            // Share the rounded lower products across every output row.
+            let pair = [a, b];
+            out.par_extend((0..len).into_par_iter().map(|i| pair[i & 1] * high[i >> 1]));
+            return;
+        }
+        out.extend(high.iter().flat_map(|&z| [a * z, b * z]));
+    } else {
+        #[cfg(not(target_arch = "wasm32"))]
+        if ordered_norm::uses_parallel_tiles(len) {
+            out.par_extend(
+                (0..len)
+                    .into_par_iter()
+                    .map(rejoin::pair_entries(low, high)),
+            );
+            return;
+        }
+        for &h in high {
+            out.extend(low.iter().map(|&l| (Complex64::ONE * l) * h));
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 enum FactorState {
     Single(Wire),
@@ -73,51 +118,6 @@ impl FactorState {
             Self::Single(_) => 0,
             Self::Group(values) => (values.capacity() * size_of::<Complex64>()) as u64,
         }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(super) struct DenseBudget {
-    limit: u64,
-    live: u64,
-    // The legacy MPS retry may leave a factor intact instead of splitting it.
-    retry: bool,
-}
-
-impl DenseBudget {
-    pub(super) fn caller(bytes: u64) -> Self {
-        Self {
-            limit: bytes,
-            live: 0,
-            retry: false,
-        }
-    }
-
-    pub(super) fn for_retry(caller: Option<Self>, ceiling: u64) -> Self {
-        caller.filter(|b| b.limit < ceiling).unwrap_or(Self {
-            limit: ceiling,
-            live: 0,
-            retry: true,
-        })
-    }
-
-    fn check_join(&self, width: usize, gate: &Gate, operands: &[u32]) -> Result<(), String> {
-        // A width can exceed the addressable bit count on either target.
-        let requested = u32::try_from(width)
-            .ok()
-            .and_then(|w| 1u128.checked_shl(w))
-            .and_then(|n| n.checked_mul(size_of::<Complex64>() as u128));
-        if requested.is_some_and(|n| n <= u128::from(self.limit - self.live)) {
-            return Ok(());
-        }
-        let requested = requested.map_or_else(
-            || format!("2^{width} × {} bytes", size_of::<Complex64>()),
-            |n| format!("{n} bytes"),
-        );
-        Err(format!(
-            "Gate {gate} on {operands:?}: joining a {width}-qubit group requests {requested} with {} bytes of dense factors still live, exceeding the {}-byte grouped dense-buffer limit.",
-            self.live, self.limit
-        ))
     }
 }
 
@@ -141,15 +141,22 @@ fn dense_pair_operands(op: &Operation) -> Option<(u32, Option<u32>)> {
 
 #[derive(Default)]
 struct EvolutionScratch {
-    division: Option<(usize, f64)>,
     #[cfg(not(target_arch = "wasm32"))]
-    tiles: ordered_norm::GateTiles,
+    real: real_run::Run,
+    division: Option<(usize, f64)>,
+    tiles: dense::GateTiles,
 }
 
 enum FactorUpdate {
     CheckSplit(Option<usize>),
     Complete,
     DivideLater(f64),
+}
+
+// A large two-column minor on every wire rules out the existing
+// exact singleton split. A failed probe always keeps the full test.
+fn needs_split_check(values: &[Complex64], width: usize, norm: f64) -> bool {
+    width < MIN_PROBE_WIRES || !split::all_wires_resist_split(values, width, norm)
 }
 
 impl Factor {
@@ -172,25 +179,45 @@ impl Factor {
         op: &Operation,
         registry: &GateRegistry,
         input_norm: f64,
-        _scratch: &mut EvolutionScratch,
+        scratch: &mut EvolutionScratch,
     ) -> Result<FactorUpdate, String> {
         let Some(GateMatrix::BigEndian(matrix)) = registry.eval(&op.id, &op.params, &op.qubits)
         else {
             return Err(format!("Could not evaluate built-in gate {}.", op.id));
         };
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.wires.len() >= DENSE_FACTOR_WIRES {
-            if let Some(squared_norm) =
-                self.apply_dense_pairs(op, &matrix, input_norm, &mut _scratch.tiles)
-            {
-                // Every native dense-pair kernel can divide each input before
-                // using it. This also saves a full factor pass with one worker.
-                return self.finish_normalization(op, squared_norm.sqrt(), true);
-            }
+        self.apply_evaluated_matrix(op, &matrix, input_norm, scratch)
+    }
+
+    fn apply_evaluated_matrix(
+        &mut self,
+        op: &Operation,
+        matrix: &nalgebra::DMatrix<num_complex::Complex32>,
+        input_norm: f64,
+        scratch: &mut EvolutionScratch,
+    ) -> Result<FactorUpdate, String> {
+        if let Some(squared_norm) = self
+            .apply_dense_pairs(op, matrix, input_norm, &mut scratch.tiles)
+            .or_else(|| self.apply_matrix_pairs(op, matrix, input_norm, &mut scratch.tiles))
+        {
+            #[cfg(not(target_arch = "wasm32"))]
+            let defer = self.wires.len() >= MIN_PROBE_WIRES;
+            #[cfg(target_arch = "wasm32")]
+            let defer = false;
+            return self.finish_normalization(op, squared_norm.sqrt(), defer);
         }
-        debug_assert_eq!(input_norm, 1.0);
-        self.apply_matrix_entries(op, &matrix);
+        if input_norm != 1.0 {
+            self.materialize_norm(input_norm);
+        }
+        self.apply_matrix_entries(op, matrix);
         self.normalize_group(op)
+    }
+
+    fn matrix_bits(&self, op: &Operation) -> SmallVec<[usize; 3]> {
+        // The lowest physical operand is the most significant registry bit,
+        // including reversed controls. Factor bits can be in any order.
+        let mut wires = SmallVec::<[u32; 3]>::from_slice(&op.qubits);
+        wires.sort_unstable_by(|a, b| b.cmp(a));
+        wires.iter().map(|&wire| self.local_bit(wire)).collect()
     }
 
     fn apply_matrix_entries(
@@ -198,15 +225,7 @@ impl Factor {
         op: &Operation,
         matrix: &nalgebra::DMatrix<num_complex::Complex32>,
     ) {
-        // Registry matrices use the lowest-numbered physical operand as their
-        // most significant local bit, including reversed controls and targets.
-        let mut sorted = op.qubits.clone();
-        sorted.sort_unstable();
-        let bits: SmallVec<[usize; 3]> = sorted
-            .iter()
-            .rev()
-            .map(|&wire| self.local_bit(wire))
-            .collect();
+        let bits = self.matrix_bits(op);
         let dimension = 1 << bits.len();
         let mut offsets = [0; 8];
         for (index, offset) in offsets[..dimension].iter_mut().enumerate() {
@@ -233,30 +252,39 @@ impl Factor {
         }
     }
 
-    fn divide_large_group(values: &mut [Complex64], norm: f64) {
+    fn materialize_norm(&mut self, norm: f64) {
+        let FactorState::Group(values) = &mut self.state else {
+            unreachable!("pending dense division")
+        };
+        Self::divide_group(values, norm);
+    }
+
+    fn divide_group(values: &mut [Complex64], norm: f64) {
         #[cfg(not(target_arch = "wasm32"))]
-        {
+        if values.len() >= 1 << DENSE_FACTOR_WIRES {
             use rayon::prelude::*;
             values.par_chunks_mut(4096).for_each(|chunk| {
                 for value in chunk {
                     *value /= norm;
                 }
             });
+            return;
         }
-        #[cfg(target_arch = "wasm32")]
         for value in values {
             *value /= norm;
         }
     }
 
     fn normalize_group(&mut self, op: &Operation) -> Result<FactorUpdate, String> {
-        let values = self.amplitudes();
+        let FactorState::Group(values) = &mut self.state else {
+            unreachable!("normalizing a joined factor")
+        };
         // The registry stores unitary coefficients as f32. Normalize the
         // complete factor, preserving relative amplitudes across subspaces.
         #[cfg(not(target_arch = "wasm32"))]
         let norm = ordered_norm::sum(values).sqrt();
         #[cfg(target_arch = "wasm32")]
-        let norm = values.iter().map(Complex64::norm_sqr).sum::<f64>().sqrt();
+        let norm = mass::ordered_sum(values).sqrt();
         self.finish_normalization(op, norm, false)
     }
 
@@ -272,36 +300,32 @@ impl Factor {
         if norm == 0.0 || !norm.is_finite() {
             return Err(format!("Gate {} produced invalid amplitudes.", op.id));
         }
-        let check_split = op.qubits.len() > 1;
-        #[cfg(not(target_arch = "wasm32"))]
-        let check_split = check_split
-            && (self.wires.len() < DENSE_FACTOR_WIRES
-                || !split::all_wires_have_conflicting_phases(values, self.wires.len(), norm));
-        let hint = if check_split {
-            FactorUpdate::CheckSplit(None)
-        } else {
-            FactorUpdate::Complete
-        };
+        let check_split = op.qubits.len() > 1 && needs_split_check(values, self.wires.len(), norm);
+        if check_split {
+            return Ok(FactorUpdate::CheckSplit(self.prepare_split(norm)));
+        }
+        if norm != 1.0 {
+            if can_defer {
+                return Ok(FactorUpdate::DivideLater(norm));
+            }
+            Self::divide_group(values, norm);
+        }
+        Ok(FactorUpdate::Complete)
+    }
+
+    fn prepare_split(&mut self, norm: f64) -> Option<usize> {
         if norm == 1.0 {
-            return Ok(hint);
+            return None;
         }
-        if can_defer && !check_split {
-            return Ok(FactorUpdate::DivideLater(norm));
-        }
+        let FactorState::Group(values) = &mut self.state else {
+            unreachable!("splitting a joined factor")
+        };
         #[cfg(not(target_arch = "wasm32"))]
         if self.wires.len() >= DENSE_FACTOR_WIRES {
-            if check_split {
-                return Ok(FactorUpdate::CheckSplit(Some(
-                    split::divide_and_find_pivot(values, norm),
-                )));
-            }
-            Self::divide_large_group(values, norm);
-            return Ok(hint);
+            return Some(split::divide_and_find_pivot(values, norm));
         }
-        for value in values {
-            *value /= norm;
-        }
-        Ok(hint)
+        Self::divide_group(values, norm);
+        None
     }
 }
 
@@ -314,6 +338,8 @@ pub struct GroupedState {
     // factors.len() + their local bit, since that factor is readout-only.
     wire_locations: Vec<u32>,
     next_order: usize,
+    #[cfg(not(target_arch = "wasm32"))]
+    widest_split: usize,
     // Compact terminal factor, in the same position as the last dense join.
     phase: Option<Box<phase_prefix::PhaseFactor>>,
     dense_budget: Option<DenseBudget>,
@@ -332,6 +358,11 @@ impl Circuit {
     /// Limit simultaneous heap storage for grouped dense complex amplitudes
     /// during evolution, including the inputs and output of a join. Inline
     /// wire states, gate scratch, metadata, and subsequent readout use additional memory.
+    /// A join may reuse capacity retained by an earlier in-place split when
+    /// a fresh allocation would exceed the limit.
+    /// On a rejected join, evolution can restart with a smaller effective
+    /// limit to retain storage that an earlier split or join released.
+    /// Each attempt drops its factors before the next starts.
     /// A limit of zero allows execution while all factors stay inline.
     pub fn run_grouped_prefix_with_budget(
         &self,
@@ -342,11 +373,12 @@ impl Circuit {
         self.execute_grouped_prefix(step_count, false, grouped_bytes.map(DenseBudget::caller))
     }
 
-    pub(super) fn execute_grouped_prefix(
+    fn execute_grouped_once(
         &self,
         step_count: usize,
         checked: bool,
         dense_budget: Option<DenseBudget>,
+        recovery: &mut budget::Recovery,
     ) -> Result<GroupedState, ValidationError> {
         let mut factors = Vec::new();
         factors
@@ -389,14 +421,21 @@ impl Circuit {
             factors,
             wire_locations,
             next_order: self.num_qubits,
+            #[cfg(not(target_arch = "wasm32"))]
+            widest_split: 0,
             phase: None,
             sampling_checkpoints: Default::default(),
             dense_budget,
         };
         let mut scratch = EvolutionScratch::default();
-        self.execute_compact_operations(step_count, "Grouped", checked, |op| {
-            state.apply(op, &self.registry, &mut scratch)
-        })?;
+        if let Err(e) = self.evolve_grouped(step_count, checked, &mut state, &mut scratch) {
+            if let Some(b) = state.dense_budget {
+                recovery.record(b);
+            }
+            return Err(e);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        scratch.real.finish(&mut state);
         state.take_input_norm(&mut scratch.division, None);
         // swap_remove keeps gate updates local. Restore append order once for
         // floating-point products, support queries and the public seeded sampler.
@@ -427,30 +466,13 @@ impl GroupedState {
     // Tensor the sources into the already reserved buffer, in factor append
     // order. Multiplying by ONE first preserves the original signed zeros.
     fn populate_join(&self, inputs: &[u32], len: usize, values: &mut Vec<Complex64>) {
-        #[cfg(not(target_arch = "wasm32"))]
         if let &[high_wire, low_wire] = inputs {
-            if ordered_norm::uses_parallel_tiles(len) {
-                use rayon::prelude::*;
-                let low = self.factors[self.factor_index(low_wire)].amplitudes();
-                let high = self.factors[self.factor_index(high_wire)].amplitudes();
-                let shift = low.len().trailing_zeros();
-                (0..len)
-                    .into_par_iter()
-                    .map(|i| (Complex64::ONE * low[i & (low.len() - 1)]) * high[i >> shift])
-                    .collect_into_vec(values);
-                return;
-            }
+            let low = self.factors[self.factor_index(low_wire)].amplitudes();
+            let high = self.factors[self.factor_index(high_wire)].amplitudes();
+            append_tensor(low, high, values);
+            return;
         }
-        values.resize(len, Complex64::ONE);
-        let mut shift = 0;
-        for &wire in inputs.iter().rev() {
-            let factor = &self.factors[self.factor_index(wire)];
-            let source = factor.amplitudes();
-            for (basis, value) in values.iter_mut().enumerate() {
-                *value *= source[(basis >> shift) & (source.len() - 1)];
-            }
-            shift += factor.wires.len();
-        }
+        self.populate_product(inputs, len, values);
     }
 
     fn join(&mut self, operands: &[u32], gate: &Gate) -> Result<usize, String> {
@@ -469,16 +491,25 @@ impl GroupedState {
             .iter()
             .map(|&q| self.factors[self.factor_index(q)].wires.len())
             .sum::<usize>();
-        if let Some(budget) = &self.dense_budget {
-            budget.check_join(width, gate, operands)?;
-        }
-        let (len, mut values) = reserve_group(width)
-            .map_err(|reason| format!("Gate {gate} on {operands:?}: {reason}"))?;
+        let retained = if self.dense_budget.is_some() {
+            self.join_storage(&inputs, width, gate, operands)?
+        } else {
+            None
+        };
         let mut wires = SmallVec::new();
         wires
             .try_reserve_exact(width)
             .map_err(|_| format!("Could not reserve wire indices for a {width}-qubit group."))?;
-        self.populate_join(&inputs, len, &mut values);
+        #[cfg(not(target_arch = "wasm32"))]
+        let retained = retained.or_else(|| self.grow_input(&inputs, width));
+        let values = if let Some((slot, len)) = retained {
+            self.expand_input(&inputs, slot, len)
+        } else {
+            let (len, mut values) = reserve_group(width)
+                .map_err(|reason| format!("Gate {gate} on {operands:?}: {reason}"))?;
+            self.populate_join(&inputs, len, &mut values);
+            values
+        };
         // Concatenate the local wire lists. Each source amplitude depends on
         // just its contiguous field of bits in the new factor.
         for &representative in inputs.iter().rev() {
@@ -499,7 +530,13 @@ impl GroupedState {
         }
         let state = FactorState::Group(values);
         if let Some(budget) = &mut self.dense_budget {
-            budget.live += state.dense_bytes();
+            // The moved capacity is still counted in live. Its retired slot
+            // had zero capacity, so the removal loop did not subtract it.
+            if retained.is_none() {
+                budget.live += state.dense_bytes();
+            }
+            budget.observe_capacity(state.dense_bytes());
+            debug_assert!(budget.live <= budget.limit);
         }
         self.factors.push(Factor {
             order: self.next_order,
@@ -510,68 +547,10 @@ impl GroupedState {
         Ok(self.factors.len() - 1)
     }
 
-    fn apply_z_power(
-        &mut self,
-        operands: &[u32],
-        exponent: f64,
-        gate: &Gate,
-    ) -> Result<(), String> {
-        self.apply_phase(
-            operands,
-            z_eigenvalue(exponent),
-            exponent % 0.5 == 0.0,
-            gate,
-        )
-    }
-
-    fn apply_phase(
-        &mut self,
-        operands: &[u32],
-        phase: Complex64,
-        is_clifford: bool,
-        gate: &Gate,
-    ) -> Result<(), String> {
-        if phase == Complex64::ONE {
-            return Ok(());
-        }
-        // Restrict the all-ones phase to wires that can vary. This lets wide
-        // basis-input QFTs run without forming a dense group at every CZPow.
-        let mut active = SmallVec::<[u32; 3]>::new();
-        for &wire in operands {
-            match self.singleton(wire).and_then(Wire::basis_bit) {
-                Some(false) => return Ok(()),
-                Some(true) => {}
-                None => active.push(wire),
-            }
-        }
-        if active.is_empty() {
-            // All operands are one. Retain the global phase on any one factor.
-            active.push(operands[0]);
-        }
-        let index = self.join(&active, gate)?;
-        let factor = &mut self.factors[index];
-        let mask = active
-            .iter()
-            .fold(0, |m, &q| m | (1 << factor.local_bit(q)));
-        match &mut factor.state {
-            FactorState::Single(wire) => wire.multiply_one_phase(phase, is_clifford),
-            FactorState::Group(values) => {
-                for (i, value) in values.iter_mut().enumerate() {
-                    if i & mask == mask {
-                        *value *= phase;
-                    }
-                }
-                if active.len() > 1 {
-                    self.split_singletons(index, None)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    // Only a dense gate addressing this same factor can consume the previous
-    // division tile by tile. Materialize it before any other operation can
-    // inspect, split or move the factor, and before returning a public prefix.
+    // A registry matrix on the same factor can consume the pending
+    // division on load. A join, phase update or public readout needs
+    // normalized amplitudes first. A wire relabel leaves the factor
+    // slot and its values in place, so the divisor remains valid.
     fn take_input_norm(
         &mut self,
         pending: &mut Option<(usize, f64)>,
@@ -580,19 +559,14 @@ impl GroupedState {
         let Some((slot, norm)) = pending.take() else {
             return 1.0;
         };
-        if op
-            .and_then(dense_pair_operands)
-            .is_some_and(|(target, control)| {
-                self.factor_index(target) == slot
-                    && control.is_none_or(|q| self.factor_index(q) == slot)
-            })
-        {
+        if op.is_some_and(|op| {
+            op.qubits
+                .iter()
+                .all(|&wire| self.factor_index(wire) == slot)
+        }) {
             return norm;
         }
-        let FactorState::Group(values) = &mut self.factors[slot].state else {
-            unreachable!("pending dense division")
-        };
-        Factor::divide_large_group(values, norm);
+        self.factors[slot].materialize_norm(norm);
         1.0
     }
 
@@ -603,7 +577,22 @@ impl GroupedState {
         scratch: &mut EvolutionScratch,
     ) -> Result<(), String> {
         let param = grouped_gate_parameter(op, registry)?;
-        let input_norm = self.take_input_norm(&mut scratch.division, Some(op));
+        #[cfg(not(target_arch = "wasm32"))]
+        if scratch.real.apply(
+            self,
+            op,
+            registry,
+            &mut scratch.division,
+            &mut scratch.tiles,
+        )? {
+            return Ok(());
+        }
+
+        if let Some(kind) = phase_update::PhaseKind::of(&op.id) {
+            self.take_input_norm(&mut scratch.division, None);
+            let (weight, clifford) = kind.weight(param);
+            return self.apply_phase(&op.qubits, weight, clifford, &op.id);
+        }
         match op.id {
             Gate::SWAP => {
                 let (a, b) = (op.qubits[0], op.qubits[1]);
@@ -616,22 +605,11 @@ impl GroupedState {
                 self.wire_locations.swap(a as usize, b as usize);
                 return Ok(());
             }
-            Gate::ZPow | Gate::CZPow | Gate::CCZPow => {
-                return self.apply_z_power(&op.qubits, param, &op.id)
-            }
-            Gate::CZ | Gate::CCZ => return self.apply_z_power(&op.qubits, 1.0, &op.id),
-            Gate::CRz => {
-                // In this registry CRz applies exp(i theta) only to |11>.
-                return self.apply_phase(
-                    &op.qubits,
-                    Complex64::from_polar(1.0, param),
-                    false,
-                    &op.id,
-                );
-            }
             Gate::CXPow | Gate::CYPow if param % 2.0 == 0.0 => return Ok(()),
             _ => {}
         }
+        // Only singleton values are inspected here. A pending divisor
+        // belongs to a joined factor, so reductions can keep it pending.
         if let Some((controls, target, action)) = op.controlled_action() {
             let mut active = SmallVec::<[u32; 2]>::new();
             for &control in controls {
@@ -661,6 +639,7 @@ impl GroupedState {
             if matches!(action, Gate::X | Gate::XPow) {
                 if let Some(minus) = self.singleton(target).and_then(Wire::x_minus) {
                     return if minus {
+                        self.take_input_norm(&mut scratch.division, None);
                         self.apply_z_power(
                             controls,
                             if action == Gate::X { 1.0 } else { param },
@@ -672,6 +651,7 @@ impl GroupedState {
                 }
             }
         }
+        let input_norm = self.take_input_norm(&mut scratch.division, Some(op));
         let index = self.join(&op.qubits, &op.id)?;
         let factor = &mut self.factors[index];
         match &mut factor.state {

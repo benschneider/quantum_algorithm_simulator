@@ -40,3 +40,11 @@ pub mod gates;
 /// Contains common data structures and type definitions.
 pub mod types;
 pub mod endian_utils;
+
+pub(crate) mod walsh;
+
+/// Bounded expectation and gradient contraction for parity phases and X mixers.
+pub mod parity_network;
+
+/// Pauli expectations and gradients using input-state constraints.
+pub mod pauli_response;

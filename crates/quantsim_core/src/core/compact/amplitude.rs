@@ -77,6 +77,8 @@ pub struct AmplitudeReadout {
 /// Route that produced a batch of indexed amplitudes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AmplitudeBatchMethod {
+    /// Selected entries of diagonal factors with verified incompatibility with singleton splits.
+    ProjectedPhase,
     Blocks,
     /// A quadratic graph phase evaluated by summing over parity patterns across wire cuts.
     CutRank,
@@ -373,6 +375,14 @@ impl Circuit {
                         amplitudes,
                     ));
                 }
+                use crate::core::grouped::phase_batch::{plan_batch, Attempt};
+                let projected =
+                    |values| AmplitudeBatch::new(AmplitudeBatchMethod::ProjectedPhase, values);
+                let retry = match plan_batch(self, depth, mapped.clone()) {
+                    Some(Attempt::Ready(values)) => return Ok(projected(values)),
+                    Some(Attempt::Retry(r)) => Some(r),
+                    None => None,
+                };
                 if mapped.len() <= blocks::MAX_QUERIES {
                     let mapped: Vec<_> = mapped.collect();
                     if let Some(amplitudes) = blocks::try_batch(self, depth, &mapped) {
@@ -381,6 +391,10 @@ impl Circuit {
                             amplitudes,
                         });
                     }
+                }
+                // Keep previously successful block contractions and their rounding.
+                if let Some(values) = retry.and_then(|r| r.run()) {
+                    return Ok(projected(values));
                 }
             }
         }

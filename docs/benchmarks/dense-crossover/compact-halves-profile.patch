@@ -1,0 +1,59 @@
+--- a/crates/quantsim_core/src/core/grouped.rs
++++ b/crates/quantsim_core/src/core/grouped.rs
+@@ -652,15 +652,29 @@
+             }
+         }
+         let input_norm = self.take_input_norm(&mut scratch.division, Some(op));
++        let t0 = std::time::Instant::now();
+         let index = self.join(&op.qubits, &op.id)?;
+         let factor = &mut self.factors[index];
+         match &mut factor.state {
+             FactorState::Single(wire) => wire.apply_single(op, registry, param),
+             FactorState::Group(_) => {
+-                match factor.apply_matrix(op, registry, input_norm, scratch)? {
++                let t1 = std::time::Instant::now();
++                let n = factor.wires.len();
++                let update = factor.apply_matrix(op, registry, input_norm, scratch)?;
++                let t2 = std::time::Instant::now();
++                match update {
+                     FactorUpdate::CheckSplit(pivot) => self.split_singletons(index, pivot)?,
+                     FactorUpdate::DivideLater(norm) => scratch.division = Some((index, norm)),
+                     FactorUpdate::Complete => {}
++                }
++                if n >= 18 {
++                    eprintln!(
++                        "gate,{},{},{},{}",
++                        n,
++                        (t1 - t0).as_nanos(),
++                        (t2 - t1).as_nanos(),
++                        t2.elapsed().as_nanos()
++                    );
+                 }
+                 Ok(())
+             }
+--- a/crates/quantsim_core/src/core/grouped/split.rs
++++ b/crates/quantsim_core/src/core/grouped/split.rs
+@@ -91,6 +91,7 @@
+             }
+             // The pivot branch of the detached wire is real and positive.
+             // Its original phase stays in the remaining amplitudes.
++            let t = std::time::Instant::now();
+             if in_place {
+                 compact_row(values, mask, pivot_bit, scale, transfer);
+             } else if self.wires.len() == 2 {
+@@ -104,6 +105,15 @@
+                 let (_, mut remainder) = reserve_group(self.wires.len() - 1)?;
+                 append_row(values, mask, pivot_bit, scale, &mut remainder);
+                 self.state = FactorState::Group(remainder);
++            }
++            if self.wires.len() >= 18 {
++                eprintln!(
++                    "copy,{},{},{},{}",
++                    bit,
++                    pivot_bit,
++                    scale,
++                    t.elapsed().as_nanos()
++                );
+             }
+             return Ok(Some(Factor {
+                 order,

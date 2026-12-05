@@ -1,0 +1,57 @@
+--- a/crates/quantsim_core/src/core/grouped/ordered_norm.rs
++++ b/crates/quantsim_core/src/core/grouped/ordered_norm.rs
+@@ -210,7 +210,7 @@
+     update: impl Fn(usize, &mut [Complex64], &mut [Complex64]) + Sync,
+ ) -> f64 {
+     let eligible =
+-        values.len() >= (1 << super::DENSE_FACTOR_WIRES) && rayon::current_num_threads() > 1;
++        values.len() >= (1 << super::DENSE_FACTOR_WIRES) && rayon::current_num_threads() >= 4;
+     cache.parallel_pair |= eligible;
+     // For medium factors, fuse the update and reduction only when
+     // distributing work from within the pool. Keep the first external
+@@ -438,45 +438,6 @@
+     }
+ 
+     #[test]
+-    fn small_pools_fuse_pairs_at_the_factor_threshold() {
+-        let min = 1 << super::super::DENSE_FACTOR_WIRES;
+-        for workers in [1, 2, 3] {
+-            let pool = rayon::ThreadPoolBuilder::new()
+-                .num_threads(workers)
+-                .build()
+-                .unwrap();
+-            pool.install(|| {
+-                for len in [min / 2, min, PARALLEL_MIN] {
+-                    let fused = workers > 1 && len >= min;
+-                    let mut tiles = GateTiles::default();
+-                    let mut values: Vec<_> = (0..len)
+-                        .map(|i| Complex64::new((i % 97) as f64 / 43., -0.))
+-                        .collect();
+-                    let mut expected = values.clone();
+-                    for stride in [1, TILE, len / 2] {
+-                        let rotate = |_: usize, lo: &mut [Complex64], hi: &mut [Complex64]| {
+-                            for (a, b) in lo.iter_mut().zip(hi) {
+-                                (*a, *b) = (*a * 0.6 - *b * 0.8, *a * 0.8 + *b * 0.6);
+-                            }
+-                        };
+-                        for pair in expected.chunks_exact_mut(stride * 2) {
+-                            let (lo, hi) = pair.split_at_mut(stride);
+-                            rotate(0, lo, hi);
+-                        }
+-                        let got = update_pairs_and_sum(&mut values, stride, 1, &mut tiles, rotate);
+-                        assert_eq!(tiles.parallel_pair, fused);
+-                        assert_eq!(tiles.tiles.len(), if fused { len / TILE } else { 0 });
+-                        assert_eq!(got.to_bits(), accumulate(0., &expected).to_bits());
+-                        let bits = |z: &Complex64| (z.re.to_bits(), z.im.to_bits());
+-                        assert!(values.iter().map(bits).eq(expected.iter().map(bits)));
+-                    }
+-                    assert!(!uses_parallel_tiles(len));
+-                }
+-            });
+-        }
+-    }
+-
+-    #[test]
+     fn reuse_after_support_moves_preserves_the_first_nonempty_tile() {
+         let pool = rayon::ThreadPoolBuilder::new()
+             .num_threads(4)

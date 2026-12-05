@@ -1,0 +1,487 @@
+--- a/crates/quantsim_core/src/core/parity_network.rs
++++ b/crates/quantsim_core/src/core/parity_network.rs
+@@ -265,11 +265,8 @@
+                 Gate::Phase { wires, .. } => wires.len().is_multiple_of(2),
+                 Gate::Mix { .. } => true,
+             });
+-        let mut misses = vec![];
+         for slices in min_slices..=2 {
+-            for (order, fixed) in
+-                order::candidates(variables, &tables, base, symmetric, slices, &mut misses)
+-            {
++            for (order, fixed) in order::candidates(variables, &tables, base, symmetric, slices) {
+                 plan.doubled = fixed.len() > slices;
+                 plan.slices = slices;
+                 plan.entries = base;
+@@ -277,7 +274,7 @@
+                 plan.max_scope = 0;
+                 plan.max_inputs = 0;
+                 plan.visits = 0;
+-                if plan.compile(&tables, order, &fixed).is_ok() {
++                if plan.compile(tables.clone(), order, &fixed).is_ok() {
+                     // The bucket mappings omit fixed variables (index bit zero).
+                     // For each explicit assignment, recover its parity in the
+                     // leaf value and derivative. The optional symmetry bit is
+@@ -296,22 +293,16 @@
+         Err(LIMIT)
+     }
+ 
+-    fn compile(&mut self, tables: &[Table], order: Vec<usize>, fixed: &[usize]) -> Result<()> {
+-        let end = order.len();
+-        let mut rank = vec![end; end + fixed.len()];
+-        for (i, &v) in order.iter().enumerate() {
+-            rank[v] = i;
+-        }
+-        // Each table has a single consumer, the earliest variable in its
+-        // scope to be eliminated. Appending in creation order preserves
+-        // exactly the same product order as a stable partition at each step.
+-        let target = |t: &Table| t.scope.iter().map(|&v| rank[v]).min().unwrap_or(end);
+-        let mut pending = vec![vec![]; end + 1];
+-        for t in tables {
+-            pending[target(t)].push(t.clone());
+-        }
+-        for (i, v) in order.into_iter().enumerate() {
+-            let incident = std::mem::take(&mut pending[i]);
++    fn compile(
++        &mut self,
++        mut tables: Vec<Table>,
++        order: Vec<usize>,
++        fixed: &[usize],
++    ) -> Result<()> {
++        for v in order {
++            let (incident, rest): (Vec<_>, Vec<_>) =
++                tables.into_iter().partition(|t| t.scope.contains(&v));
++            tables = rest;
+             let mut scope = vec![v];
+             scope.extend(
+                 incident
+@@ -320,10 +311,9 @@
+                     .filter(|&i| i != v && !fixed.contains(&i))
+                     .collect::<BTreeSet<_>>(),
+             );
+-            let t = self.bucket(incident, scope)?;
+-            pending[target(&t)].push(t);
++            tables.push(self.bucket(incident, scope)?);
+         }
+-        self.bucket(pending.pop().unwrap(), vec![])?;
++        self.bucket(tables, vec![])?;
+         Ok(())
+     }
+     fn allocate(&mut self, n: usize) -> Result<usize> {
+--- a/crates/quantsim_core/src/core/parity_network/order.rs
++++ b/crates/quantsim_core/src/core/parity_network/order.rs
+@@ -6,8 +6,10 @@
+ // only if the first eight orders all exceed the storage limit.
+ const REGULAR_TRIALS: usize = 8;
+ const MAX_TRIALS: usize = 96;
++const WORDS: usize = MAX_VARIABLES / 64;
++type Bits = [u64; WORDS];
+ 
+-fn iter<const WORDS: usize>(bits: &[u64; WORDS]) -> impl Iterator<Item = usize> + '_ {
++fn iter(bits: &Bits) -> impl Iterator<Item = usize> + '_ {
+     bits.iter().enumerate().flat_map(|(i, &word)| {
+         let mut w = word;
+         std::iter::from_fn(move || {
+@@ -20,13 +22,13 @@
+         })
+     })
+ }
+-fn clear<const WORDS: usize>(bits: &mut [u64; WORDS], i: usize) {
++fn clear(bits: &mut Bits, i: usize) {
+     bits[i / 64] &= !(1 << (i % 64));
+ }
+-fn degree<const WORDS: usize>(bits: &[u64; WORDS]) -> usize {
++fn degree(bits: &Bits) -> usize {
+     bits.iter().map(|v| v.count_ones() as usize).sum()
+ }
+-fn fill<const WORDS: usize>(adj: &[[u64; WORDS]], i: usize) -> usize {
++fn fill(adj: &[Bits], i: usize) -> usize {
+     let ns = &adj[i];
+     let mut missing = 0;
+     for j in iter(ns) {
+@@ -39,8 +41,8 @@
+     }
+     missing / 2
+ }
+-fn run<const WORDS: usize>(
+-    mut adj: Vec<[u64; WORDS]>,
++fn run(
++    mut adj: Vec<Bits>,
+     method: usize,
+     limit: usize,
+     fixed: &[usize],
+@@ -64,54 +66,40 @@
+         .collect();
+     let noisy = method >= REGULAR_TRIALS;
+     let method = if method < 3 { method } else { 1 + (method % 2) };
+-    // Compress the tie order to a rank to make the minimum search a
+-    // contiguous integer reduction. Preserve all tie bits via the sort.
+-    let mut by_rank: Vec<_> = (0..n).collect();
+-    by_rank.sort_unstable_by_key(|&i| tie[i]);
+-    let mut ranks = vec![0; n];
+-    for (r, &i) in by_rank.iter().enumerate() {
+-        ranks[i] = r;
+-    }
+-    // At degree <20, fill <=171. The secondary key fits in 8 bits.
+-    // The largest key times 512 stays below the inactive sentinel.
+-    let priority = |graph: &[[u64; WORDS]], i: usize| {
+-        let d = degree(&graph[i]);
+-        let key = if d >= 20 {
+-            // Same last priority as before. Degree only affects orders
+-            // already too wide for the ordinary search.
+-            (1 << 20) + d
+-        } else {
+-            let (first, second) = match method {
+-                0 => (d, 0),
+-                1 => (fill(graph, i), d),
+-                _ => (d, fill(graph, i)),
+-            };
+-            if noisy {
+-                (first * 8 + second) * (32 + ((tie[i] >> 32) as usize & 31))
+-            } else {
+-                first * 256 + second
+-            }
+-        };
+-        (key * MAX_VARIABLES + ranks[i]) as u32
+-    };
++    let mut live: Vec<_> = (0..n).filter(|&i| !fixed.contains(&i)).collect();
+     let mut order = Vec::with_capacity(n);
+-    let mut scores: Vec<_> = (0..n)
+-        .map(|i| {
+-            if fixed.contains(&i) {
+-                u32::MAX
+-            } else {
+-                priority(&adj, i)
+-            }
+-        })
+-        .collect();
+     let mut cost = 0;
+-    for _ in 0..n - fixed.len() {
+-        let min = *scores.iter().min().unwrap();
+-        let i = by_rank[min as usize % MAX_VARIABLES];
+-        scores[i] = u32::MAX;
++    let mut scores = vec![None; n];
++    while !live.is_empty() {
++        let idx = (0..live.len())
++            .min_by_key(|&q| {
++                let i = live[q];
++                let score = *scores[i].get_or_insert_with(|| {
++                    let d = degree(&adj[i]);
++                    if d >= 20 {
++                        return (usize::MAX, 0);
++                    }
++                    match method {
++                        0 => (d, 0),
++                        1 => (fill(&adj, i), d),
++                        _ => (d, fill(&adj, i)),
++                    }
++                });
++                let score = if noisy && score.0 != usize::MAX {
++                    (
++                        (score.0 * 8 + score.1) * (32 + ((tie[i] >> 32) as usize & 31)),
++                        0,
++                    )
++                } else {
++                    score
++                };
++                (score, tie[i])
++            })
++            .unwrap();
++        let i = live.swap_remove(idx);
+         let ns = adj[i];
+         let d = degree(&ns);
+-        if d >= 22 {
++        if d >= 20 {
+             return None;
+         }
+         cost += 1 << d;
+@@ -119,30 +107,20 @@
+             return None;
+         }
+         order.push(i);
+-        let mut dirty = ns;
+-        if method != 0 {
+-            // A fill edge can affect the score of an outside vertex only
+-            // if it is adjacent to both endpoints of that new edge.
+-            let mut seen = [0u64; WORDS];
+-            for j in iter(&ns) {
+-                for w in 0..WORDS {
+-                    dirty[w] |= seen[w] & adj[j][w];
+-                    seen[w] |= adj[j][w];
++        for j in iter(&ns) {
++            // Neighbor fills can change the score of a vertex at distance two.
++            if method != 0 {
++                for k in iter(&adj[j]) {
++                    scores[k] = None;
+                 }
+             }
+-        }
+-
+-        for j in iter(&ns) {
++            scores[j] = None;
+             for (s, b) in adj[j].iter_mut().zip(ns) {
+                 *s |= b;
+             }
+             clear(&mut adj[j], i);
+             clear(&mut adj[j], j);
+         }
+-        clear(&mut dirty, i);
+-        for j in iter(&dirty) {
+-            scores[j] = priority(&adj, j);
+-        }
+     }
+     Some((cost, order))
+ }
+@@ -153,24 +131,7 @@
+     base: usize,
+     symmetric: bool,
+     slices: usize,
+-    misses: &mut Vec<(usize, Vec<usize>, Vec<usize>)>,
+ ) -> Vec<(Vec<usize>, Vec<usize>)> {
+-    match n {
+-        0..=64 => search::<1>(n, tables, base, symmetric, slices, misses),
+-        65..=128 => search::<2>(n, tables, base, symmetric, slices, misses),
+-        129..=256 => search::<4>(n, tables, base, symmetric, slices, misses),
+-        _ => search::<{ MAX_VARIABLES / 64 }>(n, tables, base, symmetric, slices, misses),
+-    }
+-}
+-
+-fn search<const WORDS: usize>(
+-    n: usize,
+-    tables: &[Table],
+-    base: usize,
+-    symmetric: bool,
+-    slices: usize,
+-    misses: &mut Vec<(usize, Vec<usize>, Vec<usize>)>,
+-) -> Vec<(Vec<usize>, Vec<usize>)> {
+     let mut adj = vec![[0; WORDS]; n];
+     for t in tables {
+         for &i in &t.scope {
+@@ -206,80 +167,13 @@
+         let fixed: Vec<_> = (0..count)
+             .map(|j| pins[(off + j * (n / 4).clamp(1, 8)) % n])
+             .collect();
+-        let collect = slices == 0 && orders.is_empty();
+-        if let Some((cost, o)) = run(
+-            adj.clone(),
+-            m,
+-            if collect { limit * 4 } else { limit },
+-            &fixed,
+-        ) {
+-            if cost > limit {
+-                let pos = misses.partition_point(|v| v.0 <= cost);
+-                if pos < REGULAR_TRIALS {
+-                    misses.insert(pos, (cost, o, fixed));
+-                    misses.truncate(REGULAR_TRIALS);
+-                }
+-                continue;
+-            }
++        if let Some((cost, o)) = run(adj.clone(), m, limit, &fixed) {
+             orders.push((cost, (o, fixed)));
+             if cost < 8192 || (m >= 2 && cost < 65536) {
+                 break;
+             }
+         }
+     }
+-    if orders.is_empty() && slices == 2 {
+-        // Find small sets of variables shared by the most expensive tables
+-        // of a near-miss order. Four times the budget is a search heuristic.
+-        for (_, mut o, mut fixed) in misses.drain(..) {
+-            if o.len() < slices {
+-                continue;
+-            }
+-            for _ in 0..slices {
+-                let (_, load) = loads(adj.clone(), &o, &fixed);
+-                if let Some(&v) = o.iter().max_by_key(|&&i| load[i]) {
+-                    o.retain(|&i| i != v);
+-                    fixed.insert(0, v);
+-                }
+-            }
+-            let (cost, _) = loads(adj.clone(), &o, &fixed);
+-            if cost <= limit {
+-                orders.push((cost, (o, fixed)));
+-            }
+-        }
+-    }
+     orders.sort_by_key(|(cost, _)| *cost);
+     orders.into_iter().map(|(_, o)| o).collect()
+ }
+-
+-// Score in half-entries. Conditioning removes the variable's output
+-// table and halves each earlier output still containing it. The induced
+-// graph can shrink further, so replay after each choice. Deleting
+-// variables from a retained order cannot increase its width (at most 21).
+-fn loads<const WORDS: usize>(
+-    mut adj: Vec<[u64; WORDS]>,
+-    order: &[usize],
+-    fixed: &[usize],
+-) -> (usize, Vec<usize>) {
+-    let mut load = vec![0; adj.len()];
+-    for &i in fixed {
+-        for ns in &mut adj {
+-            clear(ns, i);
+-        }
+-    }
+-    let mut total = 0;
+-    for &i in order {
+-        let ns = adj[i];
+-        let size = 1 << degree(&ns);
+-        total += size;
+-        load[i] += 2 * size;
+-        for j in iter(&ns) {
+-            load[j] += size;
+-            for (s, b) in adj[j].iter_mut().zip(ns) {
+-                *s |= b;
+-            }
+-            clear(&mut adj[j], i);
+-            clear(&mut adj[j], j);
+-        }
+-    }
+-    (total, load)
+-}
+--- a/crates/quantsim_core/tests/parity_network.rs
++++ b/crates/quantsim_core/tests/parity_network.rs
+@@ -229,7 +229,26 @@
+         (26, 44),
+         (27, 45),
+     ];
+-    let plan = four_layers(46, 28, &edges);
++    let mut gates = Vec::new();
++    for (layer, size) in [28, 14, 6, 2].into_iter().enumerate() {
++        for &(a, b) in &edges {
++            if a < size {
++                gates.push(Gate::Phase {
++                    wires: vec![a, b],
++                    slot: 2 * layer,
++                    scale: 1.,
++                });
++            }
++        }
++        for wire in 0..size {
++            gates.push(Gate::Mix {
++                wire,
++                slot: 2 * layer + 1,
++                scale: 1.,
++            });
++        }
++    }
++    let plan = ParityPlan::new(46, 8, &gates, &[0, 1]).unwrap();
+     assert!(plan.arena_bytes() <= 32 << 20);
+     assert!(plan.assignments() <= 4);
+     let (e, grad) = plan
+@@ -316,115 +335,7 @@
+             assert_eq!(got.to_bits(), want.to_bits());
+             for (x, y) in gs.iter().zip(grad) {
+                 assert_eq!(x.to_bits(), y.to_bits());
+-            }
+-        }
+-    }
+-}
+-
+-fn four_layers(n: usize, first: usize, edges: &[(usize, usize)]) -> ParityPlan {
+-    let mut gates = Vec::new();
+-    for (layer, size) in [first, 14, 6, 2].into_iter().enumerate() {
+-        for &(a, b) in edges {
+-            if a < size {
+-                gates.push(Gate::Phase {
+-                    wires: vec![a, b],
+-                    slot: 2 * layer,
+-                    scale: 1.,
+-                });
+             }
+         }
+-        for wire in 0..size {
+-            gates.push(Gate::Mix {
+-                wire,
+-                slot: 2 * layer + 1,
+-                scale: 1.,
+-            });
+-        }
+     }
+-    ParityPlan::new(n, 8, &gates, &[0, 1]).unwrap()
+ }
+-
+-#[test]
+-fn conditioning_large_tables_recovers_cyclic_term() {
+-    let plan = four_layers(
+-        47,
+-        29,
+-        &[
+-            (0, 1),
+-            (0, 2),
+-            (0, 3),
+-            (1, 4),
+-            (1, 5),
+-            (2, 6),
+-            (2, 7),
+-            (3, 8),
+-            (3, 9),
+-            (4, 10),
+-            (4, 11),
+-            (5, 12),
+-            (5, 13),
+-            (6, 14),
+-            (6, 15),
+-            (7, 16),
+-            (7, 17),
+-            (8, 18),
+-            (8, 19),
+-            (9, 20),
+-            (9, 21),
+-            (10, 22),
+-            (10, 23),
+-            (11, 24),
+-            (11, 25),
+-            (12, 26),
+-            (12, 27),
+-            (13, 25),
+-            (13, 28),
+-            (14, 26),
+-            (14, 29),
+-            (15, 30),
+-            (15, 31),
+-            (16, 32),
+-            (16, 33),
+-            (17, 25),
+-            (17, 34),
+-            (18, 26),
+-            (18, 35),
+-            (19, 36),
+-            (19, 37),
+-            (20, 24),
+-            (20, 38),
+-            (21, 23),
+-            (21, 39),
+-            (22, 40),
+-            (22, 41),
+-            (23, 42),
+-            (24, 43),
+-            (27, 37),
+-            (27, 44),
+-            (28, 45),
+-            (28, 46),
+-        ],
+-    );
+-    assert!(plan.arena_bytes() <= 32 << 20);
+-    assert!(plan.assignments() <= 4);
+-    let (e, g) = plan
+-        .evaluate(&[0.43, 0.27, -0.61, 0.19, 0.72, -0.23, 0.39, 0.37])
+-        .unwrap();
+-    // Independent autograd, seed 1209, original neighborhood 119.
+-    let expected = [
+-        0.6505108081493924,
+-        0.09550304614074112,
+-        0.3702623161871616,
+-        -0.004889809037589659,
+-        -0.24673988750367998,
+-        -0.17730344505164672,
+-        0.21328955942708194,
+-        -0.05385230398947992,
+-        0.22059859680183505,
+-    ];
+-    assert_eq!(g.len(), 8);
+-    assert!(((1. - e) * 0.5 - expected[0]).abs() < 2e-12);
+-    for (got, want) in g.iter().zip(&expected[1..]) {
+-        assert!((-0.5 * got - want).abs() < 2e-12);
+-    }
+-}

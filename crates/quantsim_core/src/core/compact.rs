@@ -78,6 +78,19 @@ impl Circuit {
         &self,
         step_count: usize,
         backend: &str,
+        apply: impl FnMut(&Operation) -> Result<(), String>,
+    ) -> Result<(), ValidationError> {
+        self.visit_compact_columns(
+            self.steps.iter().take(step_count).enumerate(),
+            backend,
+            apply,
+        )
+    }
+
+    fn visit_compact_columns<'a>(
+        &self,
+        columns: impl Iterator<Item = (usize, &'a Vec<Operation>)>,
+        backend: &str,
         mut apply: impl FnMut(&Operation) -> Result<(), String>,
     ) -> Result<(), ValidationError> {
         let mut occupied = smallvec::SmallVec::<[u64; 4]>::new();
@@ -86,7 +99,7 @@ impl Circuit {
             validate_finite_parameters(op)?;
             apply(op)
         };
-        for (step, column) in self.steps.iter().take(step_count).enumerate() {
+        for (step, column) in columns {
             // A leading sequence q0, q1, ... of one-wire gates is disjoint by
             // construction. Record its length instead of setting one bit per wire.
             let mut ordered = 0;
@@ -154,12 +167,27 @@ impl Circuit {
         depth: usize,
         backend: &str,
         checked: bool,
+        apply: impl FnMut(&Operation) -> Result<(), String>,
+    ) -> Result<(), ValidationError> {
+        self.execute_compact_columns(
+            self.steps.iter().take(depth).enumerate(),
+            backend,
+            checked,
+            apply,
+        )
+    }
+
+    pub(super) fn execute_compact_columns<'a>(
+        &self,
+        columns: impl Iterator<Item = (usize, &'a Vec<Operation>)>,
+        backend: &str,
+        checked: bool,
         mut apply: impl FnMut(&Operation) -> Result<(), String>,
     ) -> Result<(), ValidationError> {
         if !checked {
-            return self.visit_compact_operations(depth, backend, apply);
+            return self.visit_compact_columns(columns, backend, apply);
         }
-        for (step, column) in self.steps.iter().take(depth).enumerate() {
+        for (step, column) in columns {
             for (op_index, op) in column.iter().enumerate() {
                 apply(op).map_err(|message| ValidationError {
                     step,

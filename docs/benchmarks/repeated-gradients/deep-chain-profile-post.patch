@@ -1,0 +1,227 @@
+--- a/crates/quantsim_core/src/core/paired_site.rs
++++ b/crates/quantsim_core/src/core/paired_site.rs
+@@ -42,12 +42,16 @@
+         let start = Instant::now();
+         let result = operation();
+         let ns = start.elapsed().as_nanos();
++        record(stage, 1, ns);
++        result
++    }
++
++    pub fn record(stage: &'static str, calls: u64, ns: u128) {
+         STAGES.with_borrow_mut(|rows| {
+             let row = rows.entry((PHASE.get(), stage)).or_default();
+-            row.0 += 1;
++            row.0 += calls;
+             row.1 += ns;
+         });
+-        result
+     }
+
+     pub fn finish() {
+--- a/crates/quantsim_core/src/core/paired_site/reverse.rs
++++ b/crates/quantsim_core/src/core/paired_site/reverse.rs
+@@ -415,18 +415,23 @@
+         let energy = self.constant
+             + prof::timed("energy_overlap", || overlap::overlap_real(&ket, &dual)) / norm_squared;
+         prof::phase("reverse");
++        let mut environments = overlap::Environments::new(self.sites);
+         for step in self.steps.iter().rev() {
+             if inputs.is_empty() {
+                 break;
+             }
+             prof::timed(step.profile_stage(), || step.apply(&mut dual, params, true))?;
++            environments.invalidate(step);
+             if let Step::Rotations(gates) = step {
+-                let derivatives = prof::timed("rotation_group_derivatives", || {
+-                    overlap::ry_derivatives(&inputs.pop().unwrap(), &dual)
++                prof::timed("rotation_group_derivatives", || {
++                    environments.write_derivatives(
++                        &inputs.pop().unwrap(),
++                        &dual,
++                        gates,
++                        norm_squared,
++                        &mut gradient,
++                    )
+                 });
+-                for &(index, w) in gates {
+-                    gradient[index] = derivatives[w.site][w.bit] / norm_squared;
+-                }
+             }
+         }
+         prof::phase("evaluation");
+--- a/crates/quantsim_core/src/core/paired_site/reverse/overlap.rs
++++ b/crates/quantsim_core/src/core/paired_site/reverse/overlap.rs
+@@ -1,6 +1,7 @@
+-use crate::core::paired_site::{gradient_profile::timed, ColumnMps};
++use crate::core::paired_site::{gradient_profile as prof, ColumnMps};
+ use nalgebra::{DMatrix, DMatrixView, Dyn};
+ use num_complex::Complex64;
++use std::time::Instant;
+
+ type Matrix = DMatrix<Complex64>;
+
+@@ -26,38 +27,109 @@
+     left[(0, 0)].re
+ }
+
+-/// Contract 2 Re ⟨dual|(-iY/2)ᵦ|primal⟩ for both physical bits at every site.
+-/// All insertions share the unmodified overlap to their left and right.
+-pub(super) fn ry_derivatives(primal: &ColumnMps, dual: &ColumnMps) -> Vec<[f64; 2]> {
+-    debug_assert_eq!(primal.columns(), dual.columns());
+-    let ket_sites = primal.tensors();
+-    let bra_sites = dual.tensors();
+-    if ket_sites.len() == 1 {
+-        return vec![[0, 1].map(|bit| site_ry_derivative(&ket_sites[0], &bra_sites[0], bit))];
+-    }
+-    let mut suffixes = Vec::with_capacity(primal.columns());
+-    suffixes.push(Matrix::identity(1, 1));
+-    timed("suffix_sweep", || {
+-        for site in (1..primal.columns()).rev() {
+-            let right = suffixes.last().unwrap();
+-            let joined = &ket_sites[site] * right;
+-            suffixes.push(unfold(&joined) * unfold(&bra_sites[site]).adjoint());
+-        }
+-    });
+-
+-    let mut gradients = Vec::with_capacity(primal.columns());
+-    let mut left = Matrix::identity(1, 1);
+-    for (site, (ket, bra)) in ket_sites.iter().zip(bra_sites).enumerate() {
+-        let absorbed = timed("left_absorb", || absorb_left(&left, ket));
+-        let center = timed("center_product", || &absorbed * suffixes.pop().unwrap());
+-        timed("local_both_bits", || {
+-            gradients.push([0, 1].map(|bit| site_ry_derivative(&center, bra, bit)))
+-        });
+-        if site + 1 < primal.columns() {
+-            left = timed("left_update", || bra.ad_mul(&absorbed));
+-        }
+-    }
+-    gradients
++/// Mixed ket/bra contractions at cuts, measured in sites from either end.
++/// Between rotation checkpoints both states have crossed the same interval
++/// of gates. Products touching only unchanged tensors are bitwise reusable.
++pub(super) struct Environments {
++    sites: usize,
++    left: Vec<Matrix>,
++    right: Vec<Matrix>,
++}
++
++impl Environments {
++    pub(super) fn new(sites: usize) -> Self {
++        Self {
++            sites,
++            left: vec![Matrix::identity(1, 1)],
++            right: vec![Matrix::identity(1, 1)],
++        }
++    }
++
++    pub(super) fn invalidate(&mut self, step: &super::Step) {
++        use super::{Location, Step};
++        let (first, last) = match step {
++            Step::Rotations(gates) => site_range(gates),
++            Step::Unitary(Location::One(w), _, _) => (w.site, w.site),
++            Step::Unitary(Location::Rung(i), _, _) => (*i, *i),
++            // A leg update can move the MPS orthogonality center and refactor
++            // sites outside the two gate operands.
++            Step::LegCz(_) | Step::Unitary(Location::Leg(_), _, _) => (0, self.sites - 1),
++        };
++        self.left.truncate(first + 1);
++        self.right.truncate(self.sites - last);
++    }
++
++    pub(super) fn write_derivatives(
++        &mut self,
++        primal: &ColumnMps,
++        dual: &ColumnMps,
++        gates: &[(usize, super::Wire)],
++        norm_squared: f64,
++        gradient: &mut [f64],
++    ) {
++        let ket = primal.tensors();
++        let bra = dual.tensors();
++        if self.sites == 1 {
++            for &(slot, w) in gates {
++                gradient[slot] = site_ry_derivative(&ket[0], &bra[0], w.bit) / norm_squared;
++            }
++            return;
++        }
++        let (first, last) = site_range(gates);
++        let left = &mut self.left;
++        let right = &mut self.right;
++        let end = self.sites;
++        #[cfg(not(target_arch = "wasm32"))]
++        let parallel = last.saturating_sub(left.len() - 1) >= 4
++            && (end - first).saturating_sub(right.len()) >= 4
++            && rayon::current_num_threads() > 1;
++        let prefix_count = (last + 1).saturating_sub(left.len());
++        let suffix_count = (end - first).saturating_sub(right.len());
++        let mut prefix = || {
++            let start = Instant::now();
++            while left.len() <= last {
++                let i = left.len() - 1;
++                let absorbed = absorb_left(left.last().unwrap(), &ket[i]);
++                left.push(bra[i].ad_mul(&absorbed));
++            }
++            start.elapsed().as_nanos()
++        };
++        let mut suffix = || {
++            let start = Instant::now();
++            while right.len() < end - first {
++                let i = end - right.len();
++                let joined = &ket[i] * right.last().unwrap();
++                right.push(unfold(&joined) * unfold(&bra[i]).adjoint());
++            }
++            start.elapsed().as_nanos()
++        };
++        #[cfg(not(target_arch = "wasm32"))]
++        let (prefix_ns, suffix_ns) = if parallel {
++            prof::timed("parallel_join", || rayon::join(prefix, suffix))
++        } else {
++            prof::record("parallel_join", 0, 0);
++            (prefix(), suffix())
++        };
++        #[cfg(target_arch = "wasm32")]
++        let (prefix_ns, suffix_ns) = (prefix(), suffix());
++        prof::record("prefix_site_products", prefix_count as u64, prefix_ns);
++        prof::record("suffix_site_products", suffix_count as u64, suffix_ns);
++        for group in gates.chunk_by(|a, b| a.1.site == b.1.site) {
++            let i = group[0].1.site;
++            let center = prof::timed("local_center", || {
++                absorb_left(&left[i], &ket[i]) * &right[end - 1 - i]
++            });
++            for &(slot, w) in group {
++                gradient[slot] = site_ry_derivative(&center, &bra[i], w.bit) / norm_squared;
++            }
++        }
++    }
++}
++
++fn site_range(gates: &[(usize, super::Wire)]) -> (usize, usize) {
++    gates.iter().fold((usize::MAX, 0), |(min, max), (_, w)| {
++        (min.min(w.site), max.max(w.site))
++    })
+ }
+
+ /// Real overlap with the Ry generator inserted on a physical bit.
+@@ -106,7 +178,20 @@
+             .map(|(k, d)| (d.conj() * k).re)
+             .sum::<f64>();
+         assert!((overlap_real(&primal, &dual) - energy).abs() < 1e-13);
+-        for (wire, actual) in ry_derivatives(&primal, &dual).iter().flatten().enumerate() {
++        let gates: Vec<_> = (0..6)
++            .map(|q| {
++                (
++                    q,
++                    super::super::Wire {
++                        site: q / 2,
++                        bit: q % 2,
++                    },
++                )
++            })
++            .collect();
++        let mut g = vec![0.; 6];
++        Environments::new(3).write_derivatives(&primal, &dual, &gates, 1., &mut g);
++        for (wire, actual) in g.iter().enumerate() {
+             let mask = 1 << wire;
+             let expected = a
+                 .iter()

@@ -1,0 +1,87 @@
+--- a/crates/quantsim_core/src/core/pauli_response/contract/reachable.rs
++++ b/crates/quantsim_core/src/core/pauli_response/contract/reachable.rs
+@@ -1,4 +1,4 @@
+-//! Contract rotation factors in dependency order. A state assigns only
++//! Contract rotation factors in propagation order. A state assigns only
+ //! basis coordinates that still occur in future factors. Selection,
+ //! anticommutation and the phase increment determine each transition.
+ //! Restrictions apply to reachable assignments, independent of angles.
+@@ -7,37 +7,6 @@
+ 
+ const MAX_ENTRIES: usize = 1 << 14;
+ 
+-// Keep factors with connected selection dependencies together. The
+-// input constraint can still couple components, so all components
+-// share the same affine basis and the same accumulated states.
+-// Component order follows first appearance, preserving propagation
+-// order within a component. Each weight and phase then uses earlier
+-// selections and at most one new selection.
+-fn order(factors: &[[Bits; 3]]) -> Vec<usize> {
+-    fn root(parent: &mut [usize], mut i: usize) -> usize {
+-        while i != parent[i] {
+-            parent[i] = parent[parent[i]];
+-            i = parent[i];
+-        }
+-        i
+-    }
+-    let mut parent: Vec<_> = (0..factors.len()).collect();
+-    for (i, &[_, mut deps, z]) in factors.iter().enumerate() {
+-        deps.union(z);
+-        for j in deps.ones().filter(|&j| j != 0) {
+-            let a = root(&mut parent, i);
+-            let b = root(&mut parent, j - 1);
+-            parent[a.max(b)] = a.min(b);
+-        }
+-    }
+-    let mut perm: Vec<_> = (0..parent.len()).collect();
+-    for i in 0..parent.len() {
+-        parent[i] = root(&mut parent, i);
+-    }
+-    perm.sort_unstable_by_key(|&i| (parent[i], i));
+-    perm
+-}
+-
+ impl Tape {
+     pub(in super::super) fn reachable(
+         f: &Frame,
+@@ -45,15 +14,13 @@
+         basis: &[Bits],
+         zx: &[Bits],
+     ) -> Result<Self> {
+-        let mut factors = Vec::with_capacity(f.anti.len());
++        let mut forms = Vec::with_capacity(3 * f.anti.len());
+         let mut past = Bits::unit(0);
+         for (k, &a) in f.anti.iter().enumerate() {
+             let j = k + 1;
+-            factors.push([Bits::unit(j), a, zx[j].and(past)]);
++            forms.extend([Bits::unit(j), a, zx[j].and(past)]);
+             past.set(j);
+         }
+-        let perm = order(&factors);
+-        let mut forms: Vec<_> = perm.iter().flat_map(|&i| factors[i]).collect();
+         let basis = span::reduce(&forms, basis);
+         let mut future = vec![Bits::unit(0); f.anti.len() + 1];
+         // Project onto affine coordinates, bit zero is the constant.
+@@ -75,7 +42,8 @@
+         let mut cache = Box::new([0; 1 << CACHE_BITS]);
+         let mut states = vec![(Bits::unit(0), Term::new(1, f.phase(0)))];
+         let mut next = Vec::new();
+-        for (k, &[s, a, z]) in forms.as_chunks::<3>().0.iter().enumerate() {
++        for (k, forms) in forms.chunks_exact(3).enumerate() {
++            let (s, a, z) = (forms[0], forms[1], forms[2]);
+             // Each new coordinate starts at a distinct selection bit.
+             // The other two forms depend on earlier selections only.
+             let mut start = s;
+@@ -85,9 +53,9 @@
+             }
+             seen.union(start);
+             let branches = if start.empty() { 1 } else { 2 };
+-            let sin = Term::new(t.push(Op::Trig(perm[k], true)), 0);
+-            let cos = Term::new(t.push(Op::Trig(perm[k], false)), 0);
+-            let phase = 1 + f.phase(perm[k] + 1);
++            let sin = Term::new(t.push(Op::Trig(k, true)), 0);
++            let cos = Term::new(t.push(Op::Trig(k, false)), 0);
++            let phase = 1 + f.phase(k + 1);
+             t.work += states.len() * branches;
+             if t.work > MAX_WORK {
+                 return Err(LIMIT);

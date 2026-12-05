@@ -1,0 +1,10 @@
+--- a/crates/quantsim_core/src/core/pauli_response/contract.rs
++++ b/crates/quantsim_core/src/core/pauli_response/contract.rs
+@@ -240,6 +240,7 @@
+             });
+         }
+         assert!(!odd[t.result]);
++        eprintln!("{} {}", odd.len(), odd.iter().filter(|x| **x).count());
+         Ok(t)
+     }
+ 

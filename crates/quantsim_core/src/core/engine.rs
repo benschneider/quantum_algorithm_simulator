@@ -386,6 +386,18 @@ impl QuantumState {
         stride: usize,
         visit: impl Fn(usize, &mut [T], &mut [T]) + Sync,
     ) {
+        Self::visit_pair_spans(values, stride, 1, visit);
+    }
+
+    // Keep aligned spans of min_span entries together when the caller
+    // permutes the high slice within each span. Both sizes are powers of two.
+    pub(super) fn visit_pair_spans<T: Send>(
+        values: &mut [T],
+        stride: usize,
+        min_span: usize,
+        visit: impl Fn(usize, &mut [T], &mut [T]) + Sync,
+    ) {
+        debug_assert!(min_span.is_power_of_two() && min_span <= stride);
         let block_len = 2 * stride;
         let blocks = |base, slab: &mut [T]| {
             for (i, block) in slab.chunks_exact_mut(block_len).enumerate() {
@@ -411,11 +423,12 @@ impl QuantumState {
                     .enumerate()
                     .for_each(|(i, block)| {
                         let (zero, one) = block.split_at_mut(stride);
-                        zero.par_chunks_mut(PARALLEL_GRAIN)
-                            .zip(one.par_chunks_mut(PARALLEL_GRAIN))
+                        let grain = PARALLEL_GRAIN.max(min_span);
+                        zero.par_chunks_mut(grain)
+                            .zip(one.par_chunks_mut(grain))
                             .enumerate()
                             .for_each(|(j, (zero, one))| {
-                                visit(i * block_len + j * PARALLEL_GRAIN, zero, one)
+                                visit(i * block_len + j * grain, zero, one)
                             });
                     });
             }

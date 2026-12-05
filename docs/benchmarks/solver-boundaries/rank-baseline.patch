@@ -1,0 +1,206 @@
+--- a/crates/quantsim_core/examples/sycamore_mps/chain.rs
++++ b/crates/quantsim_core/examples/sycamore_mps/chain.rs
+@@ -230,19 +230,7 @@
+         bit: usize,
+         gate: &DMatrix<Complex64>,
+     ) -> Result<(), &'static str> {
+-        self.apply_leg_with_limit(column, bit, gate, usize::MAX)
+-    }
+-
+-    // A speculative caller discards the whole trial on rejection. Keep
+-    // this separate from cut_caps, which requests Schmidt truncation.
+-    pub(super) fn apply_leg_with_limit(
+-        &mut self,
+-        column: usize,
+-        bit: usize,
+-        gate: &DMatrix<Complex64>,
+-        rank_limit: usize,
+-    ) -> Result<(), &'static str> {
+-        self.apply_legs(column, &[(bit, gate)], rank_limit)
++        self.apply_legs(column, &[(bit, gate)])
+     }
+ 
+     /// Apply both horizontal gates across a cut before a single factorization.
+@@ -253,7 +241,7 @@
+         top: &DMatrix<Complex64>,
+         bottom: &DMatrix<Complex64>,
+     ) -> Result<(), &'static str> {
+-        self.apply_legs(column, &[(0, top), (1, bottom)], usize::MAX)
++        self.apply_legs(column, &[(0, top), (1, bottom)])
+     }
+ 
+     /// Apply a CZ across a leg and leave the orthogonality center on the left.
+@@ -298,7 +286,7 @@
+             mut r,
+             permutation,
+             discarded,
+-        } = retained_pivoted_qr(core.adjoint(), PHYSICAL * left.max(right), usize::MAX)?;
++        } = retained_pivoted_qr(core.adjoint(), PHYSICAL * left.max(right))?;
+         let rank = q.ncols();
+         permutation.inv_permute_columns(&mut r);
+         let mut center = DMatrix::zeros(4 * left, rank);
+@@ -322,7 +310,6 @@
+         &mut self,
+         column: usize,
+         gates: &[(usize, &DMatrix<Complex64>)],
+-        rank_limit: usize,
+     ) -> Result<(), &'static str> {
+         assert!(column < self.sites.len() - 1);
+         assert!(gates
+@@ -341,7 +328,7 @@
+             mut r,
+             permutation,
+             mut discarded,
+-        } = retained_pivoted_qr(pair, dim, rank_limit)?;
++        } = retained_pivoted_qr(pair, dim)?;
+         let rank = q.ncols();
+         let cap = self.cut_caps[column];
+         let mut center = if rank > cap {
+@@ -488,61 +475,26 @@
+ #[cfg(not(target_arch = "wasm32"))]
+ const QR_PARALLEL_AREA: usize = 12_288;
+ 
+-// A rank-k approximation captures at most k * ||A||_2^2 of the
+-// squared Frobenius norm. Bound ||A||_2^2 by ||A||_1 * ||A||_inf,
+-// using |re| + |im| as an upper bound on each complex modulus.
+-// Decline only when even the best rank-limit approximation would lose
+-// over half the weight. This large margin separates the test from the
+-// QR roundoff cutoff. Inconclusive cases still use the ordinary QR.
+-fn exceeds_rank_by_mass(a: &DMatrix<Complex64>, limit: usize) -> bool {
+-    let twice = limit.saturating_mul(2);
+-    if a.nrows().min(a.ncols()) <= twice {
+-        return false;
+-    }
+-    let mut rows = vec![0.; a.nrows()];
+-    let mut largest_col = 0f64;
+-    let mut mass = 0.;
+-    for col in a.as_slice().chunks_exact(a.nrows()) {
+-        let mut sum = 0.;
+-        for (z, row) in col.iter().zip(&mut rows) {
+-            let x = z.norm1();
+-            sum += x;
+-            *row += x;
+-            mass += z.norm_sqr();
+-        }
+-        largest_col = largest_col.max(sum);
+-    }
+-    let bound = largest_col * rows.into_iter().fold(0., f64::max);
+-    mass.is_normal() && bound.is_normal() && mass > twice as f64 * bound
+-}
+-
+-/// Once the mass check passes, measure the trailing residual with full QR
+-/// and materialize only the Q columns needed for an admissible bond.
++/// Factor the whole matrix to measure the trailing residual, then materialize
++/// just the columns of Q that contribute to the retained bond.
+ fn retained_pivoted_qr(
+     packed: DMatrix<Complex64>,
+     cutoff_dimension: usize,
+-    rank_limit: usize,
+ ) -> Result<RetainedQr, &'static str> {
+-    if exceeds_rank_by_mass(&packed, rank_limit) {
+-        return Err("retained bond exceeds speculative limit");
+-    }
+     #[cfg(not(target_arch = "wasm32"))]
+     if packed.len() >= QR_PARALLEL_AREA {
+         let workers = rayon::current_num_threads();
+         if workers > 1 {
+             // Enter the pool once for the whole sequence of dependent pivots.
+-            return rayon::scope(|_| {
+-                retained_qr_inner(packed, cutoff_dimension, rank_limit, workers)
+-            });
++            return rayon::scope(|_| retained_qr_inner(packed, cutoff_dimension, workers));
+         }
+     }
+-    retained_qr_inner(packed, cutoff_dimension, rank_limit, 1)
++    retained_qr_inner(packed, cutoff_dimension, 1)
+ }
+ 
+ fn retained_qr_inner(
+     mut packed: DMatrix<Complex64>,
+     cutoff_dimension: usize,
+-    rank_limit: usize,
+     workers: usize,
+ ) -> Result<RetainedQr, &'static str> {
+     let width = packed.nrows().min(packed.ncols());
+@@ -568,9 +520,6 @@
+     let mut r = packed.rows(0, width).upper_triangle();
+     r.set_partial_diagonal(diagonal.iter().map(|z| Complex64::from(z.norm())));
+     let (rank, discarded) = roundoff_rank(&r, cutoff_dimension)?;
+-    if rank > rank_limit {
+-        return Err("retained bond exceeds speculative limit");
+-    }
+     let mut q = DMatrix::identity(packed.nrows(), rank);
+     // Reflectors starting below row rank leave the leading identity columns fixed.
+     let rows = q.nrows();
+@@ -794,28 +743,6 @@
+     }
+ 
+     #[test]
+-    fn mass_bound_only_declines_well_separated_rank_overflow() {
+-        for rank in [32, 64, 65, 128, 129, 192] {
+-            let a = DMatrix::from_fn(192, 192, |i, j| {
+-                if j < rank && i == (j * 5) % 192 {
+-                    Complex64::I
+-                } else {
+-                    Complex64::ZERO
+-                }
+-            });
+-            assert_eq!(exceeds_rank_by_mass(&a, 64), rank > 128);
+-            assert!(!exceeds_rank_by_mass(&a, usize::MAX));
+-            let full = retained_pivoted_qr(a.clone(), 192, usize::MAX).unwrap();
+-            assert_eq!(full.q.ncols(), rank);
+-            assert_eq!(retained_pivoted_qr(a, 192, 64).is_ok(), rank <= 64);
+-        }
+-        for x in [f64::NAN, f64::INFINITY, f64::MAX, f64::from_bits(1), 0.] {
+-            let a = DMatrix::from_diagonal_element(9, 9, Complex64::from(x));
+-            assert!(!exceeds_rank_by_mass(&a, 3));
+-        }
+-    }
+-
+-    #[test]
+     fn retained_q_matches_full_pivoted_qr_for_complex_rectangular_inputs() {
+         for (rows, cols, rank) in [
+             (1, 1, 1),
+@@ -825,7 +752,6 @@
+             (9, 5, 5),
+             (128, 144, 32),
+             (144, 128, 32),
+-            (160, 144, 64),
+         ] {
+             let matrix = DMatrix::from_fn(rows, cols, |i, j| {
+                 let k = j % rank;
+@@ -841,8 +767,7 @@
+             let (full_q, full_r, perm) = matrix.clone().col_piv_qr().unpack();
+             let (expected_rank, lost) = roundoff_rank(&full_r, dim).unwrap();
+             assert_eq!(expected_rank, rank);
+-            assert!(retained_pivoted_qr(matrix.clone(), dim, rank - 1).is_err());
+-            let kept = retained_pivoted_qr(matrix, dim, rank).unwrap();
++            let kept = retained_pivoted_qr(matrix, dim).unwrap();
+             assert_eq!(kept.discarded, lost);
+             assert_eq!(kept.q, full_q.columns(0, rank));
+             assert_eq!(kept.r, full_r.rows(0, rank));
+@@ -852,7 +777,7 @@
+             kept.permutation.inv_permute_columns(&mut actual);
+             assert_eq!(actual, expected);
+         }
+-        assert!(retained_pivoted_qr(DMatrix::zeros(3, 4), 4, usize::MAX).is_err());
++        assert!(retained_pivoted_qr(DMatrix::zeros(3, 4), 4).is_err());
+     }
+ 
+     #[test]
+--- a/crates/quantsim_core/src/core/paired_site/linear.rs
++++ b/crates/quantsim_core/src/core/paired_site/linear.rs
+@@ -231,9 +231,10 @@
+         let before = pair_entries(state);
+         // All incoming bonds are <= 64, so this uncapped QR operates on at
+         // most a 256 x 256 matrix. Never truncate a rank to satisfy the budget.
+-        state
+-            .apply_leg_with_limit(site, bit, matrix, 1 << MAX_BOND_LOG2)
+-            .ok()?;
++        state.apply_leg(site, bit, matrix).ok()?;
++        if state.tensors()[site].ncols() > 1 << MAX_BOND_LOG2 {
++            return None;
++        }
+         *entries = *entries - before + pair_entries(state);
+         if *entries > max_entries {
+             // Moving the center can also shrink bonds outside this pair.

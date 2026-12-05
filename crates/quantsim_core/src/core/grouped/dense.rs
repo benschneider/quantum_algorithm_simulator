@@ -1,15 +1,51 @@
-//! Native in-place updates for common gates on a large dense factor.
-use super::ordered_norm;
+//! In-place pair updates for common gates on a joined factor.
 use super::{Factor, FactorState, Gate, Operation};
 use nalgebra::DMatrix;
 use num_complex::{Complex32, Complex64};
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use super::ordered_norm::GateTiles;
+#[cfg(target_arch = "wasm32")]
+pub(super) type GateTiles = ();
+
+// POSITIVE_ZEROS requires a leading +0 in each native output component.
+// Adding or subtracting a second rounded product preserves that zero sign.
+pub(super) fn update_pairs_and_sum<const POSITIVE_ZEROS: bool>(
+    values: &mut [Complex64],
+    stride: usize,
+    min_span: usize,
+    _tiles: &mut GateTiles,
+    update: impl Fn(usize, &mut [Complex64], &mut [Complex64]) + Sync,
+) -> f64 {
+    #[cfg(not(target_arch = "wasm32"))]
+    if _tiles.use_ordered_pairs(values.len()) {
+        let restore = !POSITIVE_ZEROS && values.len() < 1 << super::DENSE_FACTOR_WIRES;
+        return super::ordered_norm::update_pairs(
+            values, stride, min_span, _tiles, restore, update,
+        );
+    }
+    serial_pairs::<POSITIVE_ZEROS>(values, stride, min_span, update)
+}
+
+// Isolating the serial traversal keeps its code generation independent
+// of the extra scheduling branch (see the early-pool comparison).
+#[cfg_attr(not(target_arch = "wasm32"), inline(never))]
+fn serial_pairs<const POSITIVE_ZEROS: bool>(
+    values: &mut [Complex64],
+    stride: usize,
+    min_span: usize,
+    update: impl Fn(usize, &mut [Complex64], &mut [Complex64]) + Sync,
+) -> f64 {
+    crate::core::engine::QuantumState::visit_pair_spans(values, stride, min_span, update);
+    super::mass::pair_sum::<POSITIVE_ZEROS>(values)
+}
+
 // Take the previous gate's rounded division at the load for this gate.
-fn rotate_pairs(
-    lo: &mut [Complex64],
-    hi: &mut [Complex64],
+pub(super) fn rotate_pairs<V: Copy + std::ops::Div<f64, Output = V>>(
+    lo: &mut [V],
+    hi: &mut [V],
     norm: f64,
-    rotate: impl Fn(Complex64, Complex64) -> (Complex64, Complex64),
+    rotate: impl Fn(V, V) -> (V, V),
 ) {
     if norm == 1.0 {
         for (a, b) in lo.iter_mut().zip(hi) {
@@ -22,7 +58,14 @@ fn rotate_pairs(
     }
 }
 
-fn controlled_run(lo: &mut [Complex64], hi: &mut [Complex64], active: bool, norm: f64) {
+// Short control spans occur inside the innermost pair loop.
+#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+fn controlled_run<V: Copy + std::ops::Div<f64, Output = V>>(
+    lo: &mut [V],
+    hi: &mut [V],
+    active: bool,
+    norm: f64,
+) {
     if norm == 1.0 {
         if active {
             lo.swap_with_slice(hi);
@@ -34,13 +77,69 @@ fn controlled_run(lo: &mut [Complex64], hi: &mut [Complex64], active: bool, norm
     }
 }
 
+use std::ops::{Add, Div, Mul, Sub};
+pub(super) trait Pair:
+    Copy
+    + Default
+    + Div<f64, Output = Self>
+    + Mul<f64, Output = Self>
+    + Add<Output = Self>
+    + Sub<Output = Self>
+{
+}
+impl Pair for Complex64 {}
+#[cfg(not(target_arch = "wasm32"))]
+impl Pair for f64 {}
+pub(super) fn cx<V: Pair>(
+    mask: usize,
+    input_norm: f64,
+) -> impl Fn(usize, &mut [V], &mut [V]) + Sync {
+    move |base, lo, hi| {
+        if lo.len() <= mask {
+            controlled_run(lo, hi, base & mask != 0, input_norm);
+        } else {
+            for (a, b) in lo
+                .chunks_exact_mut(2 * mask)
+                .zip(hi.chunks_exact_mut(2 * mask))
+            {
+                let (off_a, on_a) = a.split_at_mut(mask);
+                let (off_b, on_b) = b.split_at_mut(mask);
+                controlled_run(off_a, off_b, false, input_norm);
+                controlled_run(on_a, on_b, true, input_norm);
+            }
+        }
+    }
+}
+pub(super) fn hadamard<V: Pair>(
+    c: f64,
+    input_norm: f64,
+) -> impl Fn(usize, &mut [V], &mut [V]) + Sync {
+    move |_, lo, hi| {
+        rotate_pairs(lo, hi, input_norm, |a, b| {
+            // Round the products before adding, including the signed zero
+            // from the registry matrix's dot-product accumulator.
+            let left = V::default() + a * c;
+            let right = b * c;
+            (left + right, left - right)
+        });
+    }
+}
+pub(super) fn ry<V: Pair>(
+    c: f64,
+    s: f64,
+    input_norm: f64,
+) -> impl Fn(usize, &mut [V], &mut [V]) + Sync {
+    move |_, lo, hi| {
+        rotate_pairs(lo, hi, input_norm, |a, b| (a * c - b * s, a * s + b * c));
+    }
+}
 impl Factor {
     pub(super) fn apply_dense_pairs(
         &mut self,
         op: &Operation,
         matrix: &DMatrix<Complex32>,
         input_norm: f64,
-        tiles: &mut ordered_norm::GateTiles,
+        tiles: &mut GateTiles,
     ) -> Option<f64> {
         let (target, control) = super::dense_pair_operands(op)?;
         let target = self.local_bit(target);
@@ -50,40 +149,16 @@ impl Factor {
         };
         let stride = 1 << target;
         let squared_norm = if let Some(control) = control {
-            let mask = 1 << control;
-            ordered_norm::update_pairs_and_sum(values, stride, tiles, |base, lo, hi| {
-                if lo.len() <= mask {
-                    controlled_run(lo, hi, base & mask != 0, input_norm);
-                } else {
-                    for (a, b) in lo
-                        .chunks_exact_mut(2 * mask)
-                        .zip(hi.chunks_exact_mut(2 * mask))
-                    {
-                        let (off_a, on_a) = a.split_at_mut(mask);
-                        let (off_b, on_b) = b.split_at_mut(mask);
-                        controlled_run(off_a, off_b, false, input_norm);
-                        controlled_run(on_a, on_b, true, input_norm);
-                    }
-                }
-            })
+            update_pairs_and_sum::<false>(values, stride, 1, tiles, cx(1 << control, input_norm))
         } else {
-            // Preserve the rounded coefficients supplied by the gate registry.
             let c = f64::from(matrix[(0, 0)].re);
             if op.id == Gate::H {
-                ordered_norm::update_pairs_and_sum(values, stride, tiles, |_, lo, hi| {
-                    rotate_pairs(lo, hi, input_norm, |a, b| {
-                        // Round the products before adding, including the signed zero
-                        // from the registry matrix's dot-product accumulator.
-                        let left = Complex64::ZERO + a * c;
-                        let right = b * c;
-                        (left + right, left - right)
-                    });
-                })
+                update_pairs_and_sum::<true>(values, stride, 1, tiles, hadamard(c, input_norm))
             } else if op.id == Gate::Rz {
                 let low = Complex64::new(c, f64::from(matrix[(0, 0)].im));
                 let high =
                     Complex64::new(f64::from(matrix[(1, 1)].re), f64::from(matrix[(1, 1)].im));
-                ordered_norm::update_pairs_and_sum(values, stride, tiles, |_, lo, hi| {
+                update_pairs_and_sum::<true>(values, stride, 1, tiles, |_, lo, hi| {
                     rotate_pairs(lo, hi, input_norm, |a, b| {
                         // The matrix accumulator starts at +0; retain its signed zeros.
                         (Complex64::ZERO + low * a, Complex64::ZERO + high * b)
@@ -91,7 +166,7 @@ impl Factor {
                 })
             } else if op.id == Gate::Rx {
                 let s = f64::from(matrix[(0, 1)].im);
-                ordered_norm::update_pairs_and_sum(values, stride, tiles, |_, lo, hi| {
+                update_pairs_and_sum::<false>(values, stride, 1, tiles, |_, lo, hi| {
                     rotate_pairs(lo, hi, input_norm, |a, b| {
                         (
                             Complex64::new(c * a.re - s * b.im, c * a.im + s * b.re),
@@ -101,20 +176,70 @@ impl Factor {
                 })
             } else {
                 let s = f64::from(matrix[(1, 0)].re);
-                ordered_norm::update_pairs_and_sum(values, stride, tiles, |_, lo, hi| {
-                    rotate_pairs(lo, hi, input_norm, |a, b| (a * c - b * s, a * s + b * c));
-                })
+                update_pairs_and_sum::<false>(values, stride, 1, tiles, ry(c, s, input_norm))
             }
         };
         Some(squared_norm)
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
     use crate::core::gates::registry::GateRegistry;
     use crate::types::GateMatrix;
+
+    #[test]
+    fn matrix_origin_zero_signs_survive_small_pair_norms() {
+        let registry = GateRegistry::new_with_standard_gates();
+        let tiny = f64::from_bits(1);
+        let input = [-0.0, 0.0, tiny, -tiny, 0.125, -0.125, 0.375, -0.375];
+        for width in [6, 10, 15] {
+            for gate in [Gate::H, Gate::Rz, Gate::Rx, Gate::Ry, Gate::CX] {
+                let mut op = Operation::new(gate, vec![0], vec![]);
+                if op.id == Gate::CX {
+                    op.qubits.push(width - 1);
+                }
+                if matches!(op.id, Gate::Rx | Gate::Ry | Gate::Rz) {
+                    op.params.push(crate::types::Param::Scalar(-4.25));
+                }
+                let Some(GateMatrix::BigEndian(matrix)) =
+                    registry.eval(&op.id, &op.params, &op.qubits)
+                else {
+                    panic!()
+                };
+                for divisor in [1., 2.5] {
+                    let values: Vec<_> = (0..1usize << width)
+                        .map(|i| Complex64::new(input[i % 8], input[(i / 8 + i) % 8]))
+                        .collect();
+                    let mut tested = Factor {
+                        order: 0,
+                        wires: (0..width).collect(),
+                        state: FactorState::Group(values),
+                    };
+                    let mut expected = tested.clone();
+                    if let FactorState::Group(v) = &mut expected.state {
+                        for x in v {
+                            *x /= divisor;
+                        }
+                    }
+                    expected.apply_matrix_entries(&op, &matrix);
+                    let sum = tested
+                        .apply_dense_pairs(&op, &matrix, divisor, &mut Default::default())
+                        .unwrap();
+                    let mut want = 0.;
+                    for (x, y) in tested.amplitudes().iter().zip(expected.amplitudes()) {
+                        assert_eq!(
+                            (x.re.to_bits(), x.im.to_bits()),
+                            (y.re.to_bits(), y.im.to_bits())
+                        );
+                        want += y.norm_sqr();
+                    }
+                    assert_eq!(sum.to_bits(), want.to_bits());
+                }
+            }
+        }
+    }
 
     #[test]
     fn parallel_cx_norm_matches_address_order_for_low_and_high_strides() {
@@ -250,8 +375,14 @@ mod tests {
     }
 
     #[test]
-    fn large_factor_pairs_match_matrix_execution_in_permuted_wire_order() {
-        let n = super::super::DENSE_FACTOR_WIRES;
+    fn pairs_match_matrix_execution_in_permuted_wire_order() {
+        for n in [12, super::super::DENSE_FACTOR_WIRES] {
+            check_pairs(n);
+        }
+    }
+
+    fn check_pairs(n: usize) {
+        let last = n as u32 - 1;
         let mut factor = Factor {
             order: 0,
             wires: (0..n as u32).rev().collect(),
@@ -278,9 +409,9 @@ mod tests {
             Operation::new(Gate::Rz, vec![7], vec![-0.37]),
             Operation::new(Gate::H, vec![7], vec![]),
             Operation::new(Gate::Rx, vec![0], vec![-1.1]),
-            Operation::new(Gate::Ry, vec![15], vec![0.25]),
-            Operation::new(Gate::CX, vec![15, 0], vec![]),
-            Operation::new(Gate::CX, vec![0, 15], vec![]),
+            Operation::new(Gate::Ry, vec![last], vec![0.25]),
+            Operation::new(Gate::CX, vec![last, 0], vec![]),
+            Operation::new(Gate::CX, vec![0, last], vec![]),
             Operation::new(Gate::CX, vec![1, 0], vec![]),
             Operation::new(Gate::CX, vec![10, 6], vec![]),
         ] {
@@ -298,9 +429,9 @@ mod tests {
                 let FactorState::Group(values) = &mut factor.state else {
                     unreachable!()
                 };
-                Factor::divide_large_group(values, norm);
+                Factor::divide_group(values, norm);
             }
-            if matches!(op.id, Gate::H | Gate::Rz) {
+            if n < super::super::DENSE_FACTOR_WIRES || matches!(op.id, Gate::H | Gate::Rz) {
                 for (a, b) in factor.amplitudes().iter().zip(reference.amplitudes()) {
                     assert_eq!(
                         (a.re.to_bits(), a.im.to_bits()),

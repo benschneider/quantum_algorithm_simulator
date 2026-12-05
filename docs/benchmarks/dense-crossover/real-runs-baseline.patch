@@ -1,0 +1,550 @@
+--- a/crates/quantsim_core/src/core/grouped.rs
++++ b/crates/quantsim_core/src/core/grouped.rs
+@@ -33,8 +33,6 @@
+ mod phase_update;
+ mod readout;
+ mod real_rows;
+-#[cfg(not(target_arch = "wasm32"))]
+-mod real_run;
+ mod rejoin;
+ mod schedule;
+ mod split;
+@@ -121,8 +119,6 @@
+ 
+ #[derive(Default)]
+ struct EvolutionScratch {
+-    #[cfg(not(target_arch = "wasm32"))]
+-    real: real_run::Run,
+     division: Option<(usize, f64)>,
+     tiles: dense::GateTiles,
+ }
+@@ -404,8 +400,6 @@
+             }
+             return Err(e);
+         }
+-        #[cfg(not(target_arch = "wasm32"))]
+-        scratch.real.finish(&mut state);
+         state.take_input_norm(&mut scratch.division, None);
+         // swap_remove keeps gate updates local. Restore append order once for
+         // floating-point products, support queries and the public seeded sampler.
+@@ -554,14 +548,6 @@
+         scratch: &mut EvolutionScratch,
+     ) -> Result<(), String> {
+         let param = grouped_gate_parameter(op, registry)?;
+-        #[cfg(not(target_arch = "wasm32"))]
+-        if scratch
+-            .real
+-            .apply(self, op, registry, &mut scratch.division)?
+-        {
+-            return Ok(());
+-        }
+-
+         if let Some(kind) = phase_update::PhaseKind::of(&op.id) {
+             self.take_input_norm(&mut scratch.division, None);
+             let (weight, clifford) = kind.weight(param);
+--- a/crates/quantsim_core/src/core/grouped/dense.rs
++++ b/crates/quantsim_core/src/core/grouped/dense.rs
+@@ -24,11 +24,11 @@
+ }
+ 
+ // Take the previous gate's rounded division at the load for this gate.
+-pub(super) fn rotate_pairs<V: Copy + std::ops::Div<f64, Output = V>>(
+-    lo: &mut [V],
+-    hi: &mut [V],
++pub(super) fn rotate_pairs(
++    lo: &mut [Complex64],
++    hi: &mut [Complex64],
+     norm: f64,
+-    rotate: impl Fn(V, V) -> (V, V),
++    rotate: impl Fn(Complex64, Complex64) -> (Complex64, Complex64),
+ ) {
+     if norm == 1.0 {
+         for (a, b) in lo.iter_mut().zip(hi) {
+@@ -43,12 +43,7 @@
+ 
+ // Short control spans occur inside the innermost pair loop.
+ #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+-fn controlled_run<V: Copy + std::ops::Div<f64, Output = V>>(
+-    lo: &mut [V],
+-    hi: &mut [V],
+-    active: bool,
+-    norm: f64,
+-) {
++fn controlled_run(lo: &mut [Complex64], hi: &mut [Complex64], active: bool, norm: f64) {
+     if norm == 1.0 {
+         if active {
+             lo.swap_with_slice(hi);
+@@ -60,62 +55,6 @@
+     }
+ }
+ 
+-use std::ops::{Add, Div, Mul, Sub};
+-pub(super) trait Pair:
+-    Copy
+-    + Default
+-    + Div<f64, Output = Self>
+-    + Mul<f64, Output = Self>
+-    + Add<Output = Self>
+-    + Sub<Output = Self>
+-{
+-}
+-impl Pair for Complex64 {}
+-#[cfg(not(target_arch = "wasm32"))]
+-impl Pair for f64 {}
+-pub(super) fn cx<V: Pair>(
+-    mask: usize,
+-    input_norm: f64,
+-) -> impl Fn(usize, &mut [V], &mut [V]) + Sync {
+-    move |base, lo, hi| {
+-        if lo.len() <= mask {
+-            controlled_run(lo, hi, base & mask != 0, input_norm);
+-        } else {
+-            for (a, b) in lo
+-                .chunks_exact_mut(2 * mask)
+-                .zip(hi.chunks_exact_mut(2 * mask))
+-            {
+-                let (off_a, on_a) = a.split_at_mut(mask);
+-                let (off_b, on_b) = b.split_at_mut(mask);
+-                controlled_run(off_a, off_b, false, input_norm);
+-                controlled_run(on_a, on_b, true, input_norm);
+-            }
+-        }
+-    }
+-}
+-pub(super) fn hadamard<V: Pair>(
+-    c: f64,
+-    input_norm: f64,
+-) -> impl Fn(usize, &mut [V], &mut [V]) + Sync {
+-    move |_, lo, hi| {
+-        rotate_pairs(lo, hi, input_norm, |a, b| {
+-            // Round the products before adding, including the signed zero
+-            // from the registry matrix's dot-product accumulator.
+-            let left = V::default() + a * c;
+-            let right = b * c;
+-            (left + right, left - right)
+-        });
+-    }
+-}
+-pub(super) fn ry<V: Pair>(
+-    c: f64,
+-    s: f64,
+-    input_norm: f64,
+-) -> impl Fn(usize, &mut [V], &mut [V]) + Sync {
+-    move |_, lo, hi| {
+-        rotate_pairs(lo, hi, input_norm, |a, b| (a * c - b * s, a * s + b * c));
+-    }
+-}
+ impl Factor {
+     pub(super) fn apply_dense_pairs(
+         &mut self,
+@@ -132,11 +71,35 @@
+         };
+         let stride = 1 << target;
+         let squared_norm = if let Some(control) = control {
+-            update_pairs_and_sum(values, stride, 1, tiles, cx(1 << control, input_norm))
++            let mask = 1 << control;
++            update_pairs_and_sum(values, stride, 1, tiles, |base, lo, hi| {
++                if lo.len() <= mask {
++                    controlled_run(lo, hi, base & mask != 0, input_norm);
++                } else {
++                    for (a, b) in lo
++                        .chunks_exact_mut(2 * mask)
++                        .zip(hi.chunks_exact_mut(2 * mask))
++                    {
++                        let (off_a, on_a) = a.split_at_mut(mask);
++                        let (off_b, on_b) = b.split_at_mut(mask);
++                        controlled_run(off_a, off_b, false, input_norm);
++                        controlled_run(on_a, on_b, true, input_norm);
++                    }
++                }
++            })
+         } else {
++            // Preserve the rounded coefficients supplied by the gate registry.
+             let c = f64::from(matrix[(0, 0)].re);
+             if op.id == Gate::H {
+-                update_pairs_and_sum(values, stride, 1, tiles, hadamard(c, input_norm))
++                update_pairs_and_sum(values, stride, 1, tiles, |_, lo, hi| {
++                    rotate_pairs(lo, hi, input_norm, |a, b| {
++                        // Round the products before adding, including the signed zero
++                        // from the registry matrix's dot-product accumulator.
++                        let left = Complex64::ZERO + a * c;
++                        let right = b * c;
++                        (left + right, left - right)
++                    });
++                })
+             } else if op.id == Gate::Rz {
+                 let low = Complex64::new(c, f64::from(matrix[(0, 0)].im));
+                 let high =
+@@ -159,7 +122,9 @@
+                 })
+             } else {
+                 let s = f64::from(matrix[(1, 0)].re);
+-                update_pairs_and_sum(values, stride, 1, tiles, ry(c, s, input_norm))
++                update_pairs_and_sum(values, stride, 1, tiles, |_, lo, hi| {
++                    rotate_pairs(lo, hi, input_norm, |a, b| (a * c - b * s, a * s + b * c));
++                })
+             }
+         };
+         Some(squared_norm)
+--- a/crates/quantsim_core/src/core/grouped/mass.rs
++++ b/crates/quantsim_core/src/core/grouped/mass.rs
+@@ -111,33 +111,8 @@
+ }
+ 
+ fn sum_blocks<const CANONICALIZE: bool, const BLOCK: usize>(
+-    sum: f64,
++    mut sum: f64,
+     values: &mut [Complex64],
+-) -> f64 {
+-    sum_by::<_, BLOCK>(
+-        sum,
+-        values,
+-        term::<CANONICALIZE>,
+-        terms::<CANONICALIZE>,
+-        |z| z.norm_sqr(),
+-    )
+-}
+-
+-#[cfg(not(target_arch = "wasm32"))]
+-pub(super) fn real_sum(values: &mut [f64]) -> f64 {
+-    fn square(x: &mut f64) -> f64 {
+-        *x += 0.0;
+-        *x * *x
+-    }
+-    sum_by::<_, 32>(0.0, values, square, |v| v.each_mut().map(square), |x| x * x)
+-}
+-
+-fn sum_by<T, const BLOCK: usize>(
+-    mut sum: f64,
+-    values: &mut [T],
+-    term: impl Fn(&mut T) -> f64,
+-    terms: impl Fn(&mut [T; LANES]) -> [f64; LANES],
+-    stored: impl Fn(&T) -> f64,
+ ) -> f64 {
+     const { assert!(BLOCK > 0 && BLOCK.is_multiple_of(LANES)) };
+     let (blocks, tail) = values.as_chunks_mut::<BLOCK>();
+@@ -146,21 +121,28 @@
+     let mut base = sum.to_bits() & !FRACTION;
+     for block in blocks {
+         if base == 0 || base >= f64::INFINITY.to_bits() {
+-            sum = block.iter_mut().fold(sum, |s, z| s + term(z));
++            sum = block
++                .iter_mut()
++                .fold(sum, |s, z| s + term::<CANONICALIZE>(z));
+             base = sum.to_bits() & !FRACTION;
+             continue;
+         }
+-        let terms = block.as_chunks_mut::<LANES>().0.iter_mut().map(&terms);
++        let terms = block
++            .as_chunks_mut::<LANES>()
++            .0
++            .iter_mut()
++            .map(terms::<CANONICALIZE>);
+         if let Some(units) = independent_units(base, terms) {
+             if units <= FRACTION - (sum.to_bits() & FRACTION) {
+                 sum = f64::from_bits(sum.to_bits() + units);
+                 continue;
+             }
+         }
+-        sum = block.iter().fold(sum, |s, z| s + stored(z));
++        sum = block.iter().fold(sum, |s, z| s + z.norm_sqr());
+         base = sum.to_bits() & !FRACTION;
+     }
+-    tail.iter_mut().fold(sum, |s, z| s + term(z))
++    tail.iter_mut()
++        .fold(sum, |s, z| s + term::<CANONICALIZE>(z))
+ }
+ 
+ #[cfg(test)]
+--- a/crates/quantsim_core/src/core/grouped/split.rs
++++ b/crates/quantsim_core/src/core/grouped/split.rs
+@@ -330,22 +330,23 @@
+ }
+ 
+ pub(super) fn all_wires_resist_split(values: &[Complex64], width: usize, norm: f64) -> bool {
+-    probe_rows(values.len(), width, |i| values[i] / norm)
+-}
+-
+-pub(super) fn probe_rows(len: usize, width: usize, get: impl Fn(usize) -> Complex64) -> bool {
+-    let last = len - 1;
+-    let first = get(0);
++    let last = values.len() - 1;
++    let first = values[0] / norm;
+     (0..width).all(|bit| {
+         let mask = 1 << bit;
+-        let (mut a, mut b) = (first, get(mask));
++        let (mut a, mut b) = (first, values[mask] / norm);
+         // Probe the far end, alternating bits and a spread of other columns.
+         // An empty column cannot witness a minor. Replace it when possible.
+         let probes = || {
+             [last, last / 3, 2 * (last / 3), 3, 15, 63]
+                 .into_iter()
+                 .chain((1usize..=8).map(|j| j.wrapping_mul(0x9e3779b9) & last))
+-                .map(|i| (get((i & last) & !mask), get((i & last) | mask)))
++                .map(|i| {
++                    (
++                        values[(i & last) & !mask] / norm,
++                        values[(i & last) | mask] / norm,
++                    )
++                })
+         };
+         probes().any(|(c, d)| {
+             if a == Complex64::ZERO && b == Complex64::ZERO {
+--- a/crates/quantsim_core/src/core/grouped/real_run.rs
++++ /dev/null
+@@ -1,255 +0,0 @@
+-//! Temporary contiguous real values within a joined factor's allocation.
+-//! Only the active run owns the packed interpretation. Its slot cannot be
+-//! moved or split until finish restores the ordinary complex layout.
+-//! Watching and Complex use append order, which survives slot movement.
+-use super::dense;
+-use super::{
+-    dense_pair_operands, mass, split, Complex64, FactorState, Gate, GateMatrix, GateRegistry,
+-    GroupedState, Operation, DENSE_FACTOR_WIRES, MIN_PROBE_WIRES,
+-};
+-use crate::core::engine::QuantumState;
+-
+-// Wait for a sustained run to amortize the scan, pack and expansion.
+-const WARMUP: usize = 8;
+-
+-#[derive(Default)]
+-pub(super) enum Run {
+-    #[default]
+-    Idle,
+-    Watching(usize, usize),
+-    Complex(usize),
+-    Packed(usize),
+-}
+-
+-// num_complex::Complex<f64> is repr(C) with two adjacent f64 fields.
+-fn components(values: &mut [Complex64]) -> &mut [f64] {
+-    const {
+-        assert!(size_of::<Complex64>() == 2 * size_of::<f64>());
+-        assert!(align_of::<Complex64>() == align_of::<f64>());
+-        assert!(std::mem::offset_of!(Complex64, re) == 0);
+-        assert!(std::mem::offset_of!(Complex64, im) == size_of::<f64>());
+-    }
+-    // SAFETY: Both fields have f64 size and alignment, with no padding.
+-    // The input slice is initialized, exclusive, and covers exactly twice
+-    // as many f64s. The borrow cannot outlive it. Every f64 bit pattern
+-    // remains valid in either field when the original borrow resumes.
+-    unsafe { std::slice::from_raw_parts_mut(values.as_mut_ptr().cast(), values.len() * 2) }
+-}
+-
+-impl Run {
+-    pub(super) fn finish(&mut self, state: &mut GroupedState) {
+-        if let Self::Packed(slot) = *self {
+-            let FactorState::Group(v) = &mut state.factors[slot].state else {
+-                unreachable!()
+-            };
+-            let x = components(v);
+-            for i in (0..x.len() / 2).rev() {
+-                x[2 * i] = x[i];
+-                x[2 * i + 1] = 0.0;
+-            }
+-        }
+-        *self = Self::Idle;
+-    }
+-
+-    pub(super) fn apply(
+-        &mut self,
+-        state: &mut GroupedState,
+-        op: &Operation,
+-        registry: &GateRegistry,
+-        pending: &mut Option<(usize, f64)>,
+-    ) -> Result<bool, String> {
+-        // SWAP only relabels wires in place. It neither changes the
+-        // buffers nor consumes the pending divisor.
+-        if op.id == Gate::SWAP {
+-            return Ok(false);
+-        }
+-        let Some((t, ctrl)) =
+-            dense_pair_operands(op).filter(|_| matches!(op.id, Gate::H | Gate::Ry | Gate::CX))
+-        else {
+-            self.finish(state);
+-            return Ok(false);
+-        };
+-        let slot = state.factor_index(t);
+-        let f = &state.factors[slot];
+-        let width = f.wires.len();
+-        if !(MIN_PROBE_WIRES..DENSE_FACTOR_WIRES).contains(&width)
+-            || ctrl.is_some_and(|q| state.factor_index(q) != slot)
+-        {
+-            self.finish(state);
+-            return Ok(false);
+-        }
+-        let order = f.order;
+-        match *self {
+-            Self::Packed(s) if s == slot => {}
+-            Self::Complex(o) if o == order => return Ok(false),
+-            Self::Watching(o, n) if o == order && n < WARMUP => {
+-                *self = Self::Watching(o, n + 1);
+-                return Ok(false);
+-            }
+-            Self::Watching(o, _) if o == order => {
+-                let FactorState::Group(v) = &mut state.factors[slot].state else {
+-                    unreachable!()
+-                };
+-                // Require positive zero in every imaginary component. H,
+-                // Ry and CX preserve reality, and canonical_sum restores
+-                // positive zeros at each gate before the next division.
+-                if v.iter().any(|z| z.im.to_bits() != 0) {
+-                    *self = Self::Complex(order);
+-                    return Ok(false);
+-                }
+-                let x = components(v);
+-                for i in 0..x.len() / 2 {
+-                    x[i] = x[2 * i];
+-                }
+-                *self = Self::Packed(slot);
+-            }
+-            _ => {
+-                self.finish(state);
+-                *self = Self::Watching(order, 1);
+-                return Ok(false);
+-            }
+-        }
+-        let d = state.take_input_norm(pending, Some(op));
+-        let f = &mut state.factors[slot];
+-        let stride = 1 << f.local_bit(t);
+-        let mask = ctrl.map(|q| 1 << f.local_bit(q));
+-        let Some(GateMatrix::BigEndian(m)) = registry.eval(&op.id, &op.params, &op.qubits) else {
+-            return Err(format!("Could not evaluate built-in gate {}.", op.id));
+-        };
+-        let FactorState::Group(v) = &mut f.state else {
+-            unreachable!()
+-        };
+-        let n = v.len();
+-        let x = &mut components(v)[..n];
+-        let c = f64::from(m[(0, 0)].re);
+-        let s = f64::from(m[(1, 0)].re);
+-        if let Some(mask) = mask {
+-            QuantumState::visit_pair_spans(x, stride, 1, dense::cx(mask, d));
+-        } else if op.id == Gate::H {
+-            QuantumState::visit_pair_spans(x, stride, 1, dense::hadamard(c, d));
+-        } else {
+-            QuantumState::visit_pair_spans(x, stride, 1, dense::ry(c, s, d));
+-        }
+-        let norm = mass::real_sum(x).sqrt();
+-        if norm == 0.0 || !norm.is_finite() {
+-            return Err(format!("Gate {} produced invalid amplitudes.", op.id));
+-        }
+-        if norm != 1.0 {
+-            *pending = Some((slot, norm));
+-        }
+-        if mask.is_some() && !split::probe_rows(n, width, |i| Complex64::from(x[i] / norm)) {
+-            self.finish(state);
+-            state.take_input_norm(pending, None);
+-            state.split_singletons(slot, None)?;
+-        }
+-        Ok(true)
+-    }
+-}
+-
+-#[cfg(test)]
+-mod tests {
+-    use super::super::{Circuit, EvolutionScratch};
+-    use super::*;
+-
+-    fn compare(start: &Circuit, ops: &[Operation]) -> Vec<bool> {
+-        let mut state = start.run_grouped_prefix(start.steps.len()).unwrap();
+-        let mut ordinary = state.clone();
+-        let mut scratch = EvolutionScratch::default();
+-        let mut baseline = EvolutionScratch::default();
+-        let mut packed = vec![];
+-        for op in ops {
+-            state.apply(op, &start.registry, &mut scratch).unwrap();
+-            baseline.real = Run::Idle; // keep ordinary pair updates and the same division schedule
+-            ordinary.apply(op, &start.registry, &mut baseline).unwrap();
+-            let mut copy = state.clone();
+-            if let Run::Packed(slot) = scratch.real {
+-                packed.push(true);
+-                Run::Packed(slot).finish(&mut copy);
+-            } else {
+-                packed.push(false)
+-            }
+-            assert_eq!(scratch.division, baseline.division);
+-            assert_eq!(copy.factors.len(), ordinary.factors.len());
+-            for (a, b) in copy.factors.iter().zip(&ordinary.factors) {
+-                assert_eq!(a.wires, b.wires);
+-                assert_eq!(a.order, b.order);
+-                for (u, v) in a.amplitudes().iter().zip(b.amplitudes()) {
+-                    assert_eq!(
+-                        (u.re.to_bits(), u.im.to_bits()),
+-                        (v.re.to_bits(), v.im.to_bits())
+-                    );
+-                }
+-            }
+-        }
+-        packed
+-    }
+-
+-    fn cx(a: u32, b: u32) -> Operation {
+-        Operation::new(Gate::CX, vec![a, b], vec![])
+-    }
+-    fn ry(a: u32, theta: f32) -> Operation {
+-        Operation::new(Gate::Ry, vec![a], vec![theta])
+-    }
+-    fn start() -> Circuit {
+-        let mut c = Circuit::new(11);
+-        c.steps.push(vec![ry(0, 0.87)]);
+-        for i in 1..10 {
+-            c.steps.push(vec![cx(0, i)])
+-        }
+-        c
+-    }
+-
+-    #[test]
+-    fn follows_relabels_joins_then_leaves_on_a_phase() {
+-        let mut ops = vec![ry(0, 0.123); WARMUP + 1];
+-        ops.extend([
+-            Operation::new(Gate::SWAP, vec![0, 10], vec![]),
+-            ry(10, -0.0),
+-            cx(10, 0),
+-        ]);
+-        ops.extend(vec![Operation::new(Gate::H, vec![3], vec![]); WARMUP + 1]);
+-        let phase = ops.len();
+-        ops.push(Operation::new(Gate::Rz, vec![3], vec![0.001]));
+-        ops.extend(vec![ry(3, -0.45); WARMUP + 4]);
+-        let flags = compare(&start(), &ops);
+-        assert!(!flags[WARMUP - 1]);
+-        assert!(flags[WARMUP..WARMUP + 3].iter().all(|&f| f));
+-        assert!(!flags[WARMUP + 3]);
+-        assert!(flags[phase - 1]);
+-        assert!(!flags[phase..].contains(&true));
+-    }
+-
+-    #[test]
+-    fn unpacks_before_a_split_and_continues_on_smaller_factors() {
+-        let mut ops = vec![ry(3, 0.0); WARMUP + 1];
+-        for i in (1..10).rev() {
+-            ops.push(cx(0, i))
+-        }
+-        let flags = compare(&start(), &ops);
+-        assert!(flags[WARMUP]);
+-        assert!(!flags[WARMUP + 1]);
+-    }
+-
+-    #[test]
+-    fn signed_zeros_and_tiny_imaginary_values_decline_before_packing() {
+-        let c = start();
+-        for im in [-0., f64::from_bits(1), -1e-200] {
+-            let mut state = c.run_grouped_prefix(c.steps.len()).unwrap();
+-            let slot = state.factor_index(0);
+-            let f = &mut state.factors[slot];
+-            let mut run = Run::Watching(f.order, WARMUP);
+-            let FactorState::Group(v) = &mut f.state else {
+-                panic!()
+-            };
+-            v[511].im = im;
+-            assert!(!run
+-                .apply(&mut state, &ry(0, 0.3), &c.registry, &mut None)
+-                .unwrap());
+-            assert!(matches!(run, Run::Complex(_)));
+-            assert_eq!(
+-                state.factors[slot].amplitudes()[511].im.to_bits(),
+-                im.to_bits()
+-            );
+-        }
+-    }
+-}

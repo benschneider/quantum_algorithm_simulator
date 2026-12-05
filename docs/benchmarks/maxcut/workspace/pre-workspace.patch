@@ -1,0 +1,279 @@
+--- a/crates/quantsim_core/src/core/parity_network.rs
++++ b/crates/quantsim_core/src/core/parity_network.rs
+@@ -119,46 +119,6 @@
+     visits: usize,
+     doubled: bool,
+     slices: usize,
+-}
+-
+-/// Temporary buffers for serial evaluations of one or more parity plans.
+-/// Holds no plan references. Use one workspace per concurrent evaluator.
+-/// Buffers grow to the largest request and remain allocated until dropped.
+-#[derive(Default)]
+-pub struct ParityWorkspace {
+-    values: Vec<C>,
+-    adjoints: Vec<C>,
+-    indices: Vec<usize>,
+-    prefix: Vec<C>,
+-}
+-
+-fn grow<T: Clone>(v: &mut Vec<T>, n: usize, init: T) {
+-    if n > v.len() {
+-        v.reserve_exact(n - v.len());
+-        v.resize(n, init);
+-    }
+-}
+-
+-impl ParityWorkspace {
+-    /// Prepare for all supplied plans without allocating new buffers as
+-    /// evaluation moves between them. The empty iterator is valid.
+-    pub fn for_plans<'a>(plans: impl IntoIterator<Item = &'a ParityPlan>) -> Self {
+-        let mut entries = 0;
+-        let mut inputs = 0;
+-        for p in plans {
+-            entries = entries.max(p.entries);
+-            inputs = inputs.max(p.max_inputs);
+-        }
+-        let mut workspace = Self::default();
+-        workspace.grow(entries, inputs);
+-        workspace
+-    }
+-    fn grow(&mut self, entries: usize, inputs: usize) {
+-        grow(&mut self.values, entries, C::ZERO);
+-        grow(&mut self.adjoints, entries, C::ZERO);
+-        grow(&mut self.indices, inputs, 0);
+-        grow(&mut self.prefix, inputs, C::ONE);
+-    }
+ }
+ 
+ fn size(bits: usize) -> Result<usize> {
+@@ -392,41 +352,20 @@
+ 
+     /// Return the Z-string expectation and all angle derivatives.
+     pub fn evaluate(&self, params: &[f64]) -> Result<(f64, Vec<f64>)> {
+-        let mut grad = vec![0.; self.params];
+-        let value = self.evaluate_into(params, &mut ParityWorkspace::default(), &mut grad)?;
+-        Ok((value, grad))
+-    }
+-
+-    /// Evaluate with reusable storage and write the full gradient into grad.
+-    /// Its length must equal the parameter count. The active buffers are reset
+-    /// on each call. The gradient is unspecified on error and the workspace
+-    /// remains usable. After for_plans, calls for those plans allocate nothing.
+-    pub fn evaluate_into(
+-        &self,
+-        params: &[f64],
+-        workspace: &mut ParityWorkspace,
+-        grad: &mut [f64],
+-    ) -> Result<f64> {
+         if params.len() != self.params || params.iter().any(|v| !v.is_finite()) {
+             return Err("invalid parameters");
+         }
+-        if grad.len() != self.params {
+-            return Err("invalid gradient length");
+-        }
+-        let reused = workspace.values.len().min(self.entries);
+-        workspace.grow(self.entries, self.max_inputs);
+-        let a = &mut workspace.values[..self.entries];
+-        let adj = &mut workspace.adjoints[..self.entries];
+-        let indices = &mut workspace.indices[..self.max_inputs];
+-        let prefix = &mut workspace.prefix[..self.max_inputs];
+-        grad.fill(0.);
++        let mut a = vec![C::ZERO; self.entries];
++        let mut adj = vec![C::ZERO; self.entries];
++        let mut indices = vec![0; self.max_inputs];
++        let mut prefix = vec![C::ONE; self.max_inputs];
++        let mut grad = vec![0.; self.params];
+         let mut value = C::ZERO;
+         for slice in 0..1 << self.slices {
+-            // New entries have been zeroed by grow. Clear only the previously
+-            // populated prefix on the first pass and the active range thereafter.
+-            let used = if slice == 0 { reused } else { self.entries };
+-            a[..used].fill(C::ZERO);
+-            adj[..used].fill(C::ZERO);
++            if slice != 0 {
++                a.fill(C::ZERO);
++                adj.fill(C::ZERO);
++            }
+             for l in &self.leaves {
+                 let (v, _, _) = l.source.values(params)?;
+                 for x in 0..l.len {
+@@ -434,7 +373,7 @@
+                 }
+             }
+             for b in &self.buckets {
+-                b.traverse(indices, |out, ids| {
++                b.traverse(&mut indices, |out, ids| {
+                     let mut prod = C::ONE;
+                     for (i, t) in ids.iter().zip(&b.inputs) {
+                         prod *= a[t.offset + i];
+@@ -447,7 +386,7 @@
+             let mult = if self.doubled { 2. } else { 1. };
+             adj[self.entries - 1] = C::from(mult);
+             for b in self.buckets.iter().rev() {
+-                b.traverse(indices, |out, ids| {
++                b.traverse(&mut indices, |out, ids| {
+                     let mut prod = C::ONE;
+                     for (i, t) in b.inputs.iter().enumerate() {
+                         prefix[i] = prod;
+@@ -476,7 +415,7 @@
+         if !value.re.is_finite() || !value.im.is_finite() || grad.iter().any(|v| !v.is_finite()) {
+             return Err("nonfinite contraction");
+         }
+-        Ok(value.re)
++        Ok((value.re, grad))
+     }
+ }
+ impl Bucket {
+--- a/crates/quantsim_core/tests/parity_network.rs
++++ b/crates/quantsim_core/tests/parity_network.rs
+@@ -270,72 +270,3 @@
+         assert!((-0.5 * v - w).abs() < 2e-12);
+     }
+ }
+-
+-#[test]
+-fn workspace_reuse_after_size_changes_and_errors_is_bit_exact() {
+-    use quantsim_core::core::parity_network::ParityWorkspace;
+-    let zero = ParityPlan::new(0, 0, &[], &[]).unwrap();
+-    let single = ParityPlan::new(
+-        1,
+-        1,
+-        &[
+-            Gate::Phase {
+-                wires: vec![0],
+-                slot: 0,
+-                scale: 1.,
+-            },
+-            Gate::Mix {
+-                wire: 0,
+-                slot: 0,
+-                scale: 2.,
+-            },
+-        ],
+-        &[0],
+-    )
+-    .unwrap();
+-    let mut gs = vec![];
+-    for k in 0..4 {
+-        gs.push(Gate::Phase {
+-            wires: vec![2, 1, 0],
+-            slot: 0,
+-            scale: 0.5,
+-        });
+-        gs.push(Gate::Mix {
+-            wire: k % 3,
+-            slot: 1,
+-            scale: -2.,
+-        });
+-    }
+-    let large = ParityPlan::new(3, 3, &gs, &[1]).unwrap();
+-    for mut ws in [
+-        ParityWorkspace::default(),
+-        ParityWorkspace::for_plans([]),
+-        ParityWorkspace::for_plans([&single, &large, &zero]),
+-    ] {
+-        for (plan, params) in [
+-            (&zero, &[][..]),
+-            (&single, &[0.2]),
+-            (&large, &[-0.3, 0.2, 0.]),
+-            (&single, &[0.]),
+-            (&large, &[0., -0., 1.]),
+-            (&zero, &[]),
+-            (&large, &[-0.3, 0.2, 0.]),
+-        ] {
+-            assert!(plan.evaluate_into(params, &mut ws, &mut [0.; 4]).is_err());
+-            assert!(single
+-                .evaluate_into(&[f64::NAN], &mut ws, &mut [0.])
+-                .is_err());
+-            // Fails after leaf evaluation begins, leaving partially written buffers.
+-            assert!(large
+-                .evaluate_into(&[0., f64::MAX, 0.], &mut ws, &mut [0.; 3])
+-                .is_err());
+-            let (want, gs) = plan.evaluate(params).unwrap();
+-            let mut grad = vec![f64::NAN; params.len()];
+-            let got = plan.evaluate_into(params, &mut ws, &mut grad).unwrap();
+-            assert_eq!(got.to_bits(), want.to_bits());
+-            for (x, y) in gs.iter().zip(grad) {
+-                assert_eq!(x.to_bits(), y.to_bits());
+-            }
+-        }
+-    }
+-}
+--- a/docs/benchmarks/maxcut/network_worker.rs
++++ b/docs/benchmarks/maxcut/network_worker.rs
+@@ -1,7 +1,5 @@
+-#[cfg(profile)]
+-mod allocations;
+ mod neighborhoods;
+-use quantsim_core::core::parity_network::{Gate, ParityPlan, ParityWorkspace};
++use quantsim_core::core::parity_network::{Gate, ParityPlan};
+ use std::time::Instant;
+ 
+ fn main() {
+@@ -44,8 +42,6 @@
+     } else {
+         (groups, vec![])
+     };
+-    #[cfg(profile)]
+-    allocations::record("extract");
+     let extract_ns = start.elapsed().as_nanos();
+     let plans: Vec<_> = groups
+         .into_iter()
+@@ -92,8 +88,6 @@
+     if survey {
+         return;
+     }
+-    #[cfg(profile)]
+-    allocations::record("compile");
+     let plan_ns = start.elapsed().as_nanos();
+     let scope = plans.iter().map(|(_, v)| v.max_scope()).max().unwrap();
+     let bytes = plans.iter().map(|(_, v)| v.arena_bytes()).max().unwrap();
+@@ -104,37 +98,12 @@
+     if refined {
+         rows[0].push(plans.len() as f64);
+     }
+-    let shared = match std::env::var("PARITY_BUFFERS").as_deref() {
+-        Err(std::env::VarError::NotPresent) | Ok("shared") => true,
+-        Ok("fresh") => false,
+-        _ => panic!("unknown buffer mode"),
+-    };
+-    let mut workspace = None;
+-    let mut gradient = vec![0.; 2 * p];
+     for (i, point) in points.iter().enumerate() {
+         let mut total = vec![0.; 1 + 2 * p];
+         let mut local = vec![];
+         let begin = Instant::now();
+-        if shared && workspace.is_none() {
+-            workspace = Some(ParityWorkspace::for_plans(plans.iter().map(|(_, v)| v)));
+-        }
+-        #[cfg(profile)]
+-        allocations::record("buffers");
+         for (count, plan) in &plans {
+-            let fresh;
+-            let (z, d) = if let Some(ws) = &mut workspace {
+-                #[cfg(profile)]
+-                let calls = allocations::requests();
+-
+-                let value = plan.evaluate_into(point, ws, &mut gradient).unwrap();
+-                #[cfg(profile)]
+-                assert_eq!(allocations::requests(), calls);
+-
+-                (value, &gradient)
+-            } else {
+-                fresh = plan.evaluate(point).unwrap();
+-                (fresh.0, &fresh.1)
+-            };
++            let (z, d) = plan.evaluate(point).unwrap();
+             let mut v = vec![(1. - z) * 0.5];
+             v.extend(d.iter().map(|g| -0.5 * g));
+             for (sum, x) in total.iter_mut().zip(&v) {
+@@ -144,8 +113,6 @@
+                 local.push(v);
+             }
+         }
+-        #[cfg(profile)]
+-        allocations::record("evaluate");
+         total.insert(0, begin.elapsed().as_nanos() as f64);
+         rows.push(total);
+         if refined && i == 0 {
