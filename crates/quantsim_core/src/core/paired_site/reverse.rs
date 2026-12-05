@@ -1,10 +1,12 @@
 //! Reverse-mode differentiation of local unitary circuits on paired MPS sites.
+use super::expectations::VacuumTerm;
 use super::{ColumnMps, LocalExpectationPlan, LocalPauliAction, LocalPauliTerm};
 use nalgebra::DMatrix;
 use num_complex::Complex64;
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::OnceLock};
 
 mod active_wires;
+mod cones;
 mod deferred;
 mod diagonal;
 mod one_angle;
@@ -12,6 +14,28 @@ mod overlap;
 mod vacuum;
 
 type Matrix = DMatrix<Complex64>;
+
+enum Method<'a> {
+    Vacuum(f64, &'a [Complex64]),
+    One(f64, &'a [Complex64], &'a [VacuumTerm], usize),
+    Active(f64, &'a [VacuumTerm], active_wires::ActiveSpace),
+    Cones(&'a cones::ConePlan),
+    Deferred,
+    Canonical,
+}
+
+impl Method<'_> {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Vacuum(..) => "vacuum",
+            Self::One(..) => "one-angle",
+            Self::Active(..) => "active-wires",
+            Self::Cones(..) => "observable-cones",
+            Self::Deferred => "deferred-cz",
+            Self::Canonical => "canonical-mps",
+        }
+    }
+}
 
 /// Wires are logical indices in the supplied layout. Each Ry takes the next
 /// independent angle in circuit order. Two-wire matrices use |first, second⟩.
@@ -112,6 +136,8 @@ fn unitary(loc: Location, mat: &Matrix, flip: bool) -> Result<Step, &'static str
 /// a bounded active-wire space can represent each derivative using only the
 /// rotated wires and at most one extra wire. Admission accounts for both the
 /// spectator-row storage and the number of rotations mixing those rows.
+/// When a small backward light cone suffices for each local Pauli, the plan
+/// can instead evaluate dense local adjoints and sum their gradients.
 /// Gates may act within a site or along a neighboring leg.
 /// The identity coefficient contributes only to the energy.
 #[derive(Debug)]
@@ -123,7 +149,10 @@ pub struct MpsReversePlan {
     steps: Vec<Step>,
     action: LocalPauliAction,
     vacuum_elements: Option<(f64, Vec<Complex64>)>,
-    diagonal_terms: Option<Vec<super::expectations::VacuumTerm>>,
+    diagonal_terms: Option<Vec<VacuumTerm>>,
+    cone_terms: Vec<(LocalPauliTerm, f64)>,
+    cones: OnceLock<Option<cones::ConePlan>>,
+    gate_count: usize,
     constant: f64,
 }
 
@@ -218,7 +247,23 @@ impl MpsReversePlan {
                 }),
                 _ => true,
             });
+        let cone_terms = terms
+            .iter()
+            .zip(weights)
+            .filter(|(_, w)| **w != 0.)
+            .map(|(&term, &weight)| {
+                use LocalPauliTerm::{One, Two};
+                let physical = match term {
+                    One(a, op) => One(wires[a].index(), op),
+                    Two(a, p, b, q) => Two(wires[a].index(), p, wires[b].index(), q),
+                };
+                (physical, weight)
+            })
+            .collect();
         Ok(Self {
+            cone_terms,
+            cones: OnceLock::new(),
+            gate_count: gates.len(),
             sites: layout.len(),
             defer_cz,
             fixed_gates_monomial,
@@ -241,39 +286,83 @@ impl MpsReversePlan {
                     .all(|angle| *angle % std::f64::consts::PI == 0.))
     }
 
-    /// Return the normalized energy and one derivative per authored Ry, in input order.
-    pub fn evaluate(&self, params: &[f64]) -> Result<(f64, Vec<f64>), &'static str> {
+    // Express both estimates in amplitude visits. The limit on dense cone work
+    // scales with the circuit being replaced, even for a broad observable list.
+    fn cone_plan(&self, budget: usize) -> Option<&cones::ConePlan> {
+        let n = 2 * self.sites;
+        let candidate = self.cones.get_or_init(|| {
+            cones::ConePlan::compile(n, &self.steps, &self.cone_terms)
+                .filter(|plan| plan.max_width() < n)
+        });
+        candidate.as_ref().filter(|plan| plan.work() <= budget)
+    }
+
+    fn method(&self, params: &[f64]) -> Result<Method<'_>, &'static str> {
         if params.len() != self.parameters || !params.iter().all(|x| x.is_finite()) {
             return Err("expected one finite angle per Ry");
         }
         if let Some((diagonal, singles)) = &self.vacuum_elements {
             let mut active = params.iter().enumerate().filter(|(_, x)| **x != 0.);
-            let Some((index, &angle)) = active.next() else {
-                return Ok((
-                    self.constant + diagonal,
-                    vacuum::derivatives(&self.steps, singles, params.len()),
-                ));
+            let Some((index, _)) = active.next() else {
+                return Ok(Method::Vacuum(*diagonal, singles));
             };
             if let Some(terms) = &self.diagonal_terms {
-                match active.next() {
-                    None => {
-                        return Ok(one_angle::evaluate(
-                            self, terms, *diagonal, singles, index, angle,
-                        ))
-                    }
-                    Some(_) => {
-                        if let Some(result) =
-                            active_wires::try_evaluate(self, terms, *diagonal, params)
-                        {
-                            return Ok(result);
+                if active.next().is_none() {
+                    return Ok(Method::One(*diagonal, singles, terms, index));
+                }
+                if let Some(space) = active_wires::ActiveSpace::discover(self, params) {
+                    let work = space.work(self.parameters, self.gate_count);
+                    // Avoid planning every term on the inexpensive sparse path.
+                    if work > self.cone_terms.len().saturating_mul(32) {
+                        if let Some(plan) = self.cone_plan(work / 3) {
+                            return Ok(Method::Cones(plan));
                         }
                     }
+                    return Ok(Method::Active(*diagonal, terms, space));
                 }
             }
         }
-        if self.uses_deferred(params) {
-            return deferred::evaluate(self, params);
+        if let Some(plan) = self.cone_plan(self.gate_count.saturating_mul(1024)) {
+            return Ok(Method::Cones(plan));
         }
+        Ok(if self.uses_deferred(params) {
+            Method::Deferred
+        } else {
+            Method::Canonical
+        })
+    }
+
+    /// Report the method selected for this parameter point. Discovers and caches
+    /// observable cones on the same conditions as `evaluate`.
+    pub fn evaluation_method(&self, params: &[f64]) -> Result<&'static str, &'static str> {
+        Ok(self.method(params)?.name())
+    }
+
+    /// Return the normalized energy and one derivative per authored Ry, in input order.
+    pub fn evaluate(&self, params: &[f64]) -> Result<(f64, Vec<f64>), &'static str> {
+        match self.method(params)? {
+            Method::Vacuum(diagonal, singles) => Ok((
+                self.constant + diagonal,
+                vacuum::derivatives(&self.steps, singles, params.len()),
+            )),
+            Method::One(diagonal, singles, terms, index) => Ok(one_angle::evaluate(
+                self,
+                terms,
+                diagonal,
+                singles,
+                index,
+                params[index],
+            )),
+            Method::Active(diagonal, terms, space) => {
+                Ok(space.evaluate(self, terms, diagonal, params))
+            }
+            Method::Cones(plan) => Ok(plan.evaluate(&self.steps, params, self.constant)),
+            Method::Deferred => deferred::evaluate(self, params),
+            Method::Canonical => self.evaluate_canonical(params),
+        }
+    }
+
+    fn evaluate_canonical(&self, params: &[f64]) -> Result<(f64, Vec<f64>), &'static str> {
         let mut ket = ColumnMps::new(self.sites);
         let mut inputs = Vec::new();
         for step in &self.steps {

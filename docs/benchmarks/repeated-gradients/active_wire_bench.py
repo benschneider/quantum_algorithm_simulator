@@ -115,10 +115,16 @@ def measure(folder, output, references, trials=TRIALS):
         distinct = len({wire for _, wire, _ in active})
         # This fixture uses 512 wires, so ten active wires fill the
         # spectator budget exactly. Test both sides of the rotation budget.
-        fallback = distinct > 10 or len(active) * (1 << distinct) > 16_384
-        if method == "production" and (fallback or len(active) <= 2):
-            assert row == traces["previous", name], name
-        limit = mp.mpf("1e-12" if fallback or method == "previous" else "1e-14")
+        over_active_budget = distinct > 10 or len(active) * (1 << distinct) > 16_384
+        unchanged = row == traces["previous", name]
+        if method == "production" and len(active) <= 2:
+            assert unchanged, name
+        # Beyond the active-wire budget, a local observable can still admit a
+        # cone. A changed result must pass the stricter independent oracle.
+        historical_fallback = over_active_budget and unchanged
+        limit = mp.mpf(
+            "1e-12" if historical_fallback or method == "previous" else "1e-14"
+        )
         assert energy < mp.mpf("1e-12") and peak < limit, (name, method, energy, peak)
         accuracy.append(
             dict(
@@ -127,7 +133,8 @@ def measure(folder, output, references, trials=TRIALS):
                 method=method,
                 components=len(grad),
                 energy=repr(row[0]),
-                expected_fallback=fallback,
+                # Legacy CSV name: fallback from the active-wire method.
+                expected_fallback=over_active_budget,
                 nearest_binary64_energy=row[0] == float(ref[0]),
                 abs_energy_error=mp.nstr(energy, 10),
                 max_abs_gradient_error=mp.nstr(peak, 10),
@@ -136,7 +143,7 @@ def measure(folder, output, references, trials=TRIALS):
                 ),
                 worst_layer=worst // n,
                 worst_wire=worst % n,
-                equals_previous=row == traces["previous", name],
+                equals_previous=unchanged,
             )
         )
     # One plan also switches between the changing angle vectors in authored order.

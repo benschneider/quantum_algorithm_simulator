@@ -270,3 +270,34 @@ fn vacuum_shortcut_requires_exact_zeros_in_parameters_and_gates() {
         MpsReversePlan::new(&layout, &[fixed, MpsReverseGate::Ry(0)], &terms, &[1.], 0.).unwrap();
     assert!(plan.vacuum_elements.is_none());
 }
+
+#[test]
+fn reused_plan_keeps_sparse_points_cheap_and_discovers_local_observables_on_demand() {
+    use MpsReverseGate::{Cz, Ry};
+    let n = 32;
+    let layout: Vec<_> = (0..n).step_by(2).map(|w| [w, w + 1]).collect();
+    let mut gates: Vec<_> = (0..n).map(Ry).collect();
+    for i in 0..layout.len() - 1 {
+        gates.push(Cz(2 * i, 2 * i + 2));
+    }
+    let terms: Vec<_> = (0..n).map(|w| LocalPauliTerm::One(w, Pauli::X)).collect();
+    let plan = MpsReversePlan::new(&layout, &gates, &terms, &vec![1.; n], 0.).unwrap();
+    let mut p = vec![0.; n];
+    assert_eq!(plan.evaluation_method(&p), Ok("vacuum"));
+    p[0] = 0.5;
+    assert_eq!(plan.evaluation_method(&p), Ok("one-angle"));
+    p[2] = 0.25;
+    assert_eq!(plan.evaluation_method(&p), Ok("active-wires"));
+    let sparse = plan.evaluate(&p).unwrap();
+    assert!(plan.cones.get().is_none());
+    let dense = vec![0.37; n];
+    assert_eq!(plan.evaluation_method(&dense), Ok("observable-cones"));
+    let (expected, dg) = plan.evaluate_canonical(&dense).unwrap();
+    let (energy, grad) = plan.evaluate(&dense).unwrap();
+    assert!((energy - expected).abs() < 1e-12);
+    for (g, reference) in grad.iter().zip(dg) {
+        assert!((g - reference).abs() < 1e-12);
+    }
+    assert_eq!(plan.evaluate(&p).unwrap(), sparse);
+    assert!(plan.evaluation_method(&[f64::NAN; 32]).is_err());
+}

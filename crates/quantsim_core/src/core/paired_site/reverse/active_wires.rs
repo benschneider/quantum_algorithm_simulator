@@ -22,48 +22,74 @@ pub(super) fn fits(wires: usize, distinct: usize, rotations: usize) -> bool {
             && rotations <= MAX_ROTATION_WORK / dimension)
 }
 
-pub(super) fn try_evaluate(
-    plan: &MpsReversePlan,
-    terms: &[VacuumTerm],
-    vacuum_energy: f64,
-    params: &[f64],
-) -> Option<(f64, Vec<f64>)> {
-    let mut masks = vec![0; 2 * plan.sites];
-    let mut count = 0;
-    let mut rotations = 0;
-    for step in &plan.steps {
-        if let Step::Rotations(gates) = step {
-            for &(index, wire) in gates {
-                if params[index] == 0. {
-                    continue;
-                }
-                rotations += 1;
-                if masks[wire.index()] == 0 {
-                    if count == MAX_ACTIVE_WIRES {
+pub(super) struct ActiveSpace {
+    masks: Vec<usize>,
+    distinct: usize,
+    rotations: usize,
+}
+
+impl ActiveSpace {
+    pub(super) fn discover(plan: &MpsReversePlan, params: &[f64]) -> Option<Self> {
+        let mut masks = vec![0; 2 * plan.sites];
+        let mut count = 0;
+        let mut rotations = 0;
+        for step in &plan.steps {
+            if let Step::Rotations(gates) = step {
+                for &(index, wire) in gates {
+                    if params[index] == 0. {
+                        continue;
+                    }
+                    rotations += 1;
+                    if masks[wire.index()] == 0 {
+                        if count == MAX_ACTIVE_WIRES {
+                            return None;
+                        }
+                        masks[wire.index()] = 1 << count;
+                        count += 1;
+                    }
+                    if !fits(masks.len(), count, rotations) {
                         return None;
                     }
-                    masks[wire.index()] = 1 << count;
-                    count += 1;
-                }
-                if !fits(masks.len(), count, rotations) {
-                    return None;
                 }
             }
         }
+        Some(Self {
+            masks,
+            distinct: count,
+            rotations,
+        })
     }
-    Some(match count {
-        1 => contract::<2>(plan, terms, vacuum_energy, params, &masks),
-        2 => contract::<4>(plan, terms, vacuum_energy, params, &masks),
-        3 => contract::<8>(plan, terms, vacuum_energy, params, &masks),
-        4 => contract::<16>(plan, terms, vacuum_energy, params, &masks),
-        5 => contract::<32>(plan, terms, vacuum_energy, params, &masks),
-        6 => contract::<64>(plan, terms, vacuum_energy, params, &masks),
-        7 => contract::<128>(plan, terms, vacuum_energy, params, &masks),
-        8 => contract::<256>(plan, terms, vacuum_energy, params, &masks),
-        9 => contract::<512>(plan, terms, vacuum_energy, params, &masks),
-        10 => contract::<1024>(plan, terms, vacuum_energy, params, &masks),
-        _ => unreachable!("at least two nonzero rotations were selected"),
-    })
+
+    // Scalar amplitudes visited by the main reverse sweeps and rotation updates.
+    pub(super) fn work(&self, parameters: usize, gates: usize) -> usize {
+        let rotation_rows = self.masks.len().saturating_mul(self.rotations);
+        rotation_rows
+            .saturating_add(parameters)
+            .saturating_add(gates)
+            .saturating_mul(1 << self.distinct)
+    }
+
+    pub(super) fn evaluate(
+        &self,
+        plan: &MpsReversePlan,
+        terms: &[VacuumTerm],
+        vacuum_energy: f64,
+        params: &[f64],
+    ) -> (f64, Vec<f64>) {
+        match self.distinct {
+            1 => contract::<2>(plan, terms, vacuum_energy, params, &self.masks),
+            2 => contract::<4>(plan, terms, vacuum_energy, params, &self.masks),
+            3 => contract::<8>(plan, terms, vacuum_energy, params, &self.masks),
+            4 => contract::<16>(plan, terms, vacuum_energy, params, &self.masks),
+            5 => contract::<32>(plan, terms, vacuum_energy, params, &self.masks),
+            6 => contract::<64>(plan, terms, vacuum_energy, params, &self.masks),
+            7 => contract::<128>(plan, terms, vacuum_energy, params, &self.masks),
+            8 => contract::<256>(plan, terms, vacuum_energy, params, &self.masks),
+            9 => contract::<512>(plan, terms, vacuum_energy, params, &self.masks),
+            10 => contract::<1024>(plan, terms, vacuum_energy, params, &self.masks),
+            _ => unreachable!("at least two nonzero rotations were selected"),
+        }
+    }
 }
 
 fn rotate<const D: usize>(v: &mut [C; D], bit: usize, sin: f64, cos: f64) {

@@ -291,12 +291,7 @@ fn active_wire_budget_preserves_every_gradient_across_fallback() {
         (one_more_rotation, false),
         (one_more_wire, false),
     ] {
-        let compact = active_wires::try_evaluate(
-            &plan,
-            plan.diagonal_terms.as_ref().unwrap(),
-            plan.vacuum_elements.as_ref().unwrap().0,
-            &p,
-        );
+        let compact = active_wires::ActiveSpace::discover(&plan, &p);
         assert_eq!(compact.is_some(), fits);
 
         // Independent product-state result, including the derivatives at zero slots.
