@@ -1,7 +1,9 @@
 //! Columns of the observable and rotation generators in the input frame.
 //! Each wire stores their X and Z bits. Clifford conjugation acts on all
 //! columns together. The two phase bits encode i^p in normal order X Z.
+mod shared;
 use super::{Dimensions, Gate, Pauli, Result, LIMIT, MAX_LABELS, WORDS};
+pub(super) use shared::SharedFrame;
 pub(super) type Bits = Packed<WORDS>;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Packed<const N: usize>([u64; N]);
@@ -64,7 +66,7 @@ impl<const N: usize> Packed<N> {
             })
         })
     }
-    fn high(self) -> Option<usize> {
+    pub fn high(self) -> Option<usize> {
         self.0
             .iter()
             .rposition(|&x| x != 0)
@@ -109,6 +111,33 @@ impl Frame {
         gates: &[Gate],
         measured: &[(usize, Pauli)],
     ) -> Result<Self> {
+        Self::build(n, params, gates, measured, false, &[])
+    }
+
+    pub fn generators(n: usize, params: usize, gates: &[Gate]) -> Result<Self> {
+        Self::build(n, params, gates, &[], true, &[])
+    }
+
+    pub fn parities(n: usize, params: usize, gates: &[Gate], rows: &[Vec<usize>]) -> Result<Self> {
+        Self::build(n, params, gates, &[], false, rows)
+    }
+
+    pub fn signs(&self) -> &[Bits] {
+        &self.z
+    }
+
+    pub fn flips(&self) -> &[Bits] {
+        &self.x
+    }
+
+    fn build(
+        n: usize,
+        params: usize,
+        gates: &[Gate],
+        measured: &[(usize, Pauli)],
+        all: bool,
+        parities: &[Vec<usize>],
+    ) -> Result<Self> {
         if n > 65536 || params > 65536 || gates.len() > 1 << 20 {
             return Err(LIMIT);
         }
@@ -143,6 +172,19 @@ impl Frame {
         };
         validate(measured)?;
         f.insert(0, measured);
+        if parities.len() >= MAX_LABELS {
+            return Err(LIMIT);
+        }
+        for (i, row) in parities.iter().enumerate() {
+            if row.len() > n {
+                return Err("invalid parity");
+            }
+            let string: Vec<_> = row.iter().map(|&w| (w, Pauli::Z)).collect();
+            validate(&string)?;
+            f.insert(i + 1, &string);
+            f.anti.push(Bits::default());
+            f.angles.push((0, 0.));
+        }
         for gate in gates.iter().rev() {
             match *gate {
                 Gate::Rotate {
@@ -164,7 +206,7 @@ impl Frame {
                             anti.xor(f.x[w]);
                         }
                     }
-                    if anti.empty() || scale == 0. {
+                    if (!all && anti.empty()) || scale == 0. {
                         continue;
                     }
                     let id = f.anti.len() + 1;

@@ -1,0 +1,13 @@
+# Calibrating signed angles from two compressed measurements
+
+2026-12-05. Apply unknown independent Ry rotations to initialized wires, follow each by a shared reference rotation of +φ or −φ, then use CNOTs to encode their bits into m measured outputs. Each source i contributes a distinct nonzero binary pattern sᵢ to the outputs. The two histograms contain 2ᵐ bins each. The [prototype](../latent_contrast.py) tests 3, 7 and 15 signed angles using 2, 3 and 4 readout bits per shot. This is a synthetic circuit model with known encoding and calibrated references. Related work on [identifiability from syndrome statistics](https://arxiv.org/abs/2010.02243) studies noise parameters under different assumptions.
+
+For a parity mask t the signed mean is the product of cos(θᵢ ± φ) over the sources with odd t·sᵢ, times the mean of the same parity of the independent additive readout noise. The noise may flip multiple outputs together. If its distribution stays the same across settings and its parity means are nonzero, it cancels in the ratio. With cosines positive, the log absolute ratio is a sum of individual log ratios times (1−(−1)^(t·sᵢ))/2. Orthogonality of binary characters gives each log ratio ℓᵢ as −2 times the normalized Walsh coefficient at sᵢ. Then θᵢ = atan(−tanh(ℓᵢ/2)/tan φ) on the tested branch. Repeated patterns yield only an aggregate coefficient, a zero pattern is invisible and without a reference the signs are invisible. Exact controls check these ambiguities. Full histogram cost grows exponentially with measured bits. This recovers parameters within a specified family of circuits.
+
+[Raw sweep](contrast.csv) covers ten random angle vectors per width, magnitudes 0.10–0.45 radians, five probes, three channels and three shot counts per setting. Qulacs generates the ideal physical distributions and the native Quantsim factorization independently predicts them. Synthetic noise adds 2% independent flips, an 8% pair flip and a 4% global flip. The drift case raises the pair rate by two percentage points in the positive setting. Its population bias is confined to the angle with the pair's pattern. Each cell contains 32 multinomial experiments. The CSV reports failures through the valid count, error conditional on validity and a local error prediction from the histogram Jacobian and multinomial covariance including population bias. The estimator declines zero or opposite-sign moments. Small moments can still give unstable estimates. The [Taguchi study](taguchi/README.md) tests probe strength, total shot budget and temporal ordering together on fresh seeds.
+
+Use the same worker and Qulacs environment as the [inverse experiment](INVERSE.md).
+
+```sh
+"$QPY" "$p/latent_contrast.py" "$d/worker"
+```

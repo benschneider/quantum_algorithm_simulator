@@ -76,3 +76,4 @@ The [intermediate join experiment](joins/README.md) rejoins batches when their r
 The [lifetime experiment](slots/README.md) counts the choices needed across a cut and reuses their bit positions after last use.
 The [factor scheduling experiment](legality/README.md) checks legality as soon as the inputs are available and transfers signs across reordered factors.
 The [product sharing experiment](products/README.md) reduces saved gradient arithmetic and compares 128 updates with Qulacs.
+The [measurement design experiment](readout/README.md) derives a fixed basis for distinguishing signed coherent offsets and checks its Fisher information.

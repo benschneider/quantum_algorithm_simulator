@@ -17,6 +17,13 @@
 pub use super::paired_site::Pauli;
 mod contract;
 mod frame;
+mod readout;
+pub use readout::{
+    BranchReadout, CalibrationPlan, CalibrationProbe, ConditionalParitySampler, FactorPrecision,
+    JointParityPlan, LinearParityPlan, NuisanceClasses, ParityDiagnostic, ParityEvent,
+    ParityLookupCost, ParityOutputTable, ParityPartition, ParityRecoveryPlan, ParitySampler,
+    ParitySamplingPlan, ParityScore, ProbeSchedule, RealReadout, ReferenceDesign,
+};
 mod span;
 mod temporal;
 use frame::{Bits, Frame};
@@ -124,6 +131,10 @@ impl ResponsePlan {
         contract: bool,
     ) -> Result<Self> {
         let frame = Frame::new(n, params, gates, measured)?;
+        Self::from_frame(params, frame, contract)
+    }
+
+    fn from_frame(params: usize, frame: Frame, contract: bool) -> Result<Self> {
         let (dims, rows) = frame.system();
         let mut paths = vec![];
         if dims.consistent {
@@ -227,13 +238,23 @@ impl ResponsePlan {
         self.tape.is_none().then_some(self.paths.len())
     }
 
+    /// Evaluate the expectation alone. Uses the same forward arithmetic
+    /// as evaluate(), skipping gradient storage and reverse propagation.
+    pub fn expectation(&self, params: &[f64]) -> Result<f64> {
+        Ok(self.run::<false>(params)?.0)
+    }
+
     /// Evaluate the expectation and its gradient, including shared slots.
     /// Uses products on both sides of each differentiated factor without division.
     pub fn evaluate(&self, params: &[f64]) -> Result<(f64, Vec<f64>)> {
+        self.run::<true>(params)
+    }
+
+    fn run<const GRAD: bool>(&self, params: &[f64]) -> Result<(f64, Vec<f64>)> {
         if params.len() != self.params || params.iter().any(|x| !x.is_finite()) {
             return Err("invalid parameters");
         }
-        let mut g = vec![0.; self.params];
+        let mut g = vec![0.; if GRAD { self.params } else { 0 }];
         let mut trig = Vec::with_capacity(self.angles.len());
         for &(slot, k) in &self.angles {
             let theta = params[slot] * k;
@@ -242,7 +263,11 @@ impl ResponsePlan {
             }
             trig.push(theta.sin_cos());
         }
-        let mut terms = Vec::with_capacity(self.angles.len());
+        let mut terms = Vec::with_capacity(if GRAD && !self.paths.is_empty() {
+            self.angles.len()
+        } else {
+            0
+        });
         let mut value = self
             .tape
             .as_ref()
@@ -254,7 +279,9 @@ impl ResponsePlan {
                 let (s, c) = trig[j - 1];
                 let (slot, k) = self.angles[j - 1];
                 let (v, d) = if path.sine.has(j) { (s, c) } else { (c, -s) };
-                terms.push((slot, prod * d * k, v));
+                if GRAD {
+                    terms.push((slot, prod * d * k, v));
+                }
                 prod *= v;
             }
             value += prod;

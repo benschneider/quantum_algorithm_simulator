@@ -374,6 +374,9 @@ impl Tape {
                 Op::Mul(a, b) => v[a] * v[b],
             });
         }
+        if g.is_empty() {
+            return self.sign * v[self.result];
+        }
         let mut d = vec![0.; v.len()];
         d[self.result] = self.sign;
         for (i, op) in self.ops.iter().enumerate().rev() {

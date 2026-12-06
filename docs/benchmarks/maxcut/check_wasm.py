@@ -32,7 +32,7 @@ for item in map(json.loads, artifacts.splitlines()):
         if item["target"]["name"] == "num_complex":
             deps = path.parent
 suite = sys.argv[1] if len(sys.argv) > 1 else "parity_network"
-assert suite in ("parity_network", "pauli_response")
+assert suite in ("parity_network", "pauli_response", "real_readout", "joint_parity", "linear_parity")
 src = (core / "tests" / (suite + ".rs")).read_text()
 tests = [part.split("(")[0] for part in src.split("#[test]\nfn ")[1:]]
 assert len(tests) >= 3

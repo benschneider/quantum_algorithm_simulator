@@ -130,6 +130,7 @@ fn random_noncommuting_strings_and_cliffords_match_dense_gate_shifts() {
         let plan = ResponsePlan::new(n, 4, &gates, &read).unwrap();
         for p in [[0.; 4], [-0.31, 0.46, 1.27, 0.]] {
             let (got, grad) = plan.evaluate(&p).unwrap();
+            assert_eq!(plan.expectation(&p).unwrap().to_bits(), got.to_bits());
             let want = dense(n, &gates, &read, &p, 0, 0.);
             assert!((got - want).abs() < 3e-12, "trial {trial}: {got} vs {want}");
             let mut ds = [0.; 4];
@@ -161,6 +162,7 @@ fn multiword_unique_sine_path_and_label_limit() {
         assert_eq!(plan.paths(), Some(1));
         let t = 1.53f64;
         let (x, gs) = plan.evaluate(&[t]).unwrap();
+        assert_eq!(plan.expectation(&[t]).unwrap().to_bits(), x.to_bits());
         assert!((x - t.sin().powi(n as i32)).abs() < 3e-13);
         assert!((gs[0] - n as f64 * t.cos() * t.sin().powi(n as i32 - 1)).abs() < 3e-12);
     }
@@ -178,6 +180,8 @@ fn invalid_inputs_and_excess_factor_scope_decline() {
     let z = ResponsePlan::new(2, 1, &g, &[(0, P::Z), (1, P::X)]).unwrap();
     assert!(!z.stats().consistent);
     assert_eq!(z.evaluate(&[0.12]).unwrap(), (0., vec![0.]));
+    assert!(z.expectation(&[]).is_err());
+    assert!(z.expectation(&[f64::INFINITY]).is_err());
     assert!(z.evaluate(&[]).is_err());
     assert!(z.evaluate(&[f64::NAN]).is_err());
     for gate in [
@@ -214,6 +218,10 @@ fn repeated_rotations_across_words_contract_and_match_product() {
     assert!(ResponsePlan::enumerated(n, 2, &gates, &read).is_err());
     let t = 1.51f64;
     let (v, g) = plan.evaluate(&[0.31, 1.2]).unwrap();
+    assert_eq!(
+        plan.expectation(&[0.31, 1.2]).unwrap().to_bits(),
+        v.to_bits()
+    );
     assert!((v - t.sin().powi(n as i32)).abs() < 1e-12);
     for d in g {
         assert!((d - n as f64 * t.cos() * t.sin().powi(n as i32 - 1)).abs() < 1e-11);
@@ -281,6 +289,7 @@ fn shortened_parities_recover_dense_dependency() {
     assert!(ResponsePlan::enumerated(8, 1, &g, &read).is_err());
     for p in [[0.], [0.18], [-0.73]] {
         let (v, grad) = plan.evaluate(&p).unwrap();
+        assert_eq!(plan.expectation(&p).unwrap().to_bits(), v.to_bits());
         let d = std::f64::consts::FRAC_PI_2;
         let want: f64 = (8..g.len())
             .map(|i| 0.5 * (dense(8, &g, &read, &p, i, d) - dense(8, &g, &read, &p, i, -d)))
@@ -327,6 +336,7 @@ fn temporal_parities_with_clifford_sign_changes_match_dense() {
     assert!(plan.stats().free > 180);
     for p in [[0.; 3], [0.31, -0.84, 0.71]] {
         let (v, h) = plan.evaluate(&p).unwrap();
+        assert_eq!(plan.expectation(&p).unwrap().to_bits(), v.to_bits());
         assert!((v - dense(2, &gates, &read, &p, 0, 0.)).abs() < 2e-12);
         let mut want = [0.; 3];
         for (i, gate) in gates.iter().enumerate() {
@@ -365,6 +375,7 @@ fn phase_sensitive_product_matches_bloch_rotation_at_zero_and_nonzero_angles() {
         assert!(plan.contraction_nodes().is_some());
         for [a, b, c] in [[0.17, 0., 0.12], [0.04, 0.23, -0.11], [0.14, -0.17, 3.21]] {
             let (v, g) = plan.evaluate(&[a, b, c]).unwrap();
+            assert_eq!(plan.expectation(&[a, b, c]).unwrap().to_bits(), v.to_bits());
             let (sa, ca) = a.sin_cos();
             let (sb, cb) = (0.75 * b).sin_cos();
             let (sc, cc) = c.sin_cos();
@@ -451,6 +462,7 @@ fn check_controlled(width: usize, copies: usize, block: Vec<G>, min_free: usize)
                 }
             }
             let (v, grad) = plan.evaluate(&p).unwrap();
+            assert_eq!(plan.expectation(&p).unwrap().to_bits(), v.to_bits());
             assert!((v - want).abs() < 1e-12);
             for (x, y) in deriv.iter().zip(grad) {
                 assert!((x - y).abs() < 1e-11);
@@ -467,6 +479,7 @@ fn split_frontier_matches_dense_including_all_shared_slot_derivatives() {
     assert!(plan.stats().free > 20);
     for p in [[0.; 3], [0.15, 0., -0.35], [-1.31, 0.74, 0.16]] {
         let (v, g) = plan.evaluate(&p).unwrap();
+        assert_eq!(plan.expectation(&p).unwrap().to_bits(), v.to_bits());
         assert!((v - dense(7, &gates, &read, &p, 0, 0.)).abs() < 1e-12);
         let mut expected = [0.; 3];
         let d = std::f64::consts::FRAC_PI_2;

@@ -5,7 +5,7 @@ import os
 from echo import POINTS, fixture, np, reference
 
 
-def dense(program, point):
+def state(program, point):
     lines = program.splitlines()
     idx = np.arange(1 << int(lines[0]))
     # State plus one tangent state for each slot.
@@ -39,6 +39,12 @@ def dense(program, point):
             u = c * v - 1j * s * w
             u[i + 1] += k * (-s * v[0] - 1j * c * w[0])
             v = u
+    return v
+
+
+def dense(program, point):
+    v = state(program, point)
+    idx = np.arange(v.shape[1])
     r = (v.conj() * ((1 - 2 * (idx & 1)) * v[0])).sum(axis=1).real
     r[1:] *= 2
     return r
