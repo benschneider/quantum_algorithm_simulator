@@ -1,4 +1,7 @@
+#[cfg(target_arch = "wasm32")]
+use super::Instant;
 use quantsim_core::core::pauli_response::{LinearParityPlan, ParityLookupCost};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 
 fn features(c: ParityLookupCost) -> [f64; 10] {

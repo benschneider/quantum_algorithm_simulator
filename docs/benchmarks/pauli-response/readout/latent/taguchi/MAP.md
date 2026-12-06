@@ -47,3 +47,5 @@ python taguchi_map_plot.py
 ```
 
 The same procedure can be used for other selectors. Start with an estimate of the time lost to the current choice. Balance workload factors, sample either side of a predicted switch, and run each eligible method. Add the complementary fraction when interactions matter. Freeze a proposed correction before measuring fresh workloads. Charge decision time and keep a control region where the choice should stay the same. For this sampler the next useful check is a second CPU or WebAssembly with a different memory allowance. The amplitude batch comparison has much less headroom on its current panel.
+
+[WebAssembly transfer of the frozen estimate across three lookup budgets](WASM.md).
