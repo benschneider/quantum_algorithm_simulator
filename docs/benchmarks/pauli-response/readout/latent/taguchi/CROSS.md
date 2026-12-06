@@ -41,3 +41,5 @@ python3 "$p/build_prephase.py" "$d/prerank" prerank
 "$QPY" "$p/taguchi_cross.py" run "$d/prerank/worker" "$d/worker"
 "$QPY" "$p/taguchi_cross.py" repeat "$d/worker"
 ```
+
+[Follow-up mapping the source of the crossover error and testing one setup correction](MAP.md).

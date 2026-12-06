@@ -19,12 +19,13 @@ fn features(c: ParityLookupCost) -> [f64; 10] {
         c.scalar_flips as f64,
     ]
 }
-fn score(c: ParityLookupCost, shots: usize, weights: &[f64]) -> f64 {
+fn score(c: ParityLookupCost, shots: usize, weights: &[f64], scale: f64) -> f64 {
+    let scale = if c.convolution_work > 0 { scale } else { 1. };
     features(c)
         .iter()
         .zip(weights)
         .enumerate()
-        .map(|(i, (v, w))| v * w * if i < 5 { 1. } else { shots as f64 })
+        .map(|(i, (v, w))| v * w * if i < 5 { scale } else { shots as f64 })
         .sum()
 }
 pub(super) fn run(
@@ -41,10 +42,10 @@ pub(super) fn run(
         .skip(1)
         .map(|x| x.parse().unwrap())
         .collect();
-    assert!(weights.is_empty() || weights.len() == 10);
+    assert!(weights.is_empty() || matches!(weights.len(), 10 | 11));
     let make = || plan.sampler(p, rate, 37640).unwrap();
     let options = make().lookup_costs(bytes, 1 << 26).unwrap();
-    let n = options.len() + usize::from(!weights.is_empty());
+    let n = options.len() + usize::from(!weights.is_empty()) + usize::from(weights.len() == 11);
     let mut buf = vec![0; make().words()];
     println!("{build}");
     for repeat in 0..9 {
@@ -54,13 +55,19 @@ pub(super) fn run(
             let s = make();
             let source = start.elapsed().as_nanos();
             let start = Instant::now();
-            let (choice, c) = if method == options.len() {
+            let (choice, c) = if method >= options.len() {
+                let scale = if method == options.len() {
+                    1.
+                } else {
+                    weights[10]
+                };
                 s.lookup_costs(bytes, 1 << 26)
                     .unwrap()
                     .into_iter()
                     .enumerate()
                     .min_by(|(_, x), (_, y)| {
-                        score(*x, shots, &weights).total_cmp(&score(*y, shots, &weights))
+                        score(*x, shots, &weights, scale)
+                            .total_cmp(&score(*y, shots, &weights, scale))
                     })
                     .unwrap()
             } else {
@@ -83,7 +90,11 @@ pub(super) fn run(
             if repeat >= 2 {
                 print!(
                     "{} {choice} {source} {decision} {prep} {draw} {digest} {}",
-                    if method == options.len() { 5 } else { method },
+                    if method >= options.len() {
+                        5 + (method - options.len())
+                    } else {
+                        method
+                    },
                     c.payload_bytes
                 );
                 for x in features(c) {
