@@ -48,3 +48,5 @@ python taguchi_wasm_report.py
 python taguchi_wasm_plot.py
 python ../../maxcut/check_wasm.py linear_parity
 ```
+
+[First and repeated calls in Chrome and Safari](BROWSERS.md) test the same frozen estimate.

@@ -1,3 +1,4 @@
+mod worker_feedback;
 mod worker_audit;
 mod worker_branch;
 mod worker_condition;
@@ -49,6 +50,10 @@ fn main() {
     drop(file);
     assert_eq!(read.len(), 1);
     let params = args[2].parse().unwrap();
+    if args.get(3).is_some_and(|x| x == "feedback") {
+        worker_feedback::run(n, params, &gates, args[4].parse().unwrap());
+        return;
+    }
     let start = Instant::now();
     if args.get(3).is_some_and(|x| x == "schedule") {
         use quantsim_core::core::pauli_response::ProbeSchedule;

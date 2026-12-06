@@ -146,6 +146,41 @@ impl PauliSector {
         Ok(self.solve(address ^ &self.origin))
     }
 
+    /// Reuse the same row elimination for many machine-word addresses.
+    /// An address outside the sector (including outside the register)
+    /// gives None. Coordinates retain the sector's original row order.
+    pub(super) fn word_projector(&self) -> Result<impl Fn(u64) -> Option<u64>, &'static str> {
+        if self.width > 64 {
+            return Err("sector exceeds one word");
+        }
+        let origin = u64::try_from(&self.origin).unwrap();
+        let rows: Vec<_> = if let Some(cache) = &self.decoder {
+            cache
+                .get_or_init(|| Self::decoder(self))
+                .iter()
+                .rev()
+                .map(|(w, (x, label))| (1u64 << w, u64::try_from(x).unwrap(), *label as u64))
+                .collect()
+        } else {
+            self.rows
+                .iter()
+                .enumerate()
+                .map(|(j, (w, x))| (1u64 << w, u64::try_from(x).unwrap(), 1u64 << j))
+                .collect()
+        };
+        Ok(move |address| {
+            let mut offset = address ^ origin;
+            let mut coord = 0;
+            for &(pivot, row, label) in &rows {
+                if offset & pivot != 0 {
+                    offset ^= row;
+                    coord ^= label;
+                }
+            }
+            (offset == 0).then_some(coord)
+        })
+    }
+
     /// Express a Hermitian Pauli in the sector. None means it maps the
     /// entire sector to a disjoint one. Its within-sector expectation then
     /// vanishes, but evolution with it requires an expanded sector.
@@ -183,6 +218,17 @@ impl PauliSector {
     }
 }
 
+// Visit each address pair once using a pivot bit clear in the first address.
+// Requires power-of-two size and 0 < x < size.
+pub(super) fn pairs(size: usize, x: usize, mut visit: impl FnMut(usize, usize)) {
+    let stride = 1usize << x.trailing_zeros();
+    for block in (0..size).step_by(stride * 2) {
+        for i in block..block + stride {
+            visit(i, i ^ x)
+        }
+    }
+}
+
 impl RestrictedPauli {
     /// Apply exp(−i angle P/2) to a compact state in place, including the
     /// sign from restriction. Supply 2^rank amplitudes in compact order.
@@ -208,18 +254,13 @@ impl RestrictedPauli {
                 *v *= factor(i) + c;
             }
         } else {
-            // Visit each pair once by enumerating indices with one pivot bit clear.
-            let stride = 1usize << x.trailing_zeros();
-            for block in (0..state.len()).step_by(2 * stride) {
-                for i in block..block + stride {
-                    let j = i ^ x;
-                    let a = state[i];
-                    let b = state[j];
-                    let u = factor(i);
-                    state[i] = c * a - u.conj() * b;
-                    state[j] = c * b + u * a;
-                }
-            }
+            pairs(state.len(), x, |i, j| {
+                let a = state[i];
+                let b = state[j];
+                let u = factor(i);
+                state[i] = c * a - u.conj() * b;
+                state[j] = c * b + u * a;
+            });
         }
         Ok(())
     }
@@ -500,5 +541,54 @@ impl PauliSectorState {
             }
         }
         unreachable!("unitary sector state has positive norm")
+    }
+}
+
+#[cfg(test)]
+mod word_tests {
+    use super::*;
+    #[test]
+    fn compare_word_projection_to_general_elimination() {
+        let mut s = PauliSector::new(
+            64,
+            BasisIndex::from(0x9au64),
+            &[0x15, 0x32, (1u64 << 63) | 1, 0xa9].map(BasisIndex::from),
+        )
+        .unwrap();
+        for remap in [false, true] {
+            if remap {
+                // Reorder physical wires, preserving the coordinate labels.
+                for (_, v) in &mut s.rows {
+                    *v = BasisIndex::from(u64::try_from(&*v).unwrap().reverse_bits());
+                }
+                s.decoder = Some(OnceLock::new());
+            }
+            let p = s.word_projector().unwrap();
+            for j in 0..1u64 << s.rank() {
+                let a = u64::try_from(s.lift(&BasisIndex::from(j)).unwrap()).unwrap();
+                assert_eq!(p(a), Some(j));
+                for b in 0..64 {
+                    let other = a ^ (1 << b);
+                    let want = s
+                        .project(&BasisIndex::from(other))
+                        .unwrap()
+                        .map(|x| u64::try_from(x).unwrap());
+                    assert_eq!(p(other), want);
+                }
+            }
+        }
+        let full = PauliSector::new(
+            64,
+            BasisIndex::default(),
+            &(0..64)
+                .map(|i| BasisIndex::from(1u64 << i))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert_eq!(full.word_projector().unwrap()(u64::MAX), Some(u64::MAX));
+        assert!(PauliSector::new(65, BasisIndex::default(), &[])
+            .unwrap()
+            .word_projector()
+            .is_err());
     }
 }

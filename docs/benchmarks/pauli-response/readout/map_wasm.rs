@@ -47,6 +47,11 @@ pub extern "C" fn length() -> usize {
 #[no_mangle]
 pub extern "C" fn run(shots: usize, budget: usize) -> *const u8 {
     OUTPUT.with_borrow_mut(|s| s.clear());
+    let (plan, p, rate, spec) = parse();
+    worker_cost::run(&plan, &p, rate, shots, budget, &spec, 0);
+    OUTPUT.with_borrow(|s| s.as_ptr())
+}
+fn parse() -> (LinearParityPlan, Vec<f64>, f64, String) {
     INPUT.with_borrow(|s| {
         let mut l = std::str::from_utf8(s).unwrap().lines();
         let spec = l.next().unwrap();
@@ -96,7 +101,7 @@ pub extern "C" fn run(shots: usize, budget: usize) -> *const u8 {
             })
             .collect::<Vec<_>>();
         let plan = LinearParityPlan::with_uniform(n, p.len(), &gates, &rows, 4096).unwrap();
-        worker_cost::run(&plan, &p, rate, shots, budget, spec, 0);
-    });
-    OUTPUT.with_borrow(|s| s.as_ptr())
+        (plan, p, rate, spec.to_owned())
+    })
 }
+mod browser_call;

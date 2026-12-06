@@ -4,6 +4,8 @@
 
 In a calibration experiment, a control can turn slightly too far in either direction. The usual measurement of our 18-qubit test circuit gives exactly the same distribution for **all 256 ways to assign signs to eight offsets** at fixed magnitudes. Repeating that measurement cannot determine which way to adjust a control. Quantsim reads the circuit and designs a different setting. Every shot now carries eight signals, each obtained by comparing two measured bits. The same setting works for all the offsets. A setting means one circuit configuration repeated for many shots.
 
+[Closing the loop](feedback/README.md) applies one correction from 4,096 shots and evaluates the original circuit on fresh shots, including weak and zero-offset controls.
+
 ## A shot experiment
 
 The ladder has nine Bell pairs on its rungs. The upper rail experiences 28 rotations about neighboring XⱼZⱼ₊₁ axes, followed by the inverse Bell preparation. Adjacent generators anticommute. Each edge has an independent total offset distributed equally over its occurrences. There are 64 gates counting each Pauli rotation as one gate. The generated measurement uses Y on eight wires and X on the others, with zero additional entangling gates. The eight scores at zero are signed two-bit parities. Their covariance is the identity. The mean score is a first-order estimate of the signed angles in radians.

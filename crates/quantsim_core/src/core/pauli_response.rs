@@ -26,6 +26,8 @@ pub use readout::{
 };
 mod span;
 mod temporal;
+mod weighted;
+pub use weighted::{LocalTransition, NumberProjectedPlan, WeightedResponsePlan};
 use frame::{Bits, Frame};
 type Result<T> = std::result::Result<T, &'static str>;
 const LIMIT: &str = "Pauli response exceeds planning budget";

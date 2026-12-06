@@ -27,3 +27,5 @@ Moving from 800 to 900 °C changes yield by +1 point on A380 and −13 on SBA-15
 For a Taguchi-style robustness test, fully cross two supports, two treatments and two Pt loadings (eight settings), each in dry and humid conditions (16 cells before controls and replication). This preserves the support-by-treatment interaction. Include a blank and an established catalyst, randomize within day and replicate independent preparations. Score sustained CO₂ production per mass of platinum alongside absolute removal, byproducts and loss of activity. Freeze predictions before an independent family is measured. Report all results, including failures. Establish longevity, food-storage safety and cost before making an application claim.
 
 The [molecular water interaction test](WATER.md) checks the proposed first calculation and compares two Quantsim preparation methods.
+
+[The manganese dioxide spectrum test](MANGANESE.md) compares Quantsim with two measured gas-phase electron detachment energies before attempting a catalyst ranking.

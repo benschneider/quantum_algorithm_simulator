@@ -64,15 +64,12 @@ pub(super) fn run(
                 } else {
                     weights[10]
                 };
-                s.lookup_costs(bytes, 1 << 26)
-                    .unwrap()
-                    .into_iter()
-                    .enumerate()
-                    .min_by(|(_, x), (_, y)| {
-                        score(*x, shots, &weights, scale)
-                            .total_cmp(&score(*y, shots, &weights, scale))
-                    })
-                    .unwrap()
+                choose(
+                    s.lookup_costs(bytes, 1 << 26).unwrap(),
+                    shots,
+                    &weights,
+                    scale,
+                )
             } else {
                 (method, options[method])
             };
@@ -107,4 +104,19 @@ pub(super) fn run(
             }
         }
     }
+}
+
+pub(super) fn choose(
+    options: Vec<ParityLookupCost>,
+    shots: usize,
+    weights: &[f64],
+    scale: f64,
+) -> (usize, ParityLookupCost) {
+    options
+        .into_iter()
+        .enumerate()
+        .min_by(|(_, x), (_, y)| {
+            score(*x, shots, weights, scale).total_cmp(&score(*y, shots, weights, scale))
+        })
+        .unwrap()
 }

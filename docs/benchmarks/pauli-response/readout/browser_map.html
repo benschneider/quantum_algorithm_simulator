@@ -1,0 +1,26 @@
+<!doctype html><meta charset="utf-8"><title>Quantsim sampling benchmark</title>
+<h1>Quantsim sampling benchmark</h1><p id="status">Preparing the local experiment.</p>
+<script type="module">
+const status=document.querySelector('#status');
+let hidden=document.hidden;
+document.addEventListener('visibilitychange',()=>{hidden ||= document.hidden});
+const send=async(data)=>{if(!(await fetch('/result',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})).ok)throw Error('save failed')};
+try{
+ const {fixtures,orders}=await (await fetch('/cases')).json();
+ for(const [block,ids] of orders.entries()){
+  while(document.hidden) await new Promise(r=>document.addEventListener('visibilitychange',r,{once:true}));
+  hidden=false;
+  status.textContent='Measuring block '+(block+1)+' of '+orders.length+'.';
+  const worker=new Worker('/worker.js');
+  const result=await new Promise((resolve,reject)=>{
+    worker.onmessage=e=>resolve(e.data);
+    worker.onerror=e=>reject(Error(e.message));
+    worker.postMessage({cases:ids.map(id=>fixtures[id]),block});
+  }).finally(()=>worker.terminate());
+  if(result.error)throw Error(result.error);
+  await send({...result,hidden});
+  hidden=document.hidden;
+ }
+ status.textContent='Measurements saved locally. You may close this tab.';
+}catch(e){status.textContent=String(e);await send({error:String(e)});}
+</script>
