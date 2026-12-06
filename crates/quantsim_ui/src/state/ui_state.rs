@@ -49,6 +49,7 @@ pub enum LeftPanelTab {
 /// Represents the selected tab in the central panel.
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
 pub enum CentralPanelTab {
+    Molecule,
     Circuit,
     Layout,
     JsonEditor,
@@ -137,6 +138,7 @@ use nalgebra::{Complex, DMatrix};
 /// updated by the message handlers in response to user actions.
 #[derive(Debug)]
 pub struct UIState {
+    pub(crate) molecule: crate::components::molecule::Lesson,
     pub placement_mode: PlacementMode,
     pub active_left_tab: LeftPanelTab,
     pub active_central_tab: CentralPanelTab,
@@ -182,6 +184,7 @@ impl Default for UIState {
             placement_mode: PlacementMode::Idle,
             active_left_tab: LeftPanelTab::GatePalette,
             active_central_tab: CentralPanelTab::Circuit,
+            molecule: Default::default(),
             active_info_tab: InfoPanelTab::GateReference,
             active_tutorial_step: TutorialStep::TutorialIntro,
             tutorial_cache: Default::default(),

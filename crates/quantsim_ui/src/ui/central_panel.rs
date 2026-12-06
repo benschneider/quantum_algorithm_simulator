@@ -16,7 +16,10 @@ use crate::state::{
 /// a specific part of the UI.
 pub fn render(state: &mut AppState, ctx: &egui::Context, messages: &mut Vec<Message>) {
     let compact_palette = ctx.available_rect().width() < 720.0;
-    let show_palette = state.ui_state.active_central_tab != CentralPanelTab::Layout;
+    let show_palette = matches!(
+        state.ui_state.active_central_tab,
+        CentralPanelTab::Circuit | CentralPanelTab::JsonEditor
+    );
     if show_palette && !compact_palette {
         egui::SidePanel::left("left_panel").show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -63,6 +66,17 @@ pub fn render(state: &mut AppState, ctx: &egui::Context, messages: &mut Vec<Mess
             if ui
                 .selectable_value(
                     &mut state.ui_state.active_central_tab,
+                    CentralPanelTab::Molecule,
+                    "Molecule",
+                )
+                .clicked()
+            {
+                state.ui_state.next_playback_step_at = None;
+                state.ui_state.show_results_window = false;
+            }
+            if ui
+                .selectable_value(
+                    &mut state.ui_state.active_central_tab,
                     CentralPanelTab::JsonEditor,
                     "JSON",
                 )
@@ -73,11 +87,27 @@ pub fn render(state: &mut AppState, ctx: &egui::Context, messages: &mut Vec<Mess
         });
         ui.separator();
 
-        circuit_controls::circuit_controls(ui, state, messages);
+        if state.ui_state.active_central_tab != CentralPanelTab::Molecule {
+            circuit_controls::circuit_controls(ui, state, messages);
+        }
         if let Some(error) = &state.ui_state.error_message {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
         match state.ui_state.active_central_tab {
+            CentralPanelTab::Molecule => {
+                egui::ScrollArea::vertical()
+                    .id_salt("water_workspace")
+                    .show(ui, |ui| {
+                        if let Some((c, step)) = state.ui_state.molecule.show(ui) {
+                            let data: quantsim_core::circuit::CircuitData = c.into();
+                            messages.push(Message::UpdateCircuitFromJson(
+                                serde_json::to_string(&data).unwrap(),
+                            ));
+                            messages.push(Message::SelectTimestep(step));
+                            state.ui_state.active_central_tab = CentralPanelTab::Circuit;
+                        }
+                    });
+            }
             CentralPanelTab::Circuit => {
                 // Keep overflowing timelines discoverable even before the pointer enters the grid.
                 ui.spacing_mut().scroll.floating = false;

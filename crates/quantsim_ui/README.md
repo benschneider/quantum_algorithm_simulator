@@ -1,10 +1,22 @@
 # quantsim_ui
 
 [![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-informational?style=flat-square)](https://github.com/benschneider/quantum_algorithm_simulator/blob/735b481d5659d03b5f8a9a919480ac9a9cd60f43/COPYRIGHT.md)
-[![Rust](https://img.shields.io/badge/Rust-1.87.0-orange?logo=rust)](https://github.com/benschneider/quantum_algorithm_simulator/blob/735b481d5659d03b5f8a9a919480ac9a9cd60f43/crates/quantsim_ui/rust-toolchain)
+[![Rust](https://img.shields.io/badge/Rust-stable-orange?logo=rust)](https://github.com/benschneider/quantum_algorithm_simulator/blob/main/crates/quantsim_ui/rust-toolchain)
 [![WASM](https://img.shields.io/badge/Target-WASM-563d7c?logo=webassembly&logoColor=white)]
 
 A quantum circuit editor built with `egui` for the desktop and WebAssembly. Build gates on the timeline, inspect their physical positions in **2D layout**, or follow a wire through successive timesteps in **3D stack**.
+
+## Water stretch lesson
+
+Open **Molecule** and drag the outlined hydrogen. **Generate Hamiltonian** shows
+the physical energy terms, the orbital matrix, and the equivalent qubit
+operators. **Solve bond scan** plots energy and force. Click a point to step
+through its five preparation gates. The editor keeps your current circuit
+until you confirm a replacement.
+
+The lesson runs locally in Rust on desktop and web. See the
+[model and validation notes](../../docs/benchmarks/chemistry-readout/WATER_VIEW.md)
+for the assumptions behind the curve.
 
 ## Features
 
@@ -25,7 +37,7 @@ Try the application online: https://benschneider.github.io/quantum_algorithm_sim
 
 ### Prerequisites
 
-- Rust 1.87.0 and the `wasm32-unknown-unknown` target for the web build, as specified in the [UI toolchain](https://github.com/benschneider/quantum_algorithm_simulator/blob/735b481d5659d03b5f8a9a919480ac9a9cd60f43/crates/quantsim_ui/rust-toolchain)
+- Rust stable and the `wasm32-unknown-unknown` target for the web build, as specified in the [UI toolchain](https://github.com/benschneider/quantum_algorithm_simulator/blob/main/crates/quantsim_ui/rust-toolchain)
 - Trunk (for WASM builds)
 
 ### Local Development
