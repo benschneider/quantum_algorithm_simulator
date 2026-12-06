@@ -1,0 +1,60 @@
+--- a/crates/quantsim_core/src/core/compact/monomial/tables/paths.rs
++++ b/crates/quantsim_core/src/core/compact/monomial/tables/paths.rs
+@@ -184,27 +184,37 @@
+     let allowed = ((2u128 << c.num_qubits).min(1 << 20) as usize) / count;
+     let compatible = |a| plan.checks.iter().all(|eq| !eq.value(a));
+     if likely_repeats(addresses, compatible) {
+-        let mut sorted = addresses
+-            .iter()
+-            .enumerate()
+-            .filter_map(|(i, x)| {
+-                let a = u64::try_from(x).expect("validated address");
+-                compatible(a).then_some((a, i))
++        let mut dictionary = std::collections::HashMap::<u64, u32>::new();
++        let mut unique = Vec::new();
++        let mut slots = Vec::with_capacity(addresses.len());
++        for address in addresses {
++            let a = u64::try_from(address).ok()?;
++            if !compatible(a) {
++                slots.push(u32::MAX);
++                continue;
++            }
++            let id = *dictionary.entry(a).or_insert(unique.len() as u32);
++            if id as usize == unique.len() {
++                if unique.len() == allowed {
++                    return None;
++                }
++                unique.push(a);
++            }
++            slots.push(id);
++        }
++        drop(dictionary);
++        let n = unique.len();
++        let amplitudes = evaluate(c.num_qubits, plan, n, n, unique.into_iter().enumerate())?;
++        let values = slots
++            .into_iter()
++            .map(|id| {
++                if id == u32::MAX {
++                    C::ZERO
++                } else {
++                    amplitudes[id as usize]
++                }
+             })
+-            .collect::<Vec<_>>();
+-        sorted.sort_unstable_by_key(|x| x.0);
+-        let groups = || sorted.chunk_by(|a, b| a.0 == b.0);
+-        let accepted = groups().count();
+-        if accepted > allowed {
+-            return None;
+-        }
+-        let requests = groups().map(|g| (g[0].1, g[0].0));
+-        let mut values = evaluate(c.num_qubits, plan, addresses.len(), accepted, requests)?;
+-        for group in groups() {
+-            for &(_, i) in &group[1..] {
+-                values[i] = values[group[0].1];
+-            }
+-        }
++            .collect();
+         return Some(AmplitudeBatch::new(
+             AmplitudeBatchMethod::ConstrainedPaths,
+             values,

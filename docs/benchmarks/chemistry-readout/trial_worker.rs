@@ -13,7 +13,9 @@ fn main() -> io::Result<()> {
     let addresses: Vec<BasisIndex> = (0..1usize << n).map(BasisIndex::from).collect();
     let mut angles = vec![0.; addresses.len() - 1];
     let rebuild = args.get(2).is_some_and(|arg| arg == "rebuild");
-    let mut plan = (!rebuild).then(|| RyPreparation::new(&angles).unwrap());
+    let ideal = args.get(2).is_some_and(|arg| arg == "ideal");
+    let mut real = vec![0.; if ideal { addresses.len() } else { 0 }];
+    let mut plan = (!rebuild && !ideal).then(|| RyPreparation::new(&angles).unwrap());
     let mut frame = vec![0; angles.len() * 8];
     let mut input = io::stdin().lock();
     let mut out = io::BufWriter::new(io::stdout().lock());
@@ -24,6 +26,19 @@ fn main() -> io::Result<()> {
         let start = Instant::now();
         for (a, bytes) in angles.iter_mut().zip(frame.chunks_exact(8)) {
             *a = f64::from_le_bytes(bytes.try_into().unwrap());
+        }
+        if ideal {
+            let bound = Instant::now();
+            RyPreparation::ideal_amplitudes_into(&angles, &mut real).unwrap();
+            let elapsed = bound.elapsed().as_secs_f64();
+            out.write_all(&(bound - start).as_secs_f64().to_le_bytes())?;
+            out.write_all(&elapsed.to_le_bytes())?;
+            for x in &real {
+                out.write_all(&x.to_le_bytes())?;
+                out.write_all(&0f64.to_le_bytes())?;
+            }
+            out.flush()?;
+            continue;
         }
         if rebuild {
             drop(plan.take());

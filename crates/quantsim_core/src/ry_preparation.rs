@@ -20,6 +20,74 @@ pub struct RyPreparation {
 }
 
 impl RyPreparation {
+    /// Differentiates the ideal real state from [Self::ideal_amplitudes_into].
+    /// Given one weight per output amplitude, writes the angle derivatives of
+    /// their weighted sum and returns that sum. For a differentiable objective
+    /// of the state, supply its amplitude derivatives as the weights to obtain
+    /// its angle gradient. The weights are held fixed during this contraction.
+    ///
+    /// Visits each branch once with one stack frame per level and no heap
+    /// scratch. Zero parent amplitudes require no special case or division.
+    /// Invalid dimensions or nonfinite inputs leave the gradient unchanged.
+    pub fn ideal_pullback_into(
+        angles: &[f64],
+        weights: &[f64],
+        gradient: &mut [f64],
+    ) -> Result<f64, &'static str> {
+        if !weights.len().is_power_of_two()
+            || angles.len() != weights.len() - 1
+            || gradient.len() != angles.len()
+        {
+            return Err("expected one weight per leaf and one derivative per branch");
+        }
+        if angles.iter().chain(weights).any(|x| !x.is_finite()) {
+            return Err("expected finite branch angles and weights");
+        }
+        fn visit(i: usize, parent: f64, a: &[f64], w: &[f64], g: &mut [f64]) -> f64 {
+            if i >= a.len() {
+                return w[i - a.len()];
+            }
+            let (s, c) = (a[i] * 0.5).sin_cos();
+            let l = visit(2 * i + 1, parent * c, a, w, g);
+            let r = visit(2 * i + 2, parent * s, a, w, g);
+            g[i] = (parent * 0.5) * (c * r - s * l);
+            c * l + s * r
+        }
+        Ok(visit(0, 1., angles, weights, gradient))
+    }
+
+    /// Writes the ideal real amplitudes from a complete tree of conditional
+    /// Ry angles acting on the zero state. Uses the branch order of [Self::new]
+    /// and writes in ascending basis order. The output length must be a power
+    /// of two and exactly one greater than the angle count. An empty tree
+    /// prepares the scalar 1. Invalid input leaves the output unchanged.
+    ///
+    /// This evaluates the original f64 angles. [Self::circuit] exposes a
+    /// decomposition with rounded f32 gate parameters, whose final amplitudes
+    /// may differ. Use the circuit for stepping and gate-level results.
+    /// Work is linear in the output length with constant auxiliary storage.
+    pub fn ideal_amplitudes_into(angles: &[f64], out: &mut [f64]) -> Result<(), &'static str> {
+        if !out.len().is_power_of_two() || angles.len() != out.len() - 1 {
+            return Err("expected a complete branch tree and one output per leaf");
+        }
+        if angles.iter().any(|a| !a.is_finite()) {
+            return Err("expected finite branch angles");
+        }
+        out[0] = 1.;
+        let mut count = 1;
+        while count < out.len() {
+            // Expand backwards so children only overwrite consumed parents.
+            for i in (0..count).rev() {
+                let (s, c) = (0.5 * angles[count - 1 + i]).sin_cos();
+                let parent = out[i];
+                out[2 * i] = parent * c;
+                out[2 * i + 1] = parent * s;
+            }
+            count *= 2;
+        }
+        Ok(())
+    }
+
     /// Prepare independent branch-angle frames and evaluate each bound circuit.
     ///
     /// Each active lane retains one layout and its scratch arrays throughout
@@ -368,6 +436,90 @@ fn certified(sum: f64, radius: f64, count: usize) -> Option<f32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ideal_pullback_matches_shifted_amplitudes() {
+        use super::RyPreparation as Ry;
+        for depth in 0..=7 {
+            let n = 1 << depth;
+            let w: Vec<_> = (0..n).map(|i| (i as f64 + 0.9).sin()).collect();
+            let dot = |a: &[f64]| {
+                let mut v = vec![0.; n];
+                Ry::ideal_amplitudes_into(a, &mut v).unwrap();
+                v.iter().zip(&w).map(|(x, y)| x * y).sum::<f64>()
+            };
+            for scale in [0., 1e-12, 7.] {
+                let mut a: Vec<_> = (0..n - 1).map(|i| (i as f64).cos() * scale).collect();
+                let mut g = vec![f64::NAN; n - 1];
+                let value = Ry::ideal_pullback_into(&a, &w, &mut g).unwrap();
+                assert!((value - dot(&a)).abs() < 2e-14);
+                for i in 0..a.len() {
+                    let old = a[i];
+                    a[i] = old + std::f64::consts::PI;
+                    let plus = dot(&a);
+                    a[i] = old - std::f64::consts::PI;
+                    let minus = dot(&a);
+                    a[i] = old;
+                    assert!((g[i] - (plus - minus) * 0.25).abs() < 2e-14);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ideal_pullback_rejects_invalid_frames_before_writing() {
+        for (angles, weights) in [
+            (vec![], vec![]),
+            (vec![], vec![1.]),
+            (vec![1.], vec![0.; 3]),
+            (vec![f64::NAN], vec![0.; 2]),
+            (vec![1.], vec![0., f64::INFINITY]),
+        ] {
+            let mut g = [17.];
+            assert!(super::RyPreparation::ideal_pullback_into(&angles, &weights, &mut g).is_err());
+            assert_eq!(g, [17.]);
+        }
+    }
+
+    #[test]
+    fn ideal_tree_matches_individual_paths_and_reuses_output() {
+        for depth in 0..=9 {
+            let mut out = vec![f64::NAN; 1 << depth];
+            for offset in [0., 1.25] {
+                let angles: Vec<_> = (0..out.len() - 1)
+                    .map(|i| (i as f64 * 1.71 + offset).cos() * 8.)
+                    .collect();
+                super::RyPreparation::ideal_amplitudes_into(&angles, &mut out).unwrap();
+                for (i, value) in out.iter().enumerate() {
+                    let mut node = 0;
+                    let mut expected = 1.;
+                    for bit in (0..depth).rev() {
+                        let a = angles[node] / 2.;
+                        let right = (i >> bit) & 1;
+                        expected *= if right == 1 { a.sin() } else { a.cos() };
+                        node = 2 * node + 1 + right;
+                    }
+                    assert!((expected - value).abs() < 2e-15);
+                }
+                assert!((out.iter().map(|x| x * x).sum::<f64>() - 1.).abs() < 3e-15);
+            }
+        }
+    }
+
+    #[test]
+    fn ideal_tree_rejects_invalid_frames_before_writing() {
+        for (len, angles) in [
+            (0, vec![]),
+            (3, vec![0.; 2]),
+            (4, vec![0.; 2]),
+            (4, vec![0., 0., f64::NAN]),
+            (2, vec![f64::INFINITY]),
+        ] {
+            let mut out = vec![17.; len];
+            assert!(super::RyPreparation::ideal_amplitudes_into(&angles, &mut out).is_err());
+            assert_eq!(out, vec![17.; len]);
+        }
+    }
+
     use super::*;
 
     #[test]

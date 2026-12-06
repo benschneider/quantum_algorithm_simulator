@@ -48,3 +48,6 @@ pub mod parity_network;
 
 /// Pauli expectations and gradients using input-state constraints.
 pub mod pauli_response;
+
+/// Exact restriction of Pauli strings to an affine computational-basis sector.
+pub mod pauli_sector;

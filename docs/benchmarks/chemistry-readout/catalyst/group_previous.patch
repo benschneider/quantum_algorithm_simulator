@@ -1,0 +1,190 @@
+--- a/crates/quantsim_core/src/core/compact/monomial/tables/paths.rs
++++ b/crates/quantsim_core/src/core/compact/monomial/tables/paths.rs
+@@ -168,110 +168,6 @@
+     sample[..n].windows(2).filter(|x| x[0] == x[1]).count() >= 16
+ }
+
+-// A compatible address is uniquely determined by its nonpivot bits.
+-// Pivot on high bits first so common layouts can index with a low-bit mask.
+-// Missing low coordinates are filled with the surviving high coordinates.
+-struct Coordinates {
+-    keep: u64,
+-    moves: Vec<(u64, u32)>,
+-    size: usize,
+-}
+-impl Coordinates {
+-    fn new(width: usize, checks: &[Form]) -> Option<Self> {
+-        let mut free = (1u64 << width) - 1;
+-        if width > 16 {
+-            let mut pivots = Vec::new();
+-            for &eq in checks {
+-                let mut row = eq;
+-                row.reduce(&pivots);
+-                if row.0 != 0 {
+-                    let bit = 1 << row.0.ilog2();
+-                    free ^= bit;
+-                    pivots.push((bit, row));
+-                }
+-            }
+-        }
+-        let d = free.count_ones();
+-        if d > 16 {
+-            return None;
+-        }
+-        let low = (1 << d) - 1;
+-        let mut high = free & !low;
+-        let mut holes = low & !free;
+-        let mut moves = Vec::new();
+-        while high != 0 {
+-            let dest = holes.trailing_zeros();
+-            moves.push((1 << dest, high.trailing_zeros() - dest));
+-            holes &= holes - 1;
+-            high &= high - 1;
+-        }
+-        Some(Self {
+-            keep: low & free,
+-            moves,
+-            size: 1 << d,
+-        })
+-    }
+-    fn key(&self, a: u64) -> usize {
+-        let mut k = a & self.keep;
+-        for &(mask, shift) in &self.moves {
+-            k |= (a >> shift) & mask
+-        }
+-        k as usize
+-    }
+-}
+-
+-fn indexed(
+-    width: usize,
+-    plan: Plan,
+-    addresses: &[B],
+-    allowed: usize,
+-    index: Coordinates,
+-) -> Option<AmplitudeBatch> {
+-    // The probe requires repeats in a batch of at most 65,536, so
+-    // there are fewer than 65,536 distinct IDs. Reserve MAX for zero.
+-    let mut dictionary = vec![u16::MAX; index.size];
+-    let mut unique = Vec::new();
+-    let mut slots = Vec::with_capacity(addresses.len());
+-    for address in addresses {
+-        let a = u64::try_from(address).ok()?;
+-        let id = &mut dictionary[index.key(a)];
+-        if *id != u16::MAX {
+-            // An incompatible address can alias a compatible one.
+-            slots.push(if unique[*id as usize] == a {
+-                *id
+-            } else {
+-                u16::MAX
+-            });
+-        } else if plan.checks.iter().all(|eq| !eq.value(a)) {
+-            if unique.len() == allowed || unique.len() == usize::from(u16::MAX) {
+-                return None;
+-            }
+-            *id = unique.len() as u16;
+-            unique.push(a);
+-            slots.push(*id);
+-        } else {
+-            slots.push(u16::MAX)
+-        }
+-    }
+-    drop(dictionary);
+-    let n = unique.len();
+-    let amplitudes = evaluate(width, plan, n, n, unique.into_iter().enumerate())?;
+-    let values = slots
+-        .into_iter()
+-        .map(|id| {
+-            if id == u16::MAX {
+-                C::ZERO
+-            } else {
+-                amplitudes[id as usize]
+-            }
+-        })
+-        .collect();
+-    Some(AmplitudeBatch::new(
+-        AmplitudeBatchMethod::ConstrainedPaths,
+-        values,
+-    ))
+-}
+-
+ pub(in crate::core::compact) fn try_paths(
+     c: &Circuit,
+     depth: usize,
+@@ -288,9 +184,6 @@
+     let allowed = ((2u128 << c.num_qubits).min(1 << 20) as usize) / count;
+     let compatible = |a| plan.checks.iter().all(|eq| !eq.value(a));
+     if likely_repeats(addresses, compatible) {
+-        if let Some(index) = Coordinates::new(c.num_qubits, &plan.checks) {
+-            return indexed(c.num_qubits, plan, addresses, allowed, index);
+-        }
+         let mut sorted = addresses
+             .iter()
+             .enumerate()
+@@ -584,65 +477,4 @@
+             );
+         }
+     }
+-
+-    #[test]
+-    fn nonpivot_coordinates_are_injective_on_an_affine_image() {
+-        // Five independent high bits. Low bits determined by affine
+-        // equations, with dependent rows and nonzero constants.
+-        let mut checks = Vec::new();
+-        for i in 0..14 {
+-            checks.push(Form(
+-                (1 << i) | if i % 3 == 0 { 1 << (14 + i % 5) } else { 0 },
+-                i % 2 == 1,
+-            ));
+-        }
+-        let mut row = checks[0];
+-        row.xor(checks[3]);
+-        checks.insert(0, row);
+-        let proj = Coordinates::new(19, &checks).unwrap();
+-        assert_eq!(proj.size, 32);
+-        let mut seen = vec![false; 32];
+-        for a in 0..1 << 19 {
+-            if checks.iter().all(|eq| !eq.value(a)) {
+-                assert!(!std::mem::replace(&mut seen[proj.key(a)], true));
+-            }
+-        }
+-        assert!(seen.iter().all(|x| *x));
+-        assert!(Coordinates::new(19, &checks[1..3]).is_none());
+-        assert!(Coordinates::new(19, &checks[1..4]).is_some());
+-        // A high surviving bit must fill a hole in the low bits.
+-        let proj = Coordinates::new(
+-            63,
+-            &(0..62).map(|i| Form(1 << i, false)).collect::<Vec<_>>(),
+-        )
+-        .unwrap();
+-        assert_eq!(proj.size, 2);
+-        assert_eq!(proj.key(1 << 62), 1);
+-    }
+-
+-    #[test]
+-    fn incompatible_aliases_before_and_after_the_first_match() {
+-        let mut c = Circuit::new(20);
+-        add(&mut c, Gate::Ry, &[19], &[0.25]);
+-        add(&mut c, Gate::CY, &[19, 0], &[]);
+-        add(&mut c, Gate::H, &[18], &[]);
+-        let state = c.run_pauli_sector_prefix(usize::MAX, 16).unwrap();
+-        let pattern = [
+-            1,
+-            1 << 19,
+-            0,
+-            (1 << 19) | 1,
+-            1 << 18,
+-            1,
+-            (1 << 19) | (1 << 18) | 1,
+-            1 << 19,
+-        ];
+-        let addresses = (0..4096)
+-            .map(|i| B::from(pattern[i % pattern.len()] as u32))
+-            .collect::<Vec<_>>();
+-        let batch = try_paths(&c, usize::MAX, &addresses).unwrap();
+-        for (v, a) in batch.amplitudes().iter().zip(&addresses) {
+-            assert!((*v - state.amplitude(a).unwrap()).norm() < 1e-15);
+-        }
+-    }
+-}
++}

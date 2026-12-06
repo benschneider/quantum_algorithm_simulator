@@ -1,0 +1,305 @@
+--- a/crates/quantsim_core/src/core/compact/monomial/tables/paths.rs
++++ b/crates/quantsim_core/src/core/compact/monomial/tables/paths.rs
+@@ -11,7 +11,6 @@
+ const CHUNK: usize = 16384;
+
+ struct Plan {
+-    compiled: Vec<Table>,
+     width: usize,
+     terms: Vec<Term>,
+     free: u64,
+@@ -19,13 +18,6 @@
+ }
+
+ impl Plan {
+-    fn method(&self) -> AmplitudeBatchMethod {
+-        if self.compiled.is_empty() {
+-            AmplitudeBatchMethod::ConstrainedPaths
+-        } else {
+-            AmplitudeBatchMethod::FactoredPaths
+-        }
+-    }
+     fn count(&self) -> usize {
+         1 << self.free.count_ones()
+     }
+@@ -154,7 +146,6 @@
+         }
+     }
+     Some(Plan {
+-        compiled: Vec::new(),
+         width: n,
+         terms,
+         free,
+@@ -304,7 +295,6 @@
+     }
+     drop(dictionary);
+     let n = unique.len();
+-    let method = plan.method();
+     let amplitudes = evaluate(width, plan, n, n, unique.into_iter().enumerate())?;
+     let values = slots
+         .into_iter()
+@@ -316,7 +306,10 @@
+             }
+         })
+         .collect();
+-    Some(AmplitudeBatch::new(method, values))
++    Some(AmplitudeBatch::new(
++        AmplitudeBatchMethod::ConstrainedPaths,
++        values,
++    ))
+ }
+
+ pub(in crate::core::compact) fn try_paths(
+@@ -330,29 +323,10 @@
+     {
+         return None;
+     }
+-    let mut plan = plan(c, depth)?;
+-    let repeats = likely_repeats(addresses, |a| plan.checks.iter().all(|eq| !eq.value(a)));
+-    // A small repeated set already has a cheap evaluator. Beyond the
+-    // global free-bit limit, local tables may still admit the batch.
+-    let bits = plan.free.count_ones() as usize;
+-    if bits > 1 && (!repeats || bits > MAX_FREE) {
+-        if let Some(tables) = factor::prepare(c.num_qubits, &plan, addresses.len()) {
+-            plan.terms.clear();
+-            plan.free = 0;
+-            plan.compiled = tables;
+-        }
+-    }
+-    read_paths(c, depth, addresses, plan, repeats)
+-}
+-
+-fn read_paths(
+-    c: &Circuit,
+-    depth: usize,
+-    addresses: &[B],
+-    plan: Plan,
+-    repeats: bool,
+-) -> Option<AmplitudeBatch> {
+-    let method = plan.method();
++    let plan = plan(c, depth)?;
++    if let Some(v) = factor::try_batch(c.num_qubits, &plan, addresses) {
++        return Some(v);
++    }
+     if plan.free.count_ones() as usize > MAX_FREE {
+         return None;
+     }
+@@ -365,7 +339,7 @@
+             || (n <= hard && n <= *extra.get_or_insert_with(|| extension(c, depth, plan, allowed)))
+     };
+     let compatible = |a| plan.checks.iter().all(|eq| !eq.value(a));
+-    if repeats {
++    if likely_repeats(addresses, compatible) {
+         if let Some(index) = Coordinates::new(c.num_qubits, &plan.checks) {
+             return indexed(c.num_qubits, plan, addresses, fits, index);
+         }
+@@ -390,7 +364,10 @@
+                 values[i] = values[group[0].1];
+             }
+         }
+-        return Some(AmplitudeBatch::new(method, values));
++        return Some(AmplitudeBatch::new(
++            AmplitudeBatchMethod::ConstrainedPaths,
++            values,
++        ));
+     }
+     // Without grouping, only scan twice if the conservative bound would
+     // reject this batch. Keep a separate bound on the scan itself.
+@@ -413,7 +390,10 @@
+             }
+         }
+         if accepted == 0 {
+-            return Some(AmplitudeBatch::new(method, vec![C::ZERO; addresses.len()]));
++            return Some(AmplitudeBatch::new(
++                AmplitudeBatchMethod::ConstrainedPaths,
++                vec![C::ZERO; addresses.len()],
++            ));
+         }
+     }
+     let requests = addresses
+@@ -421,7 +401,10 @@
+         .enumerate()
+         .map(|(i, a)| (i, u64::try_from(a).expect("validated address")));
+     let values = evaluate(c.num_qubits, plan, addresses.len(), accepted, requests)?;
+-    Some(AmplitudeBatch::new(method, values))
++    Some(AmplitudeBatch::new(
++        AmplitudeBatchMethod::ConstrainedPaths,
++        values,
++    ))
+ }
+
+ fn evaluate(
+@@ -435,10 +418,7 @@
+     let compatible = |a| plan.checks.iter().all(|eq| !eq.value(a));
+     let work = accepted * count;
+     let limit = (work.ilog2() as usize).saturating_sub(3).clamp(3, 8);
+-    let mut shared = plan.compiled;
+-    if shared.is_empty() {
+-        shared.push(Table::default());
+-    }
++    let mut shared = vec![Table::default()];
+     let mut varying = vec![Table::default()];
+     let mask = plan.free;
+     let offsets = assignments(mask);
+@@ -644,13 +624,7 @@
+             let a = (0..4096u32)
+                 .map(|i| B::from((i * 17) % unique))
+                 .collect::<Vec<_>>();
+-            let batch = read_paths(
+-                &c,
+-                usize::MAX,
+-                &a,
+-                plan(&c, usize::MAX).unwrap(),
+-                likely_repeats(&a, |_| true),
+-            );
++            let batch = try_paths(&c, usize::MAX, &a);
+             if unique > 512 {
+                 assert!(batch.is_none());
+                 continue;
+--- a/crates/quantsim_core/src/core/compact/monomial/tables/paths/factor.rs
++++ b/crates/quantsim_core/src/core/compact/monomial/tables/paths/factor.rs
+@@ -1,6 +1,8 @@
+ //! Condition on the output. Factors linked by internal variables must
+ //! be summed together. Independent groups contribute multiplicatively.
+-use super::{assignments, evaluate, Plan, Table, Term, MAX_FREE};
++use super::{
++    assignments, evaluate, AmplitudeBatch, AmplitudeBatchMethod, Plan, Table, Term, B, C, MAX_FREE,
++};
+ const RANK: usize = 8;
+ const PREP: usize = 32768;
+ const MAX_TABLES: usize = 256;
+@@ -123,8 +125,8 @@
+     Some((groups, shared))
+ }
+
+-pub(super) fn prepare(width: usize, plan: &Plan, n: usize) -> Option<Vec<Table>> {
+-    if plan.free == 0 || n < 512 || n > 1 << 20 {
++pub(super) fn try_batch(width: usize, plan: &Plan, addresses: &[B]) -> Option<AmplitudeBatch> {
++    if plan.free == 0 || addresses.len() < 512 || addresses.len() > 1 << 20 {
+         return None;
+     }
+     let (groups, shared) = groups(plan)?;
+@@ -132,7 +134,7 @@
+         .iter()
+         .map(|g| 1usize << (g.basis.rows.len() + g.free.count_ones() as usize))
+         .sum();
+-    if work > PREP || work > n * 4 {
++    if work > PREP || work > addresses.len() * 4 {
+         return None;
+     }
+     let mut tables = vec![Table::default()];
+@@ -150,7 +152,6 @@
+         let reps = assignments(g.basis.pivots);
+         let n = reps.len();
+         let part = Plan {
+-            compiled: Vec::new(),
+             width: plan.width,
+             terms: g.terms,
+             free: g.free,
+@@ -162,88 +163,26 @@
+             values,
+         });
+     }
+-    Some(tables)
+-}
+-
+-#[cfg(test)]
+-mod tests {
+-    use super::super::{plan, try_paths, AmplitudeBatchMethod, Circuit, Gate, B};
+-    use super::*;
+-    use crate::core::types::Operation;
+-
+-    #[test]
+-    fn representatives_are_dual_to_parity_rows() {
+-        let mut b = Basis::default();
+-        let top = 1u64 << 63;
+-        for x in [top | 12, 3, top | 15, top | 5, 24] {
+-            b.insert(x).unwrap();
+-        }
+-        assert_eq!(b.reduce(top | 15), 0);
+-        assert_ne!(b.reduce(32), 0);
+-        for (i, a) in assignments(b.pivots).into_iter().enumerate() {
+-            for (j, row) in b.rows.iter().enumerate() {
+-                assert_eq!((a & row).count_ones() as usize % 2, (i >> j) & 1);
++    let mut values = vec![C::ZERO; addresses.len()];
++    let mut addr = Vec::new();
++    for (out, chunk) in values
++        .chunks_mut(super::CHUNK)
++        .zip(addresses.chunks(super::CHUNK))
++    {
++        addr.clear();
++        for (a, v) in chunk.iter().zip(out.iter_mut()) {
++            let a = u64::try_from(a).ok()?;
++            addr.push(a);
++            if plan.checks.iter().all(|eq| !eq.value(a)) {
++                *v = C::ONE;
+             }
+         }
+-        let mut b = Basis::default();
+-        for i in 0..8 {
+-            b.insert((1 << i) | top).unwrap();
++        for t in &tables {
++            t.apply(width, &addr, out);
+         }
+-        b.insert(3).unwrap();
+-        assert!(b.insert(top).is_none());
+     }
+-
+-    fn circuit(before: bool) -> Circuit {
+-        let mut c = Circuit::new(12);
+-        let mut gate = |g, w: &[u32], p: &[f32]| {
+-            c.steps
+-                .push(vec![Operation::new(g, w.to_vec(), p.to_vec())])
+-        };
+-        for q in 0..12 {
+-            gate(Gate::Ry, &[q], &[0.43 + 0.021 * q as f32]);
+-        }
+-        for a in [0, 4, 8] {
+-            gate(Gate::CY, &[a + 3, a], &[]);
+-            gate(Gate::CCZPow, &[a, a + 1, a + 2], &[0.23]);
+-        }
+-        if before {
+-            gate(Gate::CCZPow, &[0, 4, 8], &[0.17]);
+-        }
+-        for a in [0, 4, 8] {
+-            gate(Gate::H, &[a], &[]);
+-            gate(Gate::Rx, &[a + 1], &[-0.51]);
+-            gate(Gate::Ry, &[a + 2], &[0.76]);
+-        }
+-        if !before {
+-            gate(Gate::CCZPow, &[0, 4, 8], &[0.17]);
+-        }
+-        for i in 0..36 {
+-            gate(Gate::CX, &[i % 12, (i + 5) % 12], &[]);
+-        }
+-        c
+-    }
+-    #[test]
+-    fn conditioned_groups_survive_output_scrambling() {
+-        let c = circuit(false);
+-        let p = plan(&c, usize::MAX).unwrap();
+-        assert_eq!(p.count(), 512);
+-        let (g, _) = groups(&p).unwrap();
+-        assert_eq!(g.len(), 3);
+-        assert!(g.iter().all(|p| p.free.count_ones() == 3));
+-        let v = c.run_pauli_sector_prefix(usize::MAX, 4096).unwrap();
+-        for repeated in [false, true] {
+-            let addr = (0..4096u32)
+-                .rev()
+-                .map(|i| B::from(if repeated { i % 11 } else { i }))
+-                .collect::<Vec<_>>();
+-            let out = try_paths(&c, usize::MAX, &addr).unwrap();
+-            assert_eq!(out.method(), AmplitudeBatchMethod::FactoredPaths);
+-            for (a, x) in addr.iter().zip(out.amplitudes()) {
+-                assert!((*x - v.amplitude(a).unwrap()).norm() < 2e-14);
+-            }
+-        }
+-        let c = circuit(true);
+-        let p = plan(&c, usize::MAX).unwrap();
+-        assert!(groups(&p).is_none());
+-    }
++    Some(AmplitudeBatch::new(
++        AmplitudeBatchMethod::FactoredPaths,
++        values,
++    ))
+ }

@@ -1,0 +1,121 @@
+--- a/crates/quantsim_core/src/core/compact/monomial/tables.rs
++++ b/crates/quantsim_core/src/core/compact/monomial/tables.rs
+@@ -127,16 +127,13 @@
+         if self.values.is_empty() {
+             return;
+         }
+-        self.project(width, addresses, |i, k| out[i] *= self.values[k as usize]);
+-    }
+-    fn project(&self, width: usize, addresses: &[u64], mut visit: impl FnMut(usize, u8)) {
+         if addresses.len() < 1024 {
+-            for (pos, &a) in addresses.iter().enumerate() {
++            for (&a, v) in addresses.iter().zip(out) {
+                 let mut k = 0;
+                 for (i, m) in self.masks.iter().enumerate() {
+                     k |= (((a & m).count_ones() as usize) & 1) << i;
+                 }
+-                visit(pos, k as u8);
++                *v *= self.values[k];
+             }
+             return;
+         }
+@@ -153,13 +150,13 @@
+                 }
+             }
+         }
+-        for (pos, &a) in addresses.iter().enumerate() {
++        for (&a, v) in addresses.iter().zip(out) {
+             let mut index = 0;
+             let bytes = a.to_le_bytes();
+             for (table, b) in select.iter().zip(bytes).take(width.div_ceil(8)) {
+                 index ^= table[b as usize];
+             }
+-            visit(pos, index);
++            *v *= self.values[index as usize];
+         }
+     }
+ }
+--- a/crates/quantsim_core/src/core/compact/monomial/tables/paths.rs
++++ b/crates/quantsim_core/src/core/compact/monomial/tables/paths.rs
+@@ -161,35 +161,18 @@
+         return None;
+     }
+     let limit = (work.ilog2() as usize).saturating_sub(3).clamp(3, 8);
+-    let mut shared = vec![Table::default()];
+-    let mut varying = vec![Table::default()];
+-    let mask = *plan.offsets.last()?;
++    let mut tables = vec![Table::default()];
+     for term in plan.terms {
+-        let dependency = term.target.0 | term.controls[0].0 | term.controls[1].0;
+-        let tables = if mask & dependency == 0 {
+-            &mut shared
+-        } else {
+-            &mut varying
+-        };
+         if !tables.last_mut()?.push(&term, limit) {
++            // At most 1 MiB of complex table entries.
++            if tables.len() >= 256 {
++                return None;
++            }
+             let mut next = Table::default();
+             next.push(&term, limit);
+             tables.push(next);
+         }
+-        if shared.len() + varying.len() > 256 {
+-            return None;
+-        }
+-    }
+-    let varying = varying
+-        .into_iter()
+-        .filter(|t| !t.values.is_empty())
+-        .map(|table| {
+-            let mut indices = vec![0; count];
+-            table.project(plan.width, &plan.offsets, |i, k| indices[i] = k);
+-            (table, indices)
+-        })
+-        .collect::<Vec<_>>();
+-    let mut common = Vec::new();
++    }
+     let mut addr = Vec::new();
+     let mut positions = Vec::new();
+     let mut v = Vec::new();
+@@ -204,31 +187,16 @@
+             let a = u64::try_from(a).ok()?;
+             if plan.checks.iter().all(|eq| !eq.value(a)) {
+                 positions.push(i);
+-                addr.push(a);
+-            }
+-        }
+-        common.clear();
+-        common.resize(addr.len(), C::ONE);
+-        for table in &shared {
+-            table.apply(c.num_qubits, &addr, &mut common);
+-        }
+-        if count == 1 {
+-            for (&i, &value) in positions.iter().zip(&common) {
+-                out[i] = value;
+-            }
+-            continue;
++                addr.extend(plan.offsets.iter().map(|x| x | a));
++            }
+         }
+         v.clear();
+-        v.resize(addr.len() * count, C::ONE);
+-        for (table, indices) in &varying {
+-            table.project(c.num_qubits, &addr, |i, k| {
+-                for (v, &j) in v[i * count..(i + 1) * count].iter_mut().zip(indices) {
+-                    *v *= table.values[(k ^ j) as usize];
+-                }
+-            });
+-        }
+-        for ((&i, &value), paths) in positions.iter().zip(&common).zip(v.chunks_exact(count)) {
+-            out[i] = value * paths.iter().copied().sum::<C>();
++        v.resize(addr.len(), C::ONE);
++        for table in &tables {
++            table.apply(plan.width, &addr, &mut v);
++        }
++        for (&i, paths) in positions.iter().zip(v.chunks_exact(count)) {
++            out[i] = paths.iter().copied().sum();
+         }
+     }
+     Some(AmplitudeBatch::new(

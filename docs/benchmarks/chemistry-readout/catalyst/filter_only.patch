@@ -1,0 +1,211 @@
+--- a/crates/quantsim_core/src/core/compact/monomial/tables/paths.rs
++++ b/crates/quantsim_core/src/core/compact/monomial/tables/paths.rs
+@@ -143,31 +143,6 @@
+     })
+ }
+
+-// Estimate whether grouping requests is worth its cost. The probe affects
+-// performance only. Its strata are disjoint, and jitter avoids sampling
+-// one position of a periodic batch over and over.
+-fn likely_repeats(addresses: &[B], compatible: impl Fn(u64) -> bool) -> bool {
+-    if !(1024..=65536).contains(&addresses.len()) {
+-        return false;
+-    }
+-    let mut sample = [0u64; 256];
+-    let mut n = 0;
+-    let mut state = 73u32;
+-    for j in 0..256 {
+-        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+-        let start = j * addresses.len() / 256;
+-        let len = (j + 1) * addresses.len() / 256 - start;
+-        let k = start + (((state >> 16) as usize * len) >> 16);
+-        let x = u64::try_from(&addresses[k]).expect("validated address");
+-        if compatible(x) {
+-            sample[n] = x;
+-            n += 1
+-        }
+-    }
+-    sample[..n].sort_unstable();
+-    sample[..n].windows(2).filter(|x| x[0] == x[1]).count() >= 16
+-}
+-
+ pub(in crate::core::compact) fn try_paths(
+     c: &Circuit,
+     depth: usize,
+@@ -183,35 +158,9 @@
+     let count = plan.offsets.len();
+     let allowed = ((2u128 << c.num_qubits).min(1 << 20) as usize) / count;
+     let compatible = |a| plan.checks.iter().all(|eq| !eq.value(a));
+-    if likely_repeats(addresses, compatible) {
+-        let mut sorted = addresses
+-            .iter()
+-            .enumerate()
+-            .filter_map(|(i, x)| {
+-                let a = u64::try_from(x).expect("validated address");
+-                compatible(a).then_some((a, i))
+-            })
+-            .collect::<Vec<_>>();
+-        sorted.sort_unstable_by_key(|x| x.0);
+-        let groups = || sorted.chunk_by(|a, b| a.0 == b.0);
+-        let accepted = groups().count();
+-        if accepted > allowed {
+-            return None;
+-        }
+-        let requests = groups().map(|g| (g[0].1, g[0].0));
+-        let mut values = evaluate(c.num_qubits, plan, addresses.len(), accepted, requests)?;
+-        for group in groups() {
+-            for &(_, i) in &group[1..] {
+-                values[i] = values[group[0].1];
+-            }
+-        }
+-        return Some(AmplitudeBatch::new(
+-            AmplitudeBatchMethod::ConstrainedPaths,
+-            values,
+-        ));
+-    }
+-    // Without grouping, only scan twice if the conservative bound would
+-    // reject this batch. Keep a separate bound on the scan itself.
++    // Only scan twice if the conservative bound would reject this batch.
++    // Keep a separate bound on the scan itself. Duplicate requests each
++    // count toward the work budget.
+     let mut accepted = addresses.len();
+     if accepted > allowed {
+         if plan.checks.is_empty() || addresses.len() > 1 << 20 {
+@@ -233,26 +182,6 @@
+             ));
+         }
+     }
+-    let requests = addresses
+-        .iter()
+-        .enumerate()
+-        .map(|(i, a)| (i, u64::try_from(a).expect("validated address")));
+-    let values = evaluate(c.num_qubits, plan, addresses.len(), accepted, requests)?;
+-    Some(AmplitudeBatch::new(
+-        AmplitudeBatchMethod::ConstrainedPaths,
+-        values,
+-    ))
+-}
+-
+-fn evaluate(
+-    width: usize,
+-    plan: Plan,
+-    len: usize,
+-    accepted: usize,
+-    mut requests: impl Iterator<Item = (usize, u64)>,
+-) -> Option<Vec<C>> {
+-    let count = plan.offsets.len();
+-    let compatible = |a| plan.checks.iter().all(|eq| !eq.value(a));
+     let work = accepted * count;
+     let limit = (work.ilog2() as usize).saturating_sub(3).clamp(3, 8);
+     let mut shared = vec![Table::default()];
+@@ -287,11 +216,13 @@
+     let mut addr = Vec::new();
+     let mut positions = Vec::new();
+     let mut v = Vec::new();
+-    let mut values = vec![C::ZERO; len];
++    let mut values = vec![C::ZERO; addresses.len()];
++    let mut requests = addresses.iter().enumerate();
+     loop {
+         positions.clear();
+         addr.clear();
+         for (i, a) in requests.by_ref() {
++            let a = u64::try_from(a).ok()?;
+             if compatible(a) {
+                 positions.push(i);
+                 addr.push(a);
+@@ -306,7 +237,7 @@
+         common.clear();
+         common.resize(addr.len(), C::ONE);
+         for table in &shared {
+-            table.apply(width, &addr, &mut common);
++            table.apply(c.num_qubits, &addr, &mut common);
+         }
+         if count == 1 {
+             for (&i, &value) in positions.iter().zip(&common) {
+@@ -317,7 +248,7 @@
+         v.clear();
+         v.resize(addr.len() * count, C::ONE);
+         for (table, indices) in &varying {
+-            table.project(width, &addr, |i, k| {
++            table.project(c.num_qubits, &addr, |i, k| {
+                 for (v, &j) in v[i * count..(i + 1) * count].iter_mut().zip(indices) {
+                     *v *= table.values[(k ^ j) as usize];
+                 }
+@@ -327,7 +258,10 @@
+             values[i] = value * paths.iter().copied().sum::<C>();
+         }
+     }
+-    Some(values)
++    Some(AmplitudeBatch::new(
++        AmplitudeBatchMethod::ConstrainedPaths,
++        values,
++    ))
+ }
+
+ #[cfg(test)]
+@@ -417,64 +351,4 @@
+         add(&mut c, Gate::Rx, &[16], &[1.]);
+         assert!(plan(&c, 4).is_none());
+     }
+-
+-    #[test]
+-    fn compatible_batch_budget_and_all_zero_requests() {
+-        let mut c = Circuit::new(12);
+-        c.initial_preps = vec![Some(QubitPrep::Plus); 6];
+-        add(&mut c, Gate::CX, &[0, 1], &[]);
+-        for i in 0..4 {
+-            add(&mut c, Gate::Ry, &[i], &[-0.31]);
+-        }
+-        add(&mut c, Gate::X, &[10], &[]);
+-        let state = c.run_pauli_sector_prefix(usize::MAX, 4096).unwrap();
+-        assert_eq!(plan(&c, usize::MAX).unwrap().offsets.len(), 16);
+-        // Full vector with 64 compatible addresses, no compatible
+-        // addresses, then duplicates interspersed with incompatible ones.
+-        for mode in 0..3 {
+-            let a = (0..4096u32)
+-                .map(|i| {
+-                    B::from(match mode {
+-                        0 => i,
+-                        1 => i % 1024,
+-                        _ => (i % 31) + 1024 * (i % 2),
+-                    })
+-                })
+-                .collect::<Vec<_>>();
+-            let batch = try_paths(&c, usize::MAX, &a).unwrap();
+-            for (x, v) in a.iter().zip(batch.amplitudes()) {
+-                assert!((state.amplitude(x).unwrap() - v).norm() < 2e-14);
+-            }
+-        }
+-    }
+-
+-    #[test]
+-    fn group_only_after_a_repeat_probe_and_enforce_exact_budget() {
+-        let mut c = Circuit::new(12);
+-        c.initial_preps = vec![Some(QubitPrep::Plus); 12];
+-        add(&mut c, Gate::CY, &[0, 1], &[]);
+-        for i in 0..4 {
+-            add(&mut c, Gate::Rx, &[i], &[1.2]);
+-        }
+-        let state = c.run_pauli_sector_prefix(usize::MAX, 4096).unwrap();
+-        for unique in [512u32, 513, 4096] {
+-            let a = (0..4096u32)
+-                .map(|i| B::from((i * 17) % unique))
+-                .collect::<Vec<_>>();
+-            let batch = try_paths(&c, usize::MAX, &a);
+-            if unique > 512 {
+-                assert!(batch.is_none());
+-                continue;
+-            }
+-            for (x, v) in a.iter().zip(batch.unwrap().amplitudes()) {
+-                assert!((state.amplitude(x).unwrap() - v).norm() < 2e-14);
+-            }
+-        }
+-        for len in [1023, 1024, 65536, 65537] {
+-            assert_eq!(
+-                likely_repeats(&vec![B::from(7u32); len], |_| true),
+-                (1024..=65536).contains(&len)
+-            );
+-        }
+-    }
+-}
++}

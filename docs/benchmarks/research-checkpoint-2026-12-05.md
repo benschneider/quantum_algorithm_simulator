@@ -1,0 +1,20 @@
+# What actually needs to stay in memory?
+
+5 December 2026 · A follow-up to [How Quantsim learned to do less work](research-note-2026-12-05.md). A useful question kept coming up. Which pieces of information could still affect the answer? Sometimes a calculation can discard a bit after its last use. Sometimes a measurement discards exactly the information we wanted. The examples below show both situations.
+
+| Question | What we changed | What we saw | Why it helped |
+|---|---|---|---|
+| [Which way did eight controls drift?](pauli-response/readout/README.md) | Chose a different measurement setting and compared pairs of measured bits. | The original setting could not distinguish any of the 256 sign patterns. With 4,096 simulated shots and 1% readout flips, the new setting recovered all eight signs in 497 of 512 trials. | The direction of each error shows up in whether two bits agree. More shots with the original setting would leave the ambiguity intact. |
+| [How many states can a spin model reach?](chemistry-readout/catalyst/SECTORS.md) | Stored only configurations reachable from the initial state. | On three independent six-spin rings, a full-history search fell from 525.1 to 49.5 ms and from 197.4 to 99.6 MiB peak RSS. Both searches needed 48 operator products. | Three independent parity constraints reduce the number of stored configurations eightfold. At full rank this saving disappears. |
+| [Can one call return 65,536 amplitudes?](chemistry-readout/catalyst/READY.md) | Ordered the calculation by the bits each table needs, summing out each bit after its final use. | The last declined 48-wire ladder fit at 11.75 ms and 9.25 MiB. On twelve eligible fresh batches the median speedup was 1.048× in the same executable. | Only the bits needed together determine the size of one step. Six unresolved bits give at most 64 sets for the planner to consider. |
+| [Can a molecular calculation guide catalyst screening?](chemistry-readout/catalyst/FRAGMENTS.md) | Separated the direct interaction with water from the contribution involving the metal, then varied the geometry. | At 3.6 Å, rotating the water changed the calculated binding shift from −3.499 to +1.811 kJ/mol in the MP2 model. | This control exposed a prediction that depends on the chosen geometry. A material ranking still needs independent measurements. |
+
+## What carries over
+
+The most transferable result is the distinction between the **largest step** and the **total work**. For one fixed packing of tables, the bit search can establish whether any linear order meets the peak product limit. A fast order also needs few products and inexpensive table lookups. On the previous twelve difficult batches, a single call now beats four smaller calls in nine cases. Three rings still favor the smaller calls. The [earlier clique refusals](chemistry-readout/catalyst/ADMISSION.md) remain outside the latest panel. The [sampling crossover study](pauli-response/readout/latent/taguchi/CROSS.md) likewise found that setup costs can overturn a plausible prediction.
+
+The figures above measure different tasks and have different references. The calibration uses simulated noise. The spin search compares two representations of the same operator. The amplitude study checks every requested value against an independent sum over local Qulacs states. The chemistry control uses a synthetic molecular geometry. None of these establishes hardware performance, a new catalyst, or a speedup on arbitrary circuits.
+
+## Where to resume
+
+The most focused engine experiment is to change the order of tables that become available together. An [offline calculation](chemistry-readout/catalyst/READY.md#reproduce-and-resume) suggests that handling the widest tables first could reduce arithmetic. Time it on fresh circuits, including the three losing rings, before adopting it. For the application, the [screening proposal](chemistry-readout/catalyst/README.md) describes how to freeze a ranking and test it against an independent material family. Both are open questions.

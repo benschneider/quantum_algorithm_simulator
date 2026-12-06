@@ -11,3 +11,5 @@ pub mod registry;
 mod tests;
 pub use crate::core::endian_utils::*;
 pub use crate::core::types::Gate;
+
+pub(crate) mod target;

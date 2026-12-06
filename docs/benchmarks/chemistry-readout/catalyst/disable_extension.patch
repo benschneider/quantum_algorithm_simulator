@@ -1,0 +1,185 @@
+--- a/crates/quantsim_core/src/core/compact/monomial/tables.rs
++++ b/crates/quantsim_core/src/core/compact/monomial/tables.rs
+@@ -76,10 +76,6 @@
+ }
+ impl Table {
+     fn push(&mut self, t: &Term, limit: usize) -> bool {
+-        self.push_mode::<true>(t, limit)
+-    }
+-    // Planning uses the same mask packing without constructing weights.
+-    fn push_mode<const BUILD: bool>(&mut self, t: &Term, limit: usize) -> bool {
+         // Identity factors need no bits.
+         if t.factors == [C::ONE; 2] {
+             return true;
+@@ -112,9 +108,6 @@
+         if self.masks.len() > limit {
+             self.masks.truncate(count);
+             return false;
+-        }
+-        if !BUILD {
+-            return true;
+         }
+         if self.values.is_empty() {
+             self.values.push(C::ONE);
+--- a/crates/quantsim_core/src/core/compact/monomial/tables/paths.rs
++++ b/crates/quantsim_core/src/core/compact/monomial/tables/paths.rs
+@@ -220,41 +220,11 @@
+     }
+ }
+
+-fn varies(term: &Term, mask: u64) -> bool {
+-    mask & (term.target.0 | term.controls[0].0 | term.controls[1].0) != 0
+-}
+-
+-// Table projections are per address; varying factors also multiply once
+-// per path. Charge three grouped visits per such operation as a margin.
+-// This estimate only extends the original allowance, never the hard cap.
+-fn extension(c: &Circuit, depth: usize, plan: &Plan, base: usize) -> usize {
+-    let paths = plan.offsets.len();
+-    let limit = ((base * paths).max(1).ilog2() as usize)
+-        .saturating_sub(3)
+-        .clamp(3, 8);
+-    let mut layout = [Table::default(), Table::default()];
+-    let mut sizes = [1usize, 1];
+-    let mask = *plan.offsets.last().unwrap();
+-    for term in &plan.terms {
+-        let k = usize::from(varies(term, mask));
+-        if !layout[k].push_mode::<false>(term, limit) {
+-            sizes[k] += 1;
+-            if sizes[0] + sizes[1] > 256 {
+-                return 0;
+-            }
+-            layout[k].masks.clear();
+-            layout[k].push_mode::<false>(term, limit);
+-        }
+-    }
+-    let cost = 3 * (sizes[0] + sizes[1] * (1 + paths));
+-    (crate::grouped::estimated_factor_visits(c, depth) / cost as f64) as usize
+-}
+-
+ fn indexed(
+     width: usize,
+     plan: Plan,
+     addresses: &[B],
+-    mut fits: impl FnMut(usize, &Plan) -> bool,
++    allowed: usize,
+     index: Coordinates,
+ ) -> Option<AmplitudeBatch> {
+     // The probe requires repeats in a batch of at most 65,536, so
+@@ -273,7 +243,7 @@
+                 u16::MAX
+             });
+         } else if plan.checks.iter().all(|eq| !eq.value(a)) {
+-            if !fits(unique.len() + 1, &plan) || unique.len() == usize::from(u16::MAX) {
++            if unique.len() == allowed || unique.len() == usize::from(u16::MAX) {
+                 return None;
+             }
+             *id = unique.len() as u16;
+@@ -316,16 +286,10 @@
+     let plan = plan(c, depth)?;
+     let count = plan.offsets.len();
+     let allowed = ((2u128 << c.num_qubits).min(1 << 20) as usize) / count;
+-    let hard = (1 << 20) / count;
+-    let mut extra = None;
+-    let mut fits = |n: usize, plan: &Plan| {
+-        n <= allowed
+-            || (n <= hard && n <= *extra.get_or_insert_with(|| extension(c, depth, plan, allowed)))
+-    };
+     let compatible = |a| plan.checks.iter().all(|eq| !eq.value(a));
+     if likely_repeats(addresses, compatible) {
+         if let Some(index) = Coordinates::new(c.num_qubits, &plan.checks) {
+-            return indexed(c.num_qubits, plan, addresses, fits, index);
++            return indexed(c.num_qubits, plan, addresses, allowed, index);
+         }
+         let mut sorted = addresses
+             .iter()
+@@ -338,7 +302,7 @@
+         sorted.sort_unstable_by_key(|x| x.0);
+         let groups = || sorted.chunk_by(|a, b| a.0 == b.0);
+         let accepted = groups().count();
+-        if !fits(accepted, &plan) {
++        if accepted > allowed {
+             return None;
+         }
+         let requests = groups().map(|g| (g[0].1, g[0].0));
+@@ -356,19 +320,15 @@
+     // Without grouping, only scan twice if the conservative bound would
+     // reject this batch. Keep a separate bound on the scan itself.
+     let mut accepted = addresses.len();
+-    if plan.checks.is_empty() {
+-        if !fits(accepted, &plan) {
+-            return None;
+-        }
+-    } else if accepted > allowed {
+-        if addresses.len() > 1 << 20 {
++    if accepted > allowed {
++        if plan.checks.is_empty() || addresses.len() > 1 << 20 {
+             return None;
+         }
+         accepted = 0;
+         for a in addresses {
+             if compatible(u64::try_from(a).ok()?) {
+                 accepted += 1;
+-                if !fits(accepted, &plan) {
++                if accepted > allowed {
+                     return None;
+                 }
+             }
+@@ -406,7 +366,8 @@
+     let mut varying = vec![Table::default()];
+     let mask = *plan.offsets.last()?;
+     for term in plan.terms {
+-        let tables = if !varies(&term, mask) {
++        let dependency = term.target.0 | term.controls[0].0 | term.controls[1].0;
++        let tables = if mask & dependency == 0 {
+             &mut shared
+         } else {
+             &mut varying
+@@ -684,46 +645,4 @@
+             assert!((*v - state.amplitude(a).unwrap()).norm() < 1e-15);
+         }
+     }
+-
+-    fn joined(w: usize, m: usize) -> Circuit {
+-        let mut c = Circuit::new(w);
+-        c.initial_preps = vec![Some(QubitPrep::Plus); w];
+-        for i in 1..w {
+-            add(&mut c, Gate::CY, &[0, i as u32], &[]);
+-        }
+-        for _ in 0..128 {
+-            add(&mut c, Gate::CZPow, &[0, 1], &[0.13]);
+-        }
+-        for i in 0..m {
+-            add(&mut c, Gate::Rx, &[i as u32], &[0.93]);
+-        }
+-        c
+-    }
+-
+-    #[test]
+-    fn shared_tables_extend_the_relative_allowance() {
+-        let c = joined(12, 4);
+-        let state = c.run_pauli_sector_prefix(usize::MAX, 4096).unwrap();
+-        // 513 distinct addresses exceed the prior allowance of 512.
+-        for len in [513, 4096] {
+-            let addresses = (0..len)
+-                .map(|i| B::from((i % 513) as u32))
+-                .collect::<Vec<_>>();
+-            let v = try_paths(&c, usize::MAX, &addresses).unwrap();
+-            for (a, v) in addresses.iter().zip(v.amplitudes()) {
+-                assert!((state.amplitude(a).unwrap() - v).norm() < 2e-14);
+-            }
+-        }
+-    }
+-
+-    #[test]
+-    fn extension_respects_absolute_path_cap() {
+-        let c = joined(18, 6);
+-        let plan = plan(&c, usize::MAX).unwrap();
+-        assert_eq!(plan.offsets.len(), 64);
+-        let n = (1 << 20) / 64;
+-        assert!(extension(&c, usize::MAX, &plan, n / 2) > n);
+-        let addresses = (0..=n).map(|i| B::from(i as u32)).collect::<Vec<_>>();
+-        assert!(try_paths(&c, usize::MAX, &addresses).is_none());
+-    }
+-}
++}

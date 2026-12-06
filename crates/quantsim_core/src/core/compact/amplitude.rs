@@ -77,6 +77,14 @@ pub struct AmplitudeReadout {
 /// Route that produced a batch of indexed amplitudes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AmplitudeBatchMethod {
+    /// One source address and forward phase per requested terminal output.
+    TerminalMonomial,
+    /// Bounded sum over paths after eliminating fixed input constraints.
+    ConstrainedPaths,
+    /// Independent path sums tabulated on local output parities.
+    FactoredPaths,
+    /// Local path sums conditioned on remaining internal bits.
+    PartialPaths,
     /// Selected entries of diagonal factors with verified incompatibility with singleton splits.
     ProjectedPhase,
     Blocks,
@@ -323,6 +331,7 @@ impl Circuit {
             });
         }
         let mut remap = self.terminal_basis_remap(depth)?;
+        let requested_depth = depth;
         let query_step = remap.source_depth();
         let query_error = |index: usize| ValidationError {
             step: query_step,
@@ -396,6 +405,12 @@ impl Circuit {
                 if let Some(values) = retry.and_then(|r| r.run()) {
                     return Ok(projected(values));
                 }
+            }
+            if let Some(batch) = super::monomial::try_product(self, requested_depth, addresses) {
+                return Ok(batch);
+            }
+            if let Some(batch) = super::monomial::try_paths(self, requested_depth, addresses) {
+                return Ok(batch);
             }
         }
         let readout = self.prepare_amplitude_source(remap, plan)?;

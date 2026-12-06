@@ -1,0 +1,12 @@
+--- a/crates/quantsim_core/src/core/compact/monomial.rs
++++ b/crates/quantsim_core/src/core/compact/monomial.rs
+@@ -187,9 +187,6 @@
+         v * phase
+     }
+     fn batch(&self, map: &TerminalMonomialRemap, addresses: &[B]) -> AmplitudeBatch {
+-        if let Some(values) = tables::evaluate(self, map, addresses) {
+-            return AmplitudeBatch::new(AmplitudeBatchMethod::TerminalMonomial, values);
+-        }
+         let values = addresses
+             .iter()
+             .map(|a| {

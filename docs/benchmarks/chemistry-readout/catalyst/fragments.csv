@@ -1,0 +1,17 @@
+basis,orientation,water_A,method,direct,three_body,total
+def2-svp,out,2.8,rhf,11.769,-3.622,8.147
+def2-svp,out,2.8,mp2,8.887,-8.118,0.769
+def2-svp,out,3.6,rhf,1.773,-2.256,-0.483
+def2-svp,out,3.6,mp2,0.831,-4.239,-3.408
+def2-svp,toward,2.8,rhf,21.699,-2.786,18.913
+def2-svp,toward,2.8,mp2,16.897,-4.994,11.903
+def2-svp,toward,3.6,rhf,4.552,-0.237,4.315
+def2-svp,toward,3.6,mp2,2.964,-0.918,2.046
+def2-tzvp,out,2.8,rhf,10.762,-2.460,8.302
+def2-tzvp,out,2.8,mp2,6.020,-5.886,0.134
+def2-tzvp,out,3.6,rhf,1.300,-1.734,-0.435
+def2-tzvp,out,3.6,mp2,-0.234,-3.265,-3.499
+def2-tzvp,toward,2.8,rhf,21.457,-1.922,19.535
+def2-tzvp,toward,2.8,mp2,14.338,-3.284,11.053
+def2-tzvp,toward,3.6,rhf,4.483,-0.033,4.450
+def2-tzvp,toward,3.6,mp2,2.196,-0.385,1.811

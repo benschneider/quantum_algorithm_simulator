@@ -1,0 +1,294 @@
+--- a/crates/quantsim_core/src/core/compact/monomial/tables/paths.rs
++++ b/crates/quantsim_core/src/core/compact/monomial/tables/paths.rs
+@@ -5,7 +5,6 @@
+
+ mod factor;
+ mod frontier;
+-mod ready;
+
+ // Policy budgets, independent of the numerical values of nonzero weights.
+ const MAX_VARIABLES: usize = 16;
+@@ -499,7 +498,7 @@
+         })
+         .collect::<Vec<_>>();
+     let mut contraction = if partial && accepted >= 256 {
+-        frontier::Frontier::bounded(count, &varying, MAX_WORK / accepted)
++        frontier::Frontier::plan(count, &varying)
+     } else {
+         None
+     };
+--- a/crates/quantsim_core/src/core/compact/monomial/tables/paths/factor.rs
++++ b/crates/quantsim_core/src/core/compact/monomial/tables/paths/factor.rs
+@@ -193,40 +193,7 @@
+     }
+     // Keep residual dependencies distinct. Packing unrelated terms
+     // together would add edges to the contraction graph.
+-    let compact_fits = || {
+-        let mut masks = Vec::new();
+-        let mut record = |rows: &[u64]| {
+-            let support = rows.iter().fold(0, |a, b| a | b);
+-            let mut mask = 0;
+-            let mut rem = remaining;
+-            let mut i = 0;
+-            while rem != 0 {
+-                mask |= (((support >> rem.trailing_zeros()) & 1) as usize) << i;
+-                rem &= rem - 1;
+-                i += 1;
+-            }
+-            if mask != 0 {
+-                masks.push(mask);
+-            }
+-        };
+-        let mut table = Table::default();
+-        for t in &shared {
+-            if !table.push_mode::<false>(t, 8) {
+-                record(&table.masks);
+-                table = Table::default();
+-                table.push_mode::<false>(t, 8);
+-            }
+-        }
+-        record(&table.masks);
+-        for g in &groups {
+-            record(&g.basis.rows);
+-        }
+-        let count = 1usize << remaining.count_ones();
+-        super::ready::order(&masks, count, super::MAX_WORK / n)
+-            .is_some_and(|(work, _)| 2 * work <= count * masks.len())
+-    };
+-    let partition =
+-        exact_count && n > (super::MAX_WORK >> remaining.count_ones()) && !compact_fits();
++    let partition = exact_count && n > (super::MAX_WORK >> remaining.count_ones());
+     let scope = |t: &Term| if partition { support(t) & remaining } else { 0 };
+     let mut shared = shared;
+     if partition {
+--- a/crates/quantsim_core/src/core/compact/monomial/tables/paths/frontier.rs
++++ b/crates/quantsim_core/src/core/compact/monomial/tables/paths/frontier.rs
+@@ -47,36 +47,7 @@
+ }
+
+ impl Frontier {
+-    pub(super) fn bounded(count: usize, tables: &[Factor], limit: usize) -> Option<Self> {
+-        let greedy = Self::plan(count, tables);
+-        if limit >= count {
+-            return greedy;
+-        }
+-        let greedy = greedy.filter(|f| f.peak() <= limit);
+-        let masks = tables
+-            .iter()
+-            .map(|(_, keys)| {
+-                (0..count.ilog2())
+-                    .filter(|i| keys[1 << i] != 0)
+-                    .map(|i| 1usize << i)
+-                    .sum()
+-            })
+-            .collect::<Vec<_>>();
+-        if let Some((work, order)) = super::ready::order(&masks, count, limit) {
+-            if 2 * work <= count * tables.len()
+-                && greedy
+-                    .as_ref()
+-                    .is_none_or(|f| work < f.steps.iter().map(|s| s.products.len()).sum())
+-            {
+-                return Self::schedule(count, tables, Some(&order));
+-            }
+-        }
+-        greedy
+-    }
+-    fn plan(count: usize, tables: &[Factor]) -> Option<Self> {
+-        Self::schedule(count, tables, None)
+-    }
+-    fn schedule(count: usize, tables: &[Factor], order: Option<&[usize]>) -> Option<Self> {
++    pub(super) fn plan(count: usize, tables: &[Factor]) -> Option<Self> {
+         if count < 4 || tables.len() < 2 || tables.len() > 32 {
+             return None;
+         }
+@@ -105,20 +76,14 @@
+                     last |= 1 << i;
+                 }
+             }
+-            let k = if let Some(order) = order {
+-                available
+-                    .iter()
+-                    .position(|(j, _)| *j == order[steps.len()])?
+-            } else {
+-                available
+-                    .iter()
+-                    .enumerate()
+-                    .min_by_key(|(_, &(j, m))| {
+-                        let union = active | m;
+-                        (size(union & !(m & last)), size(union), j)
+-                    })?
+-                    .0
+-            };
++            let k = available
++                .iter()
++                .enumerate()
++                .min_by_key(|(_, &(j, m))| {
++                    let union = active | m;
++                    (size(union & !(m & last)), size(union), j)
++                })?
++                .0;
+             let (table, mask) = available.swap_remove(k);
+             let final_bits = last & mask;
+             let out = (active | mask) & !final_bits;
+--- a/crates/quantsim_core/src/core/compact/monomial/tables/paths/ready.rs
++++ /dev/null
+@@ -1,159 +0,0 @@
+-//! Search sets of introduced bits. At each introduction visit all newly
+-//! ready tables in source order. Minimize actual products within this family
+-//! subject to a peak limit. See READY.md for the peak feasibility argument.
+-use super::MAX_FREE;
+-#[derive(Default, Clone, Copy)]
+-struct Cut {
+-    visited: u32,
+-    before: usize,
+-    after: usize,
+-}
+-
+-pub(super) fn order(masks: &[usize], count: usize, limit: usize) -> Option<(usize, Vec<usize>)> {
+-    if !(2..=32).contains(&masks.len())
+-        || !(4..=1 << MAX_FREE).contains(&count)
+-        || masks
+-            .iter()
+-            .any(|&m| m == 0 || m >= count || (1 << m.count_ones()) > limit)
+-    {
+-        return None;
+-    }
+-    debug_assert!(count.is_power_of_two());
+-    let mut cuts = vec![Cut::default(); count];
+-    for (bits, cut) in cuts.iter_mut().enumerate() {
+-        for (i, &m) in masks.iter().enumerate() {
+-            if m & !bits == 0 {
+-                cut.visited |= 1 << i;
+-                cut.before |= m;
+-            } else {
+-                cut.after |= m;
+-            }
+-        }
+-    }
+-    let mut best = vec![(usize::MAX, 0); count];
+-    best[0] = (0, 0);
+-    for end in 1..count {
+-        let mut bits = end;
+-        while bits != 0 {
+-            let start = end ^ (1 << bits.trailing_zeros());
+-            bits &= bits - 1;
+-            let mut work = best[start].0;
+-            if work >= best[end].0 {
+-                continue;
+-            }
+-            let batch = cuts[end].visited ^ cuts[start].visited;
+-            let mut later = [0; 32];
+-            let mut future = cuts[end].after;
+-            let mut left = batch;
+-            while left != 0 {
+-                let i = 31 - left.leading_zeros() as usize;
+-                left ^= 1 << i;
+-                future |= masks[i];
+-                later[i] = future;
+-            }
+-            let mut past = cuts[start].before;
+-            let mut left = batch;
+-            while left != 0 {
+-                let i = left.trailing_zeros() as usize;
+-                left &= left - 1;
+-                past |= masks[i];
+-                let products = 1 << (past & later[i]).count_ones();
+-                if products > limit {
+-                    work = usize::MAX;
+-                    break;
+-                }
+-                work += products;
+-            }
+-            if work < best[end].0 {
+-                best[end] = (work, start);
+-            }
+-        }
+-    }
+-    let mut end = count - 1;
+-    let work = best[end].0;
+-    if work == usize::MAX {
+-        return None;
+-    }
+-    let mut order = Vec::with_capacity(masks.len());
+-    while end != 0 {
+-        let start = best[end].1;
+-        let mut left = cuts[end].visited ^ cuts[start].visited;
+-        while left != 0 {
+-            let i = 31 - left.leading_zeros() as usize;
+-            left ^= 1 << i;
+-            order.push(i);
+-        }
+-        end = start;
+-    }
+-    order.reverse();
+-    Some((work, order))
+-}
+-
+-#[cfg(test)]
+-mod tests {
+-    use super::*;
+-    // Independent oracle over subsets of TABLES. It permits any next
+-    // table, including ones whose variables have already been introduced.
+-    fn minimum_peak(masks: &[usize]) -> usize {
+-        let all = (1 << masks.len()) - 1;
+-        let mut union = vec![0usize; all + 1];
+-        let mut peak = vec![usize::MAX; all + 1];
+-        peak[0] = 0;
+-        for s in 1usize..=all {
+-            union[s] = union[s & (s - 1)] | masks[s.trailing_zeros() as usize];
+-        }
+-        for s in 0..all {
+-            for (i, &m) in masks.iter().enumerate() {
+-                if s & (1 << i) == 0 {
+-                    let step = 1 << (m | (union[s] & union[all ^ s])).count_ones();
+-                    let j = s | (1 << i);
+-                    peak[j] = peak[j].min(peak[s].max(step));
+-                }
+-            }
+-        }
+-        peak[all]
+-    }
+-    fn verify(masks: &[usize], peak: usize) {
+-        let (work, seq) = order(masks, 64, peak).unwrap();
+-        assert!(order(masks, 64, peak - 1).is_none());
+-        let mut sorted = seq.clone();
+-        sorted.sort_unstable();
+-        assert_eq!(sorted, (0..masks.len()).collect::<Vec<_>>());
+-        let mut costs = vec![1; seq.len()];
+-        for b in 0..6 {
+-            let incident = |i: &usize| masks[*i] & (1 << b) != 0;
+-            if let Some(lo) = seq.iter().position(incident) {
+-                let hi = seq.iter().rposition(incident).unwrap();
+-                for v in &mut costs[lo..=hi] {
+-                    *v *= 2;
+-                }
+-            }
+-        }
+-        assert_eq!(costs.iter().max(), Some(&peak));
+-        assert_eq!(costs.iter().sum::<usize>(), work);
+-    }
+-    #[test]
+-    fn peak_matches_all_table_orders() {
+-        let mut r = 19u32;
+-        for n in 0..512 {
+-            let mut masks = Vec::new();
+-            for _ in 0..(2 + n % 8) {
+-                r = r.wrapping_mul(1664525).wrapping_add(1013904223);
+-                let m = if n % 3 == 0 {
+-                    1 + (r >> 16) as usize % 63
+-                } else {
+-                    (1 << ((r >> 16) % 6)) | (1 << ((r >> 24) % 6))
+-                };
+-                masks.push(m);
+-            }
+-            verify(&masks, minimum_peak(&masks));
+-        }
+-    }
+-    #[test]
+-    fn table_bitmap_limits() {
+-        verify(&[3; 32], 4);
+-        assert!(order(&[3; 33], 64, 4).is_none());
+-        assert!(order(&[3], 64, 4).is_none());
+-        assert!(order(&[0, 3], 64, 4).is_none());
+-    }
+-}

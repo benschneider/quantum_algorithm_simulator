@@ -2,6 +2,8 @@
 
 [How Quantsim learned to do less work](research-note-2026-12-05.md) explains eight measured improvements and what we learned from the cases that stayed difficult.
 
+[What actually needs to stay in memory?](research-checkpoint-2026-12-05.md) summarizes the calibration, spin search, amplitude planning and catalyst screening experiments.
+
 [Solver selection and measured crossovers](solver-selection.md) lists the active dispatch rules, their source files, and the QDD, MPS and VQE benchmark results.
 
 The algebraic-compression experiments include a runnable 128-spin interference measurement and a molecular calculation that tests how many electronic configurations recover a hydrogen chain's ground energy. [Research decisions](solver-research.md) · [Interacting-spin example](cut-rank/README.md#application-demo--interacting-spin-return-probability) · [Hydrogen-chain energies and memory](chemistry-active-space/README.md#generating-only-connected-configurations--december-3-2026)
