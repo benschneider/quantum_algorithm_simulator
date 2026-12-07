@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -178,11 +179,33 @@ def run_worker(program, args):
     return route, float(evolve), float(readout), rss
 
 
-def check_routes():
+def check_contracts(check_guide=False):
     n, seed = min(WIDTHS), SEEDS[0]
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        worker = build(folder)
+        # Have Cargo resolve the worker's full dependency graph on each target.
+        # A standalone rustc invocation can miss transitive build artifacts on CI.
+        core = ROOT / "crates/quantsim_core"
+        (folder / "Cargo.toml").write_text(
+            '[package]\nname = "mixed-route-check"\nversion = "0.0.0"\nedition = "2021"\n'
+            '[lib]\npath = "guide.rs"\n'
+            '[[bin]]\nname = "mixed-route-check"\n'
+            f'path = {json.dumps(str(HERE / "worker.rs"))}\n'
+            '[dependencies]\nquantsim_core = { path = '
+            + json.dumps(str(core))
+            + ', features = ["quadratic-stabilizer-index"] }\n'
+        )
+        guide = json.dumps(str(HERE.parent / "solver-selection.md"))
+        (folder / "guide.rs").write_text(f'#![doc = include_str!({guide})]\n')
+        shutil.copyfile(core / "Cargo.lock", folder / "Cargo.lock")
+        target = core / "target"
+        options = ["--release", "--offline", "--manifest-path", folder / "Cargo.toml",
+                   "--target-dir", target]
+        if check_guide:
+            subprocess.run(["cargo", "test", "--doc", *options], check=True)
+            return
+        subprocess.run(["cargo", "build", "--bin", "mixed-route-check", *options], check=True)
+        worker = target / "release/mixed-route-check"
         circuit, probes = folder / "circuit", folder / "addresses"
         probes.write_text("0\n")
         for case in CASES:
@@ -292,6 +315,8 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["worker"]:
         qulacs_worker(int(sys.argv[2]), *sys.argv[3:])
     elif sys.argv[1:] == ["--check-routes"]:
-        check_routes()
+        check_contracts()
+    elif sys.argv[1:] == ["--check-guide"]:
+        check_contracts(check_guide=True)
     else:
         main(Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / "current")

@@ -35,11 +35,7 @@ jobs:
       - name: Check the mixed benchmark's realized routes
         run: python3 ../../docs/benchmarks/mixed-boundary/run.py --check-routes
       - name: Check the executable examples in the solver guide
-        run: |
-          cargo build --locked --release --features quadratic-stabilizer-index --lib
-          rustdoc --test --edition 2021 ../../docs/benchmarks/solver-selection.md \
-            --extern quantsim_core=target/release/libquantsim_core.rlib \
-            -L dependency=target/release/deps
+        run: python3 ../../docs/benchmarks/mixed-boundary/run.py --check-guide
 
   browser:
     runs-on: ubuntu-latest
