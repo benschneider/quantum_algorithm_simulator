@@ -167,7 +167,7 @@ fn menu_templates_extract_parity_recover_the_block_and_decode() {
 }
 
 #[test]
-fn each_single_data_fault_has_its_own_syndrome_and_recovers_the_logical_phase() {
+fn all_data_fault_patterns_match_parity_and_majority_decoding() {
     for lesson in LESSONS {
         let mut app = QCSimApp::default();
         app.handle_message(Message::LoadTemplate(format!(
@@ -177,25 +177,23 @@ fn each_single_data_fault_has_its_own_syndrome_and_recovers_the_logical_phase() 
         let mut data: CircuitData =
             serde_json::from_str(&app.state.ui_state.circuit_json_string).unwrap();
         let fault = data.steps[lesson.fault - 1][0].id.clone();
-        for (wire, syndrome) in [
-            (None, 0b00),
-            (Some(0), 0b01),
-            (Some(1), 0b11),
-            (Some(2), 0b10),
-        ] {
-            data.steps[lesson.fault - 1] = wire
-                .into_iter()
+        for mask in 0usize..8 {
+            // q3 reads q0 XOR q1, and q4 reads q1 XOR q2.
+            let syndrome = (mask ^ (mask >> 1)) & 0b11;
+            let logical_flipped = mask.count_ones() >= 2;
+            data.steps[lesson.fault - 1] = (0..3)
+                .filter(|&q| mask & (1 << q) != 0)
                 .map(|q| Operation::new(fault.clone(), vec![q], vec![]))
                 .collect();
             app.handle_message(Message::UpdateCircuitFromJson(
                 serde_json::to_string(&data).unwrap(),
             ));
             app.handle_message(Message::SelectTimestep(lesson.syndrome));
-            assert_encoded(&app, lesson.phase, syndrome, wire.map_or(0, |q| 1 << q));
+            assert_encoded(&app, lesson.phase, syndrome, mask);
             app.handle_message(Message::SelectTimestep(lesson.corrected));
-            assert_encoded(&app, lesson.phase, syndrome, 0);
+            assert_encoded(&app, lesson.phase, syndrome, if logical_flipped { 0b111 } else { 0 });
             app.handle_message(Message::RunSimulation);
-            assert_decoded(&app, syndrome, false);
+            assert_decoded(&app, syndrome, logical_flipped);
         }
     }
 }

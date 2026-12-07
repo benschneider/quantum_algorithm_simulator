@@ -60,6 +60,23 @@ pub(super) fn draw_map(
                 };
                 ui.painter().line_segment([centers[a], centers[b]], stroke);
             }
+            // Match the 3D stack: connect operands of this step on top of the physical links.
+            let gate_ink = if ui.visuals().dark_mode {
+                Color32::from_rgb(255, 198, 100)
+            } else {
+                Color32::from_rgb(152, 82, 6)
+            };
+            for op in operations {
+                if let Some((&target, others)) = op.qubits.split_last() {
+                    for &wire in others {
+                        if let (Some(&a), Some(&b)) =
+                            (centers.get(wire as usize), centers.get(target as usize))
+                        {
+                            ui.painter().line_segment([a, b], Stroke::new(2.0_f32, gate_ink));
+                        }
+                    }
+                }
+            }
             for (wire, &center) in centers.iter().enumerate() {
                 let role = circuit.qubit_roles[wire];
                 let name = site_name(circuit, wire);

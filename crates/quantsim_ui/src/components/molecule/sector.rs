@@ -36,7 +36,7 @@ fn spin_raises(orbitals: usize, mask: usize) -> impl Iterator<Item = (usize, f64
 
 /// Columns span the requested S eigenspace in the original M_s=0 determinant order.
 /// S² = S- S+ here. Spin flips conserve which spatial orbitals are empty, singly,
-/// or doubly occupied, so the largest spin block has only C(6,3) = 20 rows.
+/// or doubly occupied, so each occupation pattern can be diagonalized separately.
 fn spin_basis(orbitals: usize, masks: &[usize], spin: usize) -> Result<DMatrix<f64>, String> {
     let mut occupations = BTreeMap::<_, Vec<usize>>::new();
     for (i, &mask) in masks.iter().enumerate() {
@@ -92,13 +92,13 @@ impl Sector {
     /// parts before dividing by the norm for a complex circuit state.
     pub(super) fn spin_squared_form(&self, amplitudes: &[f64]) -> f64 {
         assert_eq!(amplitudes.len(), self.masks.len());
-        let mut raised = vec![0.; 1 << (2 * self.orbitals)];
+        let mut raised = BTreeMap::<usize, f64>::new();
         for (&mask, &amp) in self.masks.iter().zip(amplitudes) {
             for (dest, phase) in spin_raises(self.orbitals, mask) {
-                raised[dest] += phase * amp;
+                *raised.entry(dest).or_default() += phase * amp;
             }
         }
-        raised.iter().map(|x| x * x).sum()
+        raised.values().map(|x| x * x).sum()
     }
 
     pub(super) fn solve_spin(
@@ -131,14 +131,11 @@ impl Sector {
         constant: f64,
         spin: Option<usize>,
     ) -> Result<Self, String> {
-        if !(1..=6).contains(&orbitals)
-            || electrons == 0
-            || !electrons.is_multiple_of(2)
-            || electrons > 2 * orbitals
-            || h1.shape() != (orbitals, orbitals)
-            || eri.len() != orbitals.pow(4)
-        {
-            return Err("Invalid active-space size or integral dimensions.".into());
+        if super::model::determinant_count(electrons, orbitals).is_none() {
+            return Err("Unsupported active-space size for the dense determinant solver.".into());
+        }
+        if h1.shape() != (orbitals, orbitals) || eri.len() != orbitals.pow(4) {
+            return Err("Invalid active-space integral dimensions.".into());
         }
         if spin.is_some_and(|s| s > electrons.min(2 * orbitals - electrons) / 2) {
             return Err("Spin sector is incompatible with this active space.".into());
@@ -153,10 +150,16 @@ impl Sector {
             .iter()
             .flat_map(|beta| spins.iter().map(move |alpha| (beta << orbitals) | alpha))
             .collect();
-        let mut index = vec![usize::MAX; 1 << (2 * orbitals)];
-        for (row, &mask) in masks.iter().enumerate() {
-            index[mask] = row;
+        // Both spins have the same ordered list of occupations. One small lookup
+        // per spin suffices to locate a determinant in the alpha-fast row order.
+        let mut spin_index = vec![usize::MAX; 1 << orbitals];
+        for (row, &mask) in spins.iter().enumerate() {
+            spin_index[mask] = row;
         }
+        let alpha_bits = (1 << orbitals) - 1;
+        let index = |mask: usize| {
+            spin_index[mask >> orbitals] * spins.len() + spin_index[mask & alpha_bits]
+        };
 
         let n = orbitals;
         // <ab|ij> in spin orbitals is (ai|bj) in the supplied chemist ordering.
@@ -178,7 +181,7 @@ impl Sector {
                 let si = sign(mask, i);
                 for a in (i / n * n)..(i / n * n + n) {
                     if without_i & (1 << a) == 0 {
-                        let row = index[without_i | (1 << a)];
+                        let row = index(without_i | (1 << a));
                         h[(row, col)] += si * sign(without_i, a) * h1[(a % n, i % n)];
                     }
                 }
@@ -202,7 +205,7 @@ impl Sector {
                             }
                             let v = coulomb(a, b, i, j) - coulomb(a, b, j, i);
                             if v != 0.0 {
-                                let row = index[with_b | (1 << a)];
+                                let row = index(with_b | (1 << a));
                                 h[(row, col)] += sb * sign(with_b, a) * v;
                             }
                         }
@@ -293,7 +296,7 @@ mod tests {
             assert_eq!(sector.ground_energy, 0.);
             assert!((sector.spin_squared() - (spin * (spin + 1)) as f64).abs() < 1e-12);
         }
-        // At the editor's widest half-filled active space the septet has one M_s=0 state.
+        // With six singly occupied orbitals, the septet has one M_s=0 state.
         let septet = Sector::solve_spin(
             6,
             6,
@@ -306,6 +309,22 @@ mod tests {
         assert!((septet.spin_squared() - 12.).abs() < 1e-12);
         // Six electrons in four orbitals leave only two holes, limiting S to 1.
         assert!(Sector::solve_spin(6, n, &h1, &eri, 0., 2).is_err());
+    }
+
+    #[test]
+    fn nearly_filled_twelve_orbital_space_resolves_a_one_level_spin_gap() {
+        let n = 12;
+        let h1 = DMatrix::from_diagonal(&DVector::from_iterator(n, (0..n).map(|i| i as f64)));
+        let eri = vec![0.; n.pow(4)];
+        // All but one level are doubly occupied. A triplet promotes one electron.
+        for (spin, energy, s2) in [(0, 110., 0.), (1, 111., 2.)] {
+            let sector = Sector::solve_spin(22, n, &h1, &eri, 0., spin).unwrap();
+            assert_eq!(sector.masks.len(), 144);
+            assert!((sector.ground_energy - energy).abs() < 1e-10);
+            assert!((sector.spin_squared() - s2).abs() < 1e-10);
+        }
+        // At half filling the same basis would need 853,776 determinant rows.
+        assert!(Sector::solve_spin(12, n, &h1, &eri, 0., 0).is_err());
     }
 
     #[test]

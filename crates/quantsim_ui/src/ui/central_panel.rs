@@ -186,6 +186,7 @@ mod tests {
                 assert_eq!(position("Gates").is_some(), tab == Circuit);
                 assert_eq!(position("Inspector").is_some(), tab == Circuit);
                 assert_eq!(position("Open Layout").is_some(), tab == Circuit);
+                assert_eq!(position("Arrange by interactions").is_some(), matches!(tab, Circuit | Layout));
                 assert_eq!(position("Edit layout").is_some(), tab == Layout);
                 if tab == Circuit {
                     assert!(position("q0").unwrap().y < position("Gates").unwrap().y);

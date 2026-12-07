@@ -9,8 +9,8 @@ use quantsim_core::{
 type M = DMatrix<f64>;
 /// Bound the synchronous integral build (its tensor grows as n⁴) on desktop and web.
 pub(super) const MAX_ORBITALS: usize = 12;
-/// At half filling, six orbitals give 400 spin-balanced determinants.
-pub(super) const MAX_ACTIVE_ORBITALS: usize = 6;
+/// The synchronous solver builds a dense square Hamiltonian in this basis.
+pub(super) const MAX_DETERMINANTS: usize = 1_296;
 pub type H = SMatrix<f64, 4, 4>;
 type X = SVector<f64, 4>;
 type Result<T> = std::result::Result<T, String>;
@@ -119,15 +119,29 @@ pub(super) struct ActiveIntegrals {
     pub(super) weights: Vec<Vec<f64>>,
 }
 
+/// Each spin can occupy any k of m orbitals, independently of the other spin.
+pub(super) fn determinant_count(electrons: usize, orbitals: usize) -> Option<usize> {
+    if !(1..=MAX_ORBITALS).contains(&orbitals)
+        || electrons == 0
+        || !electrons.is_multiple_of(2)
+        || electrons > 2 * orbitals
+    {
+        return None;
+    }
+    let occupied = electrons / 2;
+    let k = occupied.min(orbitals - occupied);
+    let per_spin = (1..=k).fold(1, |count, i| count * (orbitals + 1 - i) / i);
+    let count = per_spin * per_spin;
+    (count <= MAX_DETERMINANTS).then_some(count)
+}
+
 pub(super) fn valid_active_space(
     total_electrons: usize,
     basis_orbitals: usize,
     electrons: usize,
     orbitals: usize,
 ) -> bool {
-    (2..=MAX_ACTIVE_ORBITALS).contains(&orbitals)
-        && electrons >= 2
-        && electrons.is_multiple_of(2)
+    determinant_count(electrons, orbitals).is_some()
         && electrons < 2 * orbitals
         && electrons <= total_electrons
         && (total_electrons - electrons) / 2 + orbitals <= basis_orbitals
@@ -425,6 +439,18 @@ pub fn point(model: Model) -> Result<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn active_space_limit_follows_configuration_count_and_geometry() {
+        assert_eq!(determinant_count(4, 9), Some(1_296));
+        assert_eq!(determinant_count(14, 9), Some(1_296));
+        assert_eq!(determinant_count(22, 12), Some(144));
+        assert!(valid_active_space(14, 9, 14, 9));
+        assert!(!valid_active_space(14, 9, 4, 9)); // Five frozen orbitals need room too.
+        assert!(!valid_active_space(8, 8, 8, 8)); // 4,900 configurations.
+        assert!(!valid_active_space(22, 12, 21, 12));
+        assert!(!valid_active_space(24, 12, 24, 12)); // No empty orbital.
+    }
 
     fn check_orbital_weights(model: &Model, expected: &[[f64; 2]]) {
         let weights = &model.orbital_geometry.weights;

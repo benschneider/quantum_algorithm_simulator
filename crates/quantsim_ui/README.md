@@ -20,8 +20,15 @@ with the solved energy under **Chemistry** in the circuit **Inspector**.
 The builder accepts elements H through Ne, planar positions in ångströms, and
 up to 12 STO-3G atomic orbitals. Choose a charge that gives an even electron
 count with at least one occupied and one empty orbital. By default, two electrons
-can move between two orbitals. Larger active spaces allow up to six spatial
-orbitals. The builder reports the lowest energy in the selected spin sector,
+can move between two orbitals. **Active space** shows how many circuit qubits
+each choice uses. For example, neutral LiF with 12 active electrons in eight
+orbitals has 784 electron configurations, which fit on 10 qubits. The selector
+offers spaces with up to 22 active electrons and 12 orbitals when the dense
+Hamiltonian fits the interactive limit of 1,296 configurations (up to 11
+qubits). Nearly filled orbitals have fewer ways to arrange the electrons, so
+adding electrons can also reduce the circuit width.
+
+The builder reports the lowest energy in the selected spin sector,
 along with the mean total spin squared. The water stretch lesson uses a
 bond-oriented orbital pair so it can follow the same bond throughout a scan.
 

@@ -52,6 +52,12 @@ Open **File → Load Template → Qubit layouts → Ring interferometer (8 qubit
 
 Click a numbered column to revisit a step, choose **Play** to advance every two seconds, or open **Layout → 3D stack** to see the steps stacked above one another. [See a circuit in the 3D results view](docs/plaquette-stack.jpg)
 
+If a long row of wires is hard to follow, choose **Arrange by interactions** in the Circuit tab’s **Inspector** or in **Layout**.
+For **bell 256**, this brings q0 and q255 together and puts the other 254 wires in a grid.
+Use step 0 to arrange for the whole circuit, or select a step first to give nearby gates more weight.
+Preview the same positions in 2D or 3D, then choose **Save layout** or **Cancel**.
+Saving moves the drawing and preserves the gate order, wire identities and physical links.
+
 ## Wide circuits and RAM estimates
 
 If you measure all three qubits in a circuit, you get three bits. Eight different strings are possible, from `000` to `111`. Each extra qubit doubles the number of possible strings. The circuit determines which ones occur and how likely they are.

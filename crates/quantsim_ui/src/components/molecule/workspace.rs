@@ -37,7 +37,10 @@ impl Default for ActiveSpace {
 }
 impl ActiveSpace {
     fn label(self) -> String {
-        format!("{} electrons · {} orbitals", self.electrons, self.orbitals)
+        let count = model::determinant_count(self.electrons, self.orbitals)
+            .expect("the selector only displays supported active spaces");
+        let qubits = count.next_power_of_two().ilog2();
+        format!("{} electrons · {} orbitals · {qubits} qubits", self.electrons, self.orbitals)
     }
 }
 
@@ -226,7 +229,7 @@ impl Lesson {
                 ui.label("Active space");
                 egui::ComboBox::from_id_salt("molecule_active_space")
                     .selected_text(self.space.label()).show_ui(ui, |ui| {
-                        for m in 2..=orbitals.min(model::MAX_ACTIVE_ORBITALS) {
+                        for m in 2..=orbitals {
                             for e in (2..2*m).step_by(2) {
                                 if model::valid_active_space(electrons, orbitals, e, m) {
                                     let space = ActiveSpace { electrons: e, orbitals: m };
@@ -234,7 +237,10 @@ impl Lesson {
                                 }
                             }
                         }
-                    });
+                    }).response.on_hover_text(format!(
+                        "The qubits encode electron configurations. The interactive solver supports up to {} configurations.",
+                        model::MAX_DETERMINANTS
+                    ));
             });
             let max_spin = self.space.electrons.min(2 * self.space.orbitals - self.space.electrons) / 2;
             if self.spin > max_spin {
@@ -369,6 +375,10 @@ impl Lesson {
         ))
     }
 }
+
+#[cfg(test)]
+#[path = "workspace/wider_tests.rs"]
+mod wider_tests;
 
 #[cfg(test)]
 mod tests {

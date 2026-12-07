@@ -84,7 +84,7 @@ impl MoleculeEnergy {
 }
 
 fn spin_label(spin: usize) -> &'static str {
-    // With at most six spatial orbitals, S is at most three.
+    // S = 4 would need at least eight singly occupied orbitals (4,900 configurations).
     ["Singlet", "Triplet", "Quintet", "Septet"][spin]
 }
 

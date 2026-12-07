@@ -1,3 +1,5 @@
+mod interaction_layout;
+
 use super::{
     qubit_layout::{draw_map, site_name},
     site_readout::{self, SiteReadout},
@@ -34,21 +36,30 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState, messages: &mut Vec<M
             if molecule { "2D wires" } else { "2D layout" },
         );
         ui.selectable_value(&mut view.layout_view, LayoutView::Stack, "3D stack");
-        if !full_layout {
-            if ui.small_button("Open Layout").clicked() {
-                view.active_central_tab = CentralPanelTab::Layout;
+        if view.layout_view != LayoutView::Orbitals {
+            if ui.button("Arrange by interactions")
+                .on_hover_text("Preview positions from shared gates. Repeated interactions and gates near the selected step have more weight. Step 0 uses the whole circuit evenly.")
+                .clicked()
+            {
+                let positions = interaction_layout::positions(circuit, step);
+                if let Some(draft) = &mut view.layout_draft {
+                    draft.positions = positions;
+                } else {
+                    view.layout_draft = Some(QubitLayout {
+                        positions,
+                        links: circuit.layout.as_ref().map(|layout| layout.links.clone()).unwrap_or_default(),
+                    });
+                }
             }
-        } else if view.layout_view != LayoutView::Orbitals
-            && view.layout_draft.is_none()
-            && ui.button("Edit layout").clicked()
-        {
-            view.layout_draft = Some(
-                circuit
-                    .layout
-                    .clone()
-                    .unwrap_or_else(|| QubitLayout::wire_order(circuit.num_qubits)),
-            );
-            view.selected_layout_wire.get_or_insert(0);
+            if full_layout && view.layout_draft.is_none() && ui.button("Edit layout").clicked() {
+                view.layout_draft = Some(
+                    circuit.layout.clone().unwrap_or_else(|| QubitLayout::wire_order(circuit.num_qubits)),
+                );
+                view.selected_layout_wire.get_or_insert(0);
+            }
+        }
+        if !full_layout && ui.small_button("Open Layout").clicked() {
+            view.active_central_tab = CentralPanelTab::Layout;
         }
     });
     ui.horizontal_wrapped(|ui| {
@@ -135,10 +146,12 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState, messages: &mut Vec<M
             }
         }
     }
-    if let Some(draft) = view.layout_draft.as_mut().filter(|_| full_layout) {
+    if let Some(draft) = view.layout_draft.as_mut() {
         ui.separator();
-        let wire = view.selected_layout_wire.get_or_insert(0);
-        edit_layout(ui, draft, wire);
+        if full_layout {
+            let wire = view.selected_layout_wire.get_or_insert(0);
+            edit_layout(ui, draft, wire);
+        }
         // Revalidate after this frame's edits so Save responds to the current inputs.
         let error = draft.validate(circuit.num_qubits).err();
         if let Some(reason) = &error {
@@ -296,8 +309,7 @@ fn edit_layout(ui: &mut egui::Ui, draft: &mut QubitLayout, wire: &mut usize) {
         }
     });
     if count > 1 {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(format!("Links from q{wire}"));
+        ui.collapsing(format!("Links from q{wire}"), |ui| ui.horizontal_wrapped(|ui| {
             for other in (0..count).filter(|other| other != wire) {
                 let existing = draft
                     .links
@@ -312,6 +324,6 @@ fn edit_layout(ui: &mut egui::Ui, draft: &mut QubitLayout, wire: &mut usize) {
                     }
                 }
             }
-        });
+        }));
     }
 }
