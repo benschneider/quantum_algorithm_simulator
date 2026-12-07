@@ -4,7 +4,7 @@ message: >-
 type: software
 title: "Quantum Algorithm Simulator (quantsim)"
 version: "0.4.5"
-date-released: 2026-12-03
+date-released: 2026-12-06
 identifiers:
   - type: doi
     value: "10.5281/zenodo.24518849"

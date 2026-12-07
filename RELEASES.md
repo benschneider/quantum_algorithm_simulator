@@ -2,6 +2,10 @@
 
 ## 0.4.5
 
+- **Trace a water bond stretch through the gates.** Drag one hydrogen, inspect the active-space Hamiltonian, and plot energy and force. Open a scan point in the circuit editor, change a rotation, and compare its energy with the solved value at the same geometry. The lesson runs locally on desktop and web. [Model and reference checks](docs/benchmarks/chemistry-readout/WATER_VIEW.md)
+- **Navigate large circuits.** The grid scrolls independently of the gate palette and keeps wire names and step numbers visible. Run fills unlabelled ranges with editable sections. Saved labels survive reruns and JSON export. Rust callers constructing a `CircuitSection` literal should add `automatic: false` for an authored section.
+- **Reuse repeated readouts.** MPS batches share partial contractions from either end of the wire ordering. Reusable Pauli plans support repeated energy and gradient evaluations as parameters change.
+
 - Built-in gates use 88-byte operation slots on the tested 64-bit target, down from 160 bytes. At 6.55 million qubits this reduced authored memory from 3.653 GB to 2.105 GB. Under the same 5 GB limit, the signed branching tree completed with 17,379,999 source bits across all three masks in both wire orders. [Allocation profile, capacity sweep and matrix-heavy controls](docs/benchmarks/entropy-budget/authored-storage.md)
 - **Rust API migration.** The public `Operation.matrix` field now takes `Option<Box<GateMatrix>>`. Use `Some(Box::new(matrix))` when assigning an override and `as_deref()` when borrowing it. Existing circuit JSON loads as before. Explicit overrides require one additional allocation per matrix.
 - Eligible signed stars and branching trees split into small conditional factors for exact readout. Alternating chains can use a two-weight amplitude lookup while preserving the MPS sampler’s seeded shot sequence. [Tree readout](docs/benchmarks/entropy-budget/tree-readout.md) · [Alternating-chain results](docs/benchmarks/entropy-budget/alternating-readout.md)
