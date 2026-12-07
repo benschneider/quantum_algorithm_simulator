@@ -60,6 +60,7 @@ pub enum CentralPanelTab {
 pub enum LayoutView {
     Plane,
     Stack,
+    Orbitals,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -139,7 +140,7 @@ use nalgebra::{Complex, DMatrix};
 /// updated by the message handlers in response to user actions.
 #[derive(Debug)]
 pub struct UIState {
-    pub(crate) molecule_energy: Option<crate::components::molecule::MoleculeEnergy>,
+    pub(crate) experiment: Option<crate::components::molecule::EditorExperiment>,
     pub(crate) molecule: crate::components::molecule::Lesson,
     pub placement_mode: PlacementMode,
     pub active_left_tab: LeftPanelTab,
@@ -180,13 +181,22 @@ pub struct UIState {
     pub error_message: Option<String>,
 }
 
+impl UIState {
+    pub(crate) fn clear_experiment_context(&mut self) {
+        self.experiment = None;
+        if self.layout_view == LayoutView::Orbitals {
+            self.layout_view = LayoutView::Plane;
+        }
+    }
+}
+
 impl Default for UIState {
     fn default() -> Self {
         Self {
             placement_mode: PlacementMode::Idle,
             active_left_tab: LeftPanelTab::GatePalette,
             active_central_tab: CentralPanelTab::Circuit,
-            molecule_energy: None,
+            experiment: None,
             molecule: Default::default(),
             active_info_tab: InfoPanelTab::GateReference,
             active_tutorial_step: TutorialStep::TutorialIntro,

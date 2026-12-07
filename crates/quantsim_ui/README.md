@@ -8,23 +8,26 @@ A quantum circuit editor built with `egui` for the desktop and WebAssembly. Buil
 
 ## Build a molecule
 
-Open **Molecule → Build a molecule**. Start with H₂, or place atoms on the
-canvas and adjust their positions and the molecular charge. Choose **Generate
+Open **Experiments → Build a molecule**. Start with H₂, or place atoms on the
+canvas and adjust their positions and the molecular charge. Select an active
+space and an electronic spin sector. Choose **Generate
 Hamiltonian** to inspect the energy contributions, orbital matrix, and Pauli
-coefficients. **Edit in Circuit tab** opens the five-gate preparation after
+coefficients or the determinant Hamiltonian, depending on the active space.
+**Edit in Circuit tab** opens the generated preparation after
 you confirm. Start at step zero, edit a gate, or compare each step's energy
-with the solved energy in the **Chemistry** panel.
+with the solved energy under **Chemistry** in the circuit **Inspector**.
 
 The builder accepts elements H through Ne, planar positions in ångströms, and
 up to 12 STO-3G atomic orbitals. Choose a charge that gives an even electron
-count with at least one occupied and one empty orbital. Two electrons can
-change between the highest occupied and lowest empty orbital. Other occupied orbitals stay filled. The reported energy is the
-lowest singlet energy within that model. The water stretch lesson uses a
+count with at least one occupied and one empty orbital. By default, two electrons
+can move between two orbitals. Larger active spaces allow up to six spatial
+orbitals. The builder reports the lowest energy in the selected spin sector,
+along with the mean total spin squared. The water stretch lesson uses a
 bond-oriented orbital pair so it can follow the same bond throughout a scan.
 
 ## Water stretch lesson
 
-Open **Molecule → Water stretch** and drag the outlined hydrogen. **Generate
+Open **Experiments → Water stretch** and drag the outlined hydrogen. **Generate
 Hamiltonian** shows the physical energy terms, the orbital matrix, and the equivalent qubit
 operators. **Solve bond scan** plots energy and force. Click a point to step
 through its five preparation gates. The editor keeps your current circuit
@@ -33,6 +36,15 @@ until you confirm a replacement.
 The lesson runs locally in Rust on desktop and web. See the
 [model and validation notes](../../docs/benchmarks/chemistry-readout/WATER_VIEW.md)
 for the assumptions behind the curve.
+
+## Max-Cut
+
+Open **Experiments → Max-Cut**. Choose **Four vertices** to edit the edges,
+or **Petersen · 10 vertices** to try a graph with 15 edges. Click vertices to
+switch their group. For Petersen, 10 of the 1,024 assignments cut 12 edges,
+the exact maximum. Compare the uniform random baseline with the expected cut
+and chance of a maximum as you adjust the two QAOA angles. **Edit in Circuit
+tab** opens that same one-layer circuit for stepping and editing.
 
 ## Features
 

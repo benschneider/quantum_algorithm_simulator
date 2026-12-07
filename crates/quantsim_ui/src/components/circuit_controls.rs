@@ -35,7 +35,7 @@ pub fn circuit_controls(ui: &mut egui::Ui, state: &mut AppState, messages: &mut 
         if ui
             .add(
                 DragValue::new(&mut num_timesteps)
-                    .range(1..=1000)
+                    .range(1..=state.circuit_state.num_timesteps.max(1000))
                     .clamp_existing_to_range(false),
             )
             .changed()

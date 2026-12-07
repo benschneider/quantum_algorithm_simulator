@@ -85,7 +85,7 @@ pub fn results_panel(ui: &mut egui::Ui, state: &mut AppState) -> Option<Message>
                             .strong()
                             .background_color(ui.visuals().selection.bg_fill),
                     )
-                    .on_hover_text("Selected in Qubit layout");
+                    .on_hover_text("Selected wire in the layout view");
                 } else {
                     ui.label(label);
                 }

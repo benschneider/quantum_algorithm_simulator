@@ -1,8 +1,20 @@
 //! Student-built geometries and the guided water bond scan share an active-space circuit editor.
+mod active_readout;
 mod builder;
+mod deuteron;
+mod deuteron_binding;
 mod diagram;
+mod drawing;
+mod hyperfine;
+mod spin_context;
+mod spin_scan;
+pub(crate) use spin_context::EditorExperiment;
 mod model;
+mod orbitals;
+mod sector;
+mod sector_circuit;
 mod workspace;
+use active_readout::MolecularOperator;
 use egui::{pos2, vec2, Align2, Color32 as C, FontId, Pos2, Rect, Sense, Ui};
 use model::*;
 use quantsim_core::{circuit::Circuit, core::engine::QuantumState};
@@ -12,12 +24,19 @@ pub(crate) use workspace::Lesson;
 pub(crate) struct MoleculeEnergy {
     title: String,
     geometry: String,
+    operator: MolecularOperator,
+    selected_atom: Option<usize>,
     electrons: usize,
+    spin: usize,
     pub reference: f64,
-    h: H,
 }
 
 impl MoleculeEnergy {
+    pub(crate) fn show_orbitals(&mut self, ui: &mut Ui, step: usize, state: Option<&QuantumState>) {
+        self.operator
+            .show_orbitals(ui, &mut self.selected_atom, step, state);
+    }
+
     /// Returns true when the student requests the current step's energy.
     pub(crate) fn show_context(
         &self,
@@ -27,7 +46,7 @@ impl MoleculeEnergy {
     ) -> bool {
         ui.strong(&self.title);
         ui.label(&self.geometry);
-        ui.label(format!("STO-3G · 2 of {} electrons are active. Each wire selects orbital 0 or 1 for one electron. Wire q0 carries spin α and q1 carries spin β.", self.electrons));
+        ui.label(self.operator.encoding_description(self.electrons));
         ui.separator();
         let current = state.and_then(|state| self.expectation(state));
         let mut calculate = false;
@@ -35,6 +54,8 @@ impl MoleculeEnergy {
             ui.label(format!("Energy after step {step}"));
             if let Some(energy) = current {
                 ui.monospace(format!("{energy:.6} Eh"));
+            } else if state.is_some() {
+                ui.label("Outside the molecular basis");
             } else {
                 calculate = ui.small_button("Calculate step energy").clicked();
             }
@@ -47,22 +68,24 @@ impl MoleculeEnergy {
                 ui.monospace(format!("{:+.6} Eh", energy - self.reference));
                 ui.end_row();
             }
+            if let Some(s2) = state.and_then(|s| self.operator.spin_squared(s)) {
+                ui.label(format!("Mean S² after step {step}"));
+                ui.monospace(format!("{s2:.6} ħ²"));
+                ui.end_row();
+            }
         });
-        ui.weak("The solved energy is the lowest singlet energy in this model at this geometry. Both energies are in hartree (Eh).");
+        ui.weak(format!("Solved energy is the lowest {} energy in this active space, including nuclear repulsion.", spin_label(self.spin).to_lowercase()));
         calculate
     }
 
     pub fn expectation(&self, state: &QuantumState) -> Option<f64> {
-        if state.num_qubits != 2 {
-            return None;
-        }
-        // H is real symmetric. Both parts of an edited complex state contribute.
-        let real = nalgebra::Vector4::from_fn(|i, _| f64::from(state.state_vector[i].re));
-        let imag = nalgebra::Vector4::from_fn(|i, _| f64::from(state.state_vector[i].im));
-        let norm = real.norm_squared() + imag.norm_squared();
-        (norm.is_finite() && norm > 0.)
-            .then(|| (real.dot(&(self.h * real)) + imag.dot(&(self.h * imag))) / norm)
+        self.operator.expectation(state)
     }
+}
+
+fn spin_label(spin: usize) -> &'static str {
+    // With at most six spatial orbitals, S is at most three.
+    ["Singlet", "Triplet", "Quintet", "Septet"][spin]
 }
 
 const AMBER: C = C::from_rgb(250, 192, 92);
@@ -157,7 +180,7 @@ fn equation(ui: &mut Ui) {
     }
     ui.label(job);
 }
-fn open_in_editor(ui: &mut Ui, confirm: &mut bool) -> bool {
+pub(super) fn open_in_editor(ui: &mut Ui, confirm: &mut bool) -> bool {
     let mut open = false;
     if *confirm {
         ui.label("Replace the current editor circuit with this preparation?");
@@ -335,9 +358,11 @@ impl WaterLesson {
                 geometry: format!(
                     "The other O–H bond is fixed at {LEFT:.3} Å and the bond angle is {ANGLE:.1}°."
                 ),
+                operator: MolecularOperator::frontier(&point.model),
+                selected_atom: Some(0),
                 electrons: 10,
+                spin: 0,
                 reference: point.energy,
-                h: point.model.h,
             },
         ))
     }
@@ -420,7 +445,7 @@ impl WaterLesson {
             }
             let b = o + d * scale * self.r as f32;
             for (end, color, r, side) in [(a, PAPER, LEFT, -1.), (b, AMBER, self.r, 1.)] {
-                p.line_segment([o, end], (7., color));
+                drawing::paint_link(&p, [o, end], [Element::O, Element::H]);
                 label(
                     &p,
                     o + (end - o) * 0.57 + vec2(19. * side, -19.),
@@ -437,15 +462,9 @@ impl WaterLesson {
                 .collect();
             p.add(egui::Shape::line(arc, (1., C::GRAY)));
             label(&p, o + vec2(0., 0.53 * scale), "104.5°", 14., PAPER);
-            for (pos, r, col, t) in [
-                (o, rad * 1.38, C::from_rgb(233, 131, 108), "O"),
-                (a, rad, PAPER, "H"),
-                (b, rad, PAPER, "H"),
-            ] {
-                p.circle_filled(pos, r, col);
-                label(&p, pos, t, r * 1.1, BG);
-            }
-            p.circle_stroke(b, rad + 4., (2., AMBER));
+            drawing::paint_atom(&p, Element::O, o, rad * 1.38, false);
+            drawing::paint_atom(&p, Element::H, a, rad, false);
+            drawing::paint_atom(&p, Element::H, b, rad, true);
             ui.label(if self.stage == Stage::Solve && self.selected.is_some() {
                 "Drag H to select a scanned distance."
             } else {
@@ -684,6 +703,10 @@ mod tests {
         app.handle_message(Message::EditWaterCircuit);
         let state = &app.state;
         assert_eq!(state.ui_state.active_central_tab, CentralPanelTab::Circuit);
+        assert_eq!(
+            state.ui_state.layout_view,
+            crate::state::ui_state::LayoutView::Orbitals
+        );
         let circuit = &state.circuit_state.circuit;
         assert_eq!(circuit.layout.as_ref().unwrap().links, [[0, 1]]);
         assert_eq!(circuit.section_at(1).unwrap().label, "β orbital");
@@ -695,8 +718,9 @@ mod tests {
         let energy = |app: &QCSimApp| {
             app.state
                 .ui_state
-                .molecule_energy
+                .experiment
                 .as_ref()
+                .and_then(|e| e.molecule())
                 .unwrap()
                 .expectation(app.state.simulation_state.quantum_state.as_ref().unwrap())
                 .unwrap()
@@ -712,14 +736,19 @@ mod tests {
         assert_eq!(
             app.state
                 .ui_state
-                .molecule_energy
+                .experiment
                 .as_ref()
+                .and_then(|e| e.molecule())
                 .unwrap()
                 .reference,
             solved
         );
         app.handle_message(Message::LoadTemplate("bell.json".into()));
-        assert!(app.state.ui_state.molecule_energy.is_none());
+        assert!(app.state.ui_state.experiment.is_none());
+        assert_eq!(
+            app.state.ui_state.layout_view,
+            crate::state::ui_state::LayoutView::Plane
+        );
     }
 
     #[test]

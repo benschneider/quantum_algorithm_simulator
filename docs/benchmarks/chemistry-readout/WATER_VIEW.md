@@ -17,12 +17,14 @@ plus). Its effect on the state depends on the amplitudes entering the gate.
 
 Choose **Edit in Circuit tab** and confirm the replacement to open this point
 in the editable timeline. Hover a section or gate for its preparation role.
-The two-site layout shows the link used for the controlled flips. Clicking
+The **Inspector** opens on **2D molecule**. Select an atom
+to see its share of each active orbital. Step through the circuit to see
+how the two active electrons occupy those orbitals. Choose **2D wires**
+to see the wire link used for the controlled flips. Clicking
 a gate opens the standard gate editor at its step. Editing a rotation
 recalculates that step's energy at the exported geometry. Click step 5 to
-compare the full edited preparation with the solved energy in the **Chemistry**
-panel below the timeline. Click the **Qubit layout** or **Chemistry** heading
-to collapse or reopen that panel independently.
+compare the full edited preparation with the solved energy under **Chemistry** in the Inspector. Collapse **Inspector** for more circuit
+space, or choose **Open Layout** for a larger view at the same step.
 
 The two wires encode orbital choices for electrons of opposite spin. An
 individual wire has no unique atom assigned to it. The five gates prepare

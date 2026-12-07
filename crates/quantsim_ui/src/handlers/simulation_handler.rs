@@ -8,14 +8,14 @@ use quantsim_core::core::engine::QuantumState;
 pub(super) fn invalidate_edited_gate(state: &mut AppState, column: usize) {
     if column < state.ui_state.current_timestep {
         state.simulation_state = Default::default();
-        if state.ui_state.molecule_energy.is_some() {
+        if state.ui_state.experiment.is_some() {
             let step = state.ui_state.current_timestep;
-            refresh_molecule_step(state, step);
+            refresh_experiment_step(state, step);
         }
     }
 }
 
-pub(super) fn refresh_molecule_step(state: &mut AppState, step: usize) {
+pub(super) fn refresh_experiment_step(state: &mut AppState, step: usize) {
     let was_open = state.ui_state.show_results_window;
     handle_simulation_message(state, Message::SelectTimestep(step), &mut []);
     state.ui_state.show_results_window = was_open;

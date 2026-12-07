@@ -1,10 +1,10 @@
 //! Planar nuclear positions in ångström, edited independently of the circuit.
 use super::{
-    label,
+    drawing,
     model::{Atom, Element, MAX_ORBITALS},
-    AMBER, BG, BLUE, GRID, PAPER,
+    BG,
 };
-use egui::{pos2, vec2, Color32, Pos2, Sense, Ui};
+use egui::{vec2, Pos2, Sense, Ui};
 use std::collections::BTreeMap;
 
 const INITIAL_HALF_HEIGHT: f64 = 1.6;
@@ -40,6 +40,20 @@ impl Default for Builder {
 }
 
 impl Builder {
+    #[cfg(test)]
+    pub(super) fn hydrogen_chain() -> Self {
+        Self {
+            atoms: (0..6)
+                .map(|i| Atom {
+                    element: Element::H,
+                    xy: [f64::from(i) - 2.5, 0.],
+                })
+                .collect(),
+            selected: Some(0),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn title(&self) -> String {
         let mut counts = BTreeMap::new();
         for atom in &self.atoms {
@@ -107,6 +121,8 @@ impl Builder {
     pub(super) fn show(&mut self, ui: &mut Ui) -> bool {
         let mut changed = false;
         ui.heading("Geometry");
+        let width = ui.available_width().max(1.);
+        let height = (width * 0.55).clamp(168., 280.);
         ui.horizontal_wrapped(|ui| {
             ui.label("Place atom");
             egui::ComboBox::from_id_salt("element")
@@ -135,8 +151,6 @@ impl Builder {
                 changed = true;
             }
         });
-        let width = ui.available_width().max(1.);
-        let height = (width * 0.55).clamp(168., 280.);
         let (response, painter) = ui.allocate_painter(vec2(width, height), Sense::click_and_drag());
         let rect = response.rect;
         let scale = rect.height() / (2. * self.half_height as f32);
@@ -158,7 +172,7 @@ impl Builder {
                 .rev()
                 .filter_map(|(i, atom)| {
                     let distance = to_screen(atom.xy).distance(pos);
-                    (distance <= 17.).then_some((i, distance))
+                    (distance <= drawing::radius(atom.element) + 4.).then_some((i, distance))
                 })
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(i, _)| i)
@@ -212,43 +226,20 @@ impl Builder {
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(j, distance)| (i, j, distance))
         });
-        if let Some((i, j, _)) = nearest {
-            painter.line_segment(
-                [to_screen(self.atoms[i].xy), to_screen(self.atoms[j].xy)],
-                (1., AMBER),
+        let positions: Vec<_> = self.atoms.iter().map(|a| to_screen(a.xy)).collect();
+        drawing::paint_links(&painter, &self.atoms, &positions);
+        for (i, (atom, pos)) in self.atoms.iter().zip(positions).enumerate() {
+            drawing::paint_atom(
+                &painter,
+                atom.element,
+                pos,
+                drawing::radius(atom.element),
+                self.selected == Some(i),
             );
         }
-        let radius = 13.;
-        for (i, atom) in self.atoms.iter().enumerate() {
-            let pos = to_screen(atom.xy);
-            let color = match atom.element {
-                Element::H => PAPER,
-                Element::O => Color32::from_rgb(233, 131, 108),
-                Element::N => BLUE,
-                _ => Color32::from_rgb(161, 199, 172),
-            };
-            painter.circle_filled(pos, radius, color);
-            label(&painter, pos, atom.element.symbol(), 15., BG);
-            if self.selected == Some(i) {
-                painter.circle_stroke(pos, radius + 3., (2., AMBER));
-            }
-        }
-        // Scale bar stays readable after fitting geometries of different sizes.
-        let distance = 10f32.powf((width * 0.24 / scale).log10().floor());
-        let start = pos2(rect.left() + 12., rect.bottom() - 10.);
-        painter.line_segment(
-            [start, start + vec2(distance * scale, 0.)],
-            (2., GRID.gamma_multiply(2.)),
-        );
-        painter.text(
-            start - vec2(0., 2.),
-            egui::Align2::LEFT_BOTTOM,
-            format!("{distance} Å"),
-            egui::FontId::proportional(11.),
-            PAPER,
-        );
+        drawing::paint_scale(&painter, rect, scale);
 
-        ui.label("Click empty space to place an atom. Click or drag an atom to select or move it.");
+        ui.label("Click empty space to add an atom. Drag to move it. Sticks show nearby atom pairs.");
         if self.orbital_count() + self.element.orbitals() > MAX_ORBITALS {
             ui.weak(format!(
                 "Adding {} would exceed the {MAX_ORBITALS}-orbital limit.",

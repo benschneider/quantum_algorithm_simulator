@@ -8,7 +8,7 @@ description = "A web-based GUI for the quantsim quantum circuit simulator."
 repository = "https://github.com/benschneider/quantum_algorithm_simulator"
 keywords = ["quantum", "gui", "webassembly", "education", "simulation"]
 categories = ["gui", "web-programming", "science"]
-include = ["**/*.rs", "Cargo.toml", "LICENSE", "assets/**/*"]
+include = ["**/*.rs", "Cargo.toml", "LICENSE", "assets/**/*", "tests/data/h2-spin-reference.csv"]
 
 [package.metadata.docs.rs]
 all-features = true

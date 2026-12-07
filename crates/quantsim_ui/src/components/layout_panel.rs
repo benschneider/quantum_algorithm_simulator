@@ -15,29 +15,33 @@ use quantsim_core::circuit::{Circuit, QubitLayout};
 pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState, messages: &mut Vec<Message>) {
     let circuit = &state.circuit_state.circuit;
     let view = &mut state.ui_state;
+    let full_layout = view.active_central_tab == CentralPanelTab::Layout;
     let step = view.current_timestep;
     let readout = SiteReadout::for_step(circuit, step, &state.simulation_state);
 
     ui.horizontal_wrapped(|ui| {
-        let caption = match (step, circuit.section_at(step)) {
-            (0, _) => "Step 0 · Initial state".to_owned(),
-            (_, Some(section)) => format!("Step {step} · {}", section.label),
-            _ => format!("Step {step}"),
-        };
-        ui.label(caption);
-        ui.separator();
-        if matches!(readout, SiteReadout::Unavailable) {
-            if ui.small_button("Read this step for P(1)").clicked() {
-                messages.push(Message::SelectTimestep(step));
-            }
-        } else {
-            site_readout::legend(ui);
+        let molecule = view.experiment.as_ref().and_then(|e| e.molecule()).is_some();
+        if molecule {
+            ui.selectable_value(
+                &mut view.layout_view,
+                LayoutView::Orbitals,
+                "2D molecule",
+            );
         }
-    });
-    ui.horizontal_wrapped(|ui| {
-        ui.selectable_value(&mut view.layout_view, LayoutView::Plane, "2D layout");
+        ui.selectable_value(
+            &mut view.layout_view,
+            LayoutView::Plane,
+            if molecule { "2D wires" } else { "2D layout" },
+        );
         ui.selectable_value(&mut view.layout_view, LayoutView::Stack, "3D stack");
-        if view.layout_draft.is_none() && ui.button("Edit layout").clicked() {
+        if !full_layout {
+            if ui.small_button("Open Layout").clicked() {
+                view.active_central_tab = CentralPanelTab::Layout;
+            }
+        } else if view.layout_view != LayoutView::Orbitals
+            && view.layout_draft.is_none()
+            && ui.button("Edit layout").clicked()
+        {
             view.layout_draft = Some(
                 circuit
                     .layout
@@ -45,6 +49,30 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState, messages: &mut Vec<M
                     .unwrap_or_else(|| QubitLayout::wire_order(circuit.num_qubits)),
             );
             view.selected_layout_wire.get_or_insert(0);
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        let caption = match (step, circuit.section_at(step)) {
+            (0, _) => "Step 0 · Initial state".to_owned(),
+            (_, Some(section)) => format!("Step {step} · {}", section.label),
+            _ => format!("Step {step}"),
+        };
+        ui.label(caption);
+        if view.layout_view == LayoutView::Orbitals {
+            if state.simulation_state.quantum_state.is_none()
+                && ui.small_button("Read this step").clicked()
+            {
+                messages.push(Message::SelectTimestep(step));
+            }
+        } else {
+            ui.separator();
+            if matches!(readout, SiteReadout::Unavailable) {
+                if ui.small_button("Read this step for P(1)").clicked() {
+                    messages.push(Message::SelectTimestep(step));
+                }
+            } else {
+                site_readout::legend(ui);
+            }
         }
     });
     ui.separator();
@@ -67,6 +95,12 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState, messages: &mut Vec<M
         .filter(|_| validation.is_none())
         .unwrap_or(saved);
     match view.layout_view {
+        LayoutView::Orbitals => {
+            if let Some(super::molecule::EditorExperiment::Molecule(molecule)) = &mut view.experiment {
+                molecule.show_orbitals(ui, step, state.simulation_state.quantum_state.as_ref());
+            }
+            return;
+        }
         LayoutView::Plane => draw_map(
             ui,
             circuit,
@@ -82,7 +116,7 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState, messages: &mut Vec<M
                 visible,
                 (step, view.selected_layout_wire),
                 &mut view.stack_camera,
-                view.active_central_tab == CentralPanelTab::Layout,
+                full_layout,
                 readout,
             ) {
                 messages.push(Message::InspectLayoutSite { wire, step });
@@ -95,11 +129,13 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState, messages: &mut Vec<M
                 &state.simulation_state,
                 messages,
             );
-            egui::CollapsingHeader::new("Camera")
-                .show(ui, |ui| camera_controls(ui, &mut view.stack_camera));
+            if full_layout {
+                egui::CollapsingHeader::new("Camera")
+                    .show(ui, |ui| camera_controls(ui, &mut view.stack_camera));
+            }
         }
     }
-    if let Some(draft) = &mut view.layout_draft {
+    if let Some(draft) = view.layout_draft.as_mut().filter(|_| full_layout) {
         ui.separator();
         let wire = view.selected_layout_wire.get_or_insert(0);
         edit_layout(ui, draft, wire);
@@ -122,7 +158,7 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState, messages: &mut Vec<M
             view.layout_draft = None;
         }
     } else {
-        if circuit.layout.is_none() {
+        if full_layout && circuit.layout.is_none() {
             ui.weak("Shown in wire order. Edit layout to assign positions and links.");
         }
         if let Some(section) = circuit.sections.iter().find(|section| section.end > step) {
