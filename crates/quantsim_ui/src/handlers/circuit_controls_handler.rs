@@ -101,7 +101,7 @@ fn resize_wires(state: &mut AppState, count: usize) -> bool {
             return false;
         }
         state.simulation_state = Default::default();
-        state.ui_state.water_energy = None;
+        state.ui_state.molecule_energy = None;
         state.ui_state.current_timestep = 0;
         state.ui_state.error_message = None;
         state.ui_state.layout_draft = None;

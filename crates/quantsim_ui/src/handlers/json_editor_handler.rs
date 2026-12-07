@@ -43,7 +43,7 @@ pub(super) fn load_circuit_json(state: &mut AppState, json: String) {
     state.simulation_state = Default::default();
 
     let ui = &mut state.ui_state;
-    ui.water_energy = None;
+    ui.molecule_energy = None;
     ui.current_timestep = 0;
     ui.cut_order = quantsim_core::mps_ladder::CutOrder::WireOrder;
     ui.cut_left_sites = None;
@@ -70,8 +70,12 @@ pub fn handle_json_editor_message(
     _messages: &mut Vec<Message>,
 ) {
     match message {
-        Message::EditWaterCircuit => {
-            let Some((circuit, step, energy)) = state.ui_state.molecule.preparation() else {
+        Message::EditMoleculeCircuit | Message::EditWaterCircuit => {
+            let preparation = match message {
+                Message::EditWaterCircuit => state.ui_state.molecule.water_preparation(),
+                _ => state.ui_state.molecule.preparation(),
+            };
+            let Some((circuit, step, energy)) = preparation else {
                 return;
             };
             let data: CircuitData = circuit.clone().into();
@@ -86,7 +90,7 @@ pub fn handle_json_editor_message(
                 serde_json::to_string(&data).expect("valid generated circuit"),
             );
             if state.ui_state.error_message.is_none() {
-                state.ui_state.water_energy = Some(energy);
+                state.ui_state.molecule_energy = Some(energy);
                 state.ui_state.active_central_tab =
                     crate::state::ui_state::CentralPanelTab::Circuit;
                 state.ui_state.selected_layout_wire = wire;

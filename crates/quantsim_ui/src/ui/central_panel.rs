@@ -57,10 +57,10 @@ pub fn render(state: &mut AppState, ctx: &egui::Context, messages: &mut Vec<Mess
         match state.ui_state.active_central_tab {
             CentralPanelTab::Molecule => {
                 egui::ScrollArea::vertical()
-                    .id_salt("water_workspace")
+                    .id_salt("molecule_workspace")
                     .show(ui, |ui| {
                         if state.ui_state.molecule.show(ui) {
-                            messages.push(Message::EditWaterCircuit);
+                            messages.push(Message::EditMoleculeCircuit);
                         }
                     });
             }
@@ -126,11 +126,11 @@ fn show_details(ui: &mut egui::Ui, state: &mut AppState, messages: &mut Vec<Mess
         layout_panel::show(ui, state, messages)
     });
     if in_circuit {
-        if let Some(water) = &state.ui_state.water_energy {
+        if let Some(molecule) = &state.ui_state.molecule_energy {
             ui.add_space(6.0);
             detail_panel(ui, "Chemistry", width, true, |ui| {
                 let step = state.ui_state.current_timestep;
-                if water.show_context(ui, step, state.simulation_state.quantum_state.as_ref()) {
+                if molecule.show_context(ui, step, state.simulation_state.quantum_state.as_ref()) {
                     messages.push(Message::SelectTimestep(step));
                 }
             });

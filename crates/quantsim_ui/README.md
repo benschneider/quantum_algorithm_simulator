@@ -6,10 +6,26 @@
 
 A quantum circuit editor built with `egui` for the desktop and WebAssembly. Build gates on the timeline, inspect their physical positions in **2D layout**, or follow a wire through successive timesteps in **3D stack**.
 
+## Build a molecule
+
+Open **Molecule → Build a molecule**. Start with H₂, or place atoms on the
+canvas and adjust their positions and the molecular charge. Choose **Generate
+Hamiltonian** to inspect the energy contributions, orbital matrix, and Pauli
+coefficients. **Edit in Circuit tab** opens the five-gate preparation after
+you confirm. Start at step zero, edit a gate, or compare each step's energy
+with the solved energy in the **Chemistry** panel.
+
+The builder accepts elements H through Ne, planar positions in ångströms, and
+up to 12 STO-3G atomic orbitals. Choose a charge that gives an even electron
+count with at least one occupied and one empty orbital. Two electrons can
+change between the highest occupied and lowest empty orbital. Other occupied orbitals stay filled. The reported energy is the
+lowest singlet energy within that model. The water stretch lesson uses a
+bond-oriented orbital pair so it can follow the same bond throughout a scan.
+
 ## Water stretch lesson
 
-Open **Molecule** and drag the outlined hydrogen. **Generate Hamiltonian** shows
-the physical energy terms, the orbital matrix, and the equivalent qubit
+Open **Molecule → Water stretch** and drag the outlined hydrogen. **Generate
+Hamiltonian** shows the physical energy terms, the orbital matrix, and the equivalent qubit
 operators. **Solve bond scan** plots energy and force. Click a point to step
 through its five preparation gates. The editor keeps your current circuit
 until you confirm a replacement.

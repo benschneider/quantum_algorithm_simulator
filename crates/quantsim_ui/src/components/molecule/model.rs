@@ -1,12 +1,14 @@
-//! Water in STO-3G. Project the movable H 1s onto occupied and virtual
-//! RHF subspaces to define a continuous pair of active orbitals.
-use nalgebra::{SMatrix, SVector};
+//! STO-3G restricted Hartree–Fock and a two-electron singlet active space.
+mod basis;
+pub(super) use basis::{Atom, Element};
+use nalgebra::{DMatrix, SMatrix, SVector};
 use quantsim_core::{
     circuit::{Circuit, CircuitSection, QubitLayout, RunOptions},
     ry_preparation::RyPreparation,
 };
-type M = SMatrix<f64, 7, 7>;
-type V = SVector<f64, 7>;
+type M = DMatrix<f64>;
+/// Bound the synchronous integral build (its tensor grows as n⁴) on desktop and web.
+pub(super) const MAX_ORBITALS: usize = 12;
 pub type H = SMatrix<f64, 4, 4>;
 type X = SVector<f64, 4>;
 type Result<T> = std::result::Result<T, String>;
@@ -20,6 +22,7 @@ const DELTA: f64 = 0.001;
 
 #[derive(Debug, Clone)]
 pub struct Model {
+    /// Distance from the first to the last nucleus (the scanned bond in the water lesson).
     pub r: f64,
     pub parts: [H; 4],
     pub h: H,
@@ -31,67 +34,104 @@ pub struct Point {
     pub energy: f64,
     pub force: f64,
 }
-fn occupied(f: M, x: M) -> M {
+fn orbitals(f: &M, x: &M) -> M {
     let e = (x.transpose() * f * x).symmetric_eigen();
-    let mut ids = [0, 1, 2, 3, 4, 5, 6];
+    let mut ids: Vec<_> = (0..f.nrows()).collect();
     ids.sort_by(|&i, &j| e.eigenvalues[i].total_cmp(&e.eigenvalues[j]));
-    let mut p = M::zeros();
-    for &i in &ids[..5] {
-        let c = x * e.eigenvectors.column(i);
-        p += c * c.transpose();
-    }
-    p
+    x * e.eigenvectors.select_columns(&ids)
 }
-fn eri(g: &[f64], i: usize, j: usize, k: usize, l: usize) -> f64 {
-    g[((i * 7 + j) * 7 + k) * 7 + l]
+
+fn orbital_density(c: &M, occupied: usize) -> M {
+    let filled = c.columns(0, occupied);
+    filled * filled.transpose()
 }
-fn field(g: &[f64], p: &M) -> M {
-    M::from_fn(|i, j| {
-        let mut s = 0.;
-        for k in 0..7 {
-            for l in 0..7 {
-                s += p[(k, l)] * (2. * eri(g, i, j, k, l) - eri(g, i, k, j, l));
-            }
-        }
-        s
-    })
-}
+
 pub fn generate(r: f64) -> Result<Model> {
     if !(MIN - DELTA..=MAX + DELTA).contains(&r) {
         return Err("Distance outside the water lesson".into());
     }
-    let mut basis = rustint::basis::test_systems::h2o_sto3g();
     let (s, c) = (ANGLE.to_radians() / 2.).sin_cos();
-    let coords = [
-        [0.; 3],
-        [-s * LEFT / BOHR, c * LEFT / BOHR, 0.],
-        [s * r / BOHR, c * r / BOHR, 0.],
+    let atoms = [
+        Atom {
+            element: Element::O,
+            xy: [0., 0.],
+        },
+        Atom {
+            element: Element::H,
+            xy: [-s * LEFT, c * LEFT],
+        },
+        Atom {
+            element: Element::H,
+            xy: [s * r, c * r],
+        },
     ];
-    for (i, a) in basis.atoms.iter_mut().enumerate() {
-        a.position = coords[i];
+    // Use the authored scan coordinate directly to preserve exact point selection.
+    let mut model = generate_active(&atoms, 0, Some(6))?;
+    model.r = r;
+    Ok(model)
+}
+
+pub(super) fn generate_geometry(atoms: &[Atom], charge: i32) -> Result<Model> {
+    generate_active(atoms, charge, None)
+}
+
+fn generate_active(atoms: &[Atom], charge: i32, projected_ao: Option<usize>) -> Result<Model> {
+    if atoms.len() < 2 {
+        return Err("Place at least two atoms to build a molecule.".into());
     }
-    for sh in &mut basis.shells {
-        sh.center = coords[sh.atom_idx];
+    let n: usize = atoms.iter().map(|a| a.element.orbitals()).sum();
+    if n > MAX_ORBITALS {
+        return Err(format!(
+            "This geometry needs {n} orbitals. The editor supports up to {MAX_ORBITALS}."
+        ));
     }
+    let electrons: i64 =
+        atoms.iter().map(|a| a.element.charge() as i64).sum::<i64>() - i64::from(charge);
+    if electrons < 2 || electrons % 2 != 0 || electrons >= 2 * n as i64 {
+        return Err(format!("{electrons} electrons in {n} orbitals. This singlet model needs an even electron count, one occupied orbital and one empty orbital."));
+    }
+    let filled = electrons as usize / 2;
+    let mut nuclear = 0.;
+    for (i, a) in atoms.iter().enumerate() {
+        for b in &atoms[..i] {
+            let distance = a.distance(b);
+            if !distance.is_finite() || distance < 0.1 {
+                return Err("Place the nuclei at finite positions at least 0.1 Å apart.".into());
+            }
+            nuclear += BOHR * (a.element.charge() * b.element.charge()) as f64 / distance;
+        }
+    }
+    let basis = basis::build(atoms);
     let err = |e| format!("Integral calculation failed ({e:?})");
-    let overlap = M::from_row_slice(&rustint::overlap_matrix(&basis).map_err(err)?);
-    let t = M::from_row_slice(&rustint::kinetic_matrix(&basis).map_err(err)?);
-    let v = M::from_row_slice(&rustint::nuclear_matrix(&basis).map_err(err)?);
-    let g = rustint::eri_tensor_cartesian(&basis).map_err(err)?;
-    let nuclear = BOHR
-        * (8. / LEFT
-            + 8. / r
-            + 1. / (LEFT * LEFT + r * r - 2. * LEFT * r * ANGLE.to_radians().cos()).sqrt());
-    let a = overlap.symmetric_eigen();
-    let x = a.eigenvectors
+    let overlap = M::from_row_slice(n, n, &rustint::overlap_matrix(&basis).map_err(err)?);
+    let a = overlap.clone().symmetric_eigen();
+    if !a.eigenvalues.iter().all(|&v| v.is_finite() && v > 1e-8) {
+        return Err("The atomic orbitals at this geometry are linearly dependent. Move the nuclei farther apart.".into());
+    }
+    let x = &a.eigenvectors
         * M::from_diagonal(&a.eigenvalues.map(|z| 1. / z.sqrt()))
         * a.eigenvectors.transpose();
-    let h = t + v;
-    let mut p = occupied(h, x);
+    let t = M::from_row_slice(n, n, &rustint::kinetic_matrix(&basis).map_err(err)?);
+    let v = M::from_row_slice(n, n, &rustint::nuclear_matrix(&basis).map_err(err)?);
+    let g = rustint::eri_tensor_cartesian(&basis).map_err(err)?;
+    // Contract each trial density against the same Coulomb/exchange kernel.
+    let eri = |i: usize, j: usize, k: usize, l: usize| g[((i * n + j) * n + k) * n + l];
+    let kernel = M::from_fn(n * n, n * n, |row, col| {
+        let (i, j, k, l) = (row % n, row / n, col % n, col / n);
+        2. * eri(i, j, k, l) - eri(i, k, j, l)
+    });
+    let field = |p: &M| {
+        let potential = &kernel * nalgebra::DVectorView::from_slice(p.as_slice(), n * n);
+        M::from_column_slice(n, n, potential.as_slice())
+    };
+    let h = &t + &v;
+    let mut c = orbitals(&h, &x);
+    let mut p = orbital_density(&c, filled);
     let mut done = false;
     for _ in 0..160 {
-        let next = occupied(h + field(&g, &p), x);
-        if (p - next).norm() < 1e-11 {
+        c = orbitals(&(&h + field(&p)), &x);
+        let next = orbital_density(&c, filled);
+        if (&p - &next).norm() < 1e-11 {
             p = next;
             done = true;
             break;
@@ -99,34 +139,51 @@ pub fn generate(r: f64) -> Result<Model> {
         p = next * 0.75 + p * 0.25;
     }
     if !done {
-        return Err(format!("Orbital calculation did not converge at {r:.3} Å"));
+        return Err(
+            "The closed-shell orbital calculation did not converge for this geometry.".into(),
+        );
     }
-    let hydrogen = V::from_fn(|i, _| if i == 6 { 1. } else { 0. });
-    let b = p * overlap * hydrogen;
-    let norm = |z: V| z / z.dot(&(overlap * z)).sqrt();
-    let u = [norm(b), norm(hydrogen - b)];
-    let frozen = p - u[0] * u[0].transpose();
-    let j = field(&g, &frozen);
-    let one = |a: M, constant: f64| {
+    let u = if let Some(ao) = projected_ao {
+        // Project the movable H 1s into the occupied and virtual spaces for
+        // the guided water stretch. This tracks the same bond along the scan.
+        let occupied = &p * overlap.column(ao);
+        let mut empty = -&occupied;
+        empty[ao] += 1.;
+        let normalize = |u: nalgebra::DVector<f64>| {
+            let norm = u.dot(&(&overlap * &u)).sqrt();
+            u / norm
+        };
+        [normalize(occupied), normalize(empty)]
+    } else {
+        // For freely placed nuclei, use the canonical HOMO and LUMO.
+        [
+            c.column(filled - 1).into_owned(),
+            c.column(filled).into_owned(),
+        ]
+    };
+    let frozen = p - &u[0] * u[0].transpose();
+    let j = field(&frozen);
+    let one = |a: &M, constant: f64| {
+        let orbital = SMatrix::<f64, 2, 2>::from_fn(|i, k| u[i].dot(&(a * &u[k])));
         H::from_fn(|i, k| {
             let mut z = if i == k { constant } else { 0. };
             if i / 2 == k / 2 {
-                z += u[i % 2].dot(&(a * u[k % 2]));
+                z += orbital[(i % 2, k % 2)];
             }
             if i % 2 == k % 2 {
-                z += u[i / 2].dot(&(a * u[k / 2]));
+                z += orbital[(i / 2, k / 2)];
             }
             z
         })
     };
     // Pair densities in AO order, for (alpha_bra alpha_ket | beta_bra beta_ket).
-    let pairs = SMatrix::<f64, 49, 4>::from_fn(|i, k| u[k / 2][i / 7] * u[k % 2][i % 7]);
-    let pair_g = pairs.transpose() * SMatrix::<f64, 49, 49>::from_row_slice(&g) * pairs;
-    let ee = one(j, frozen.dot(&j))
+    let pairs = M::from_fn(n * n, 4, |i, k| u[k / 2][i / n] * u[k % 2][i % n]);
+    let pair_g = pairs.transpose() * M::from_row_slice(n * n, n * n, &g) * pairs;
+    let ee = one(&j, frozen.dot(&j))
         + H::from_fn(|i, k| pair_g[(2 * (i % 2) + k % 2, 2 * (i / 2) + k / 2)]);
     let parts = [
-        one(t, 2. * frozen.dot(&t)),
-        one(v, 2. * frozen.dot(&v)),
+        one(&t, 2. * frozen.dot(&t)),
+        one(&v, 2. * frozen.dot(&v)),
         ee,
         H::identity() * nuclear,
     ];
@@ -134,7 +191,11 @@ pub fn generate(r: f64) -> Result<Model> {
     if !h.iter().all(|v| v.is_finite()) {
         return Err("Invalid active orbitals".into());
     }
-    Ok(Model { r, parts, h })
+    Ok(Model {
+        r: atoms[0].distance(&atoms[atoms.len() - 1]),
+        parts,
+        h,
+    })
 }
 pub const LABELS: [&str; 9] = ["II", "IX", "IZ", "XI", "XX", "XZ", "ZI", "ZX", "ZZ"];
 pub fn op(k: usize) -> H {
@@ -198,16 +259,14 @@ fn solve(m: &Model) -> (Circuit, f64) {
     let energy = read(&circuit, circuit.steps.len(), &m.h).0;
     (circuit, energy)
 }
-pub fn point(model: Model) -> Result<Point> {
-    let (mut circuit, energy) = solve(&model);
-    let lo = solve(&generate(model.r - DELTA)?).1;
-    let hi = solve(&generate(model.r + DELTA)?).1;
+pub(super) fn preparation(model: &Model) -> (Circuit, f64) {
+    let (mut circuit, energy) = solve(model);
     circuit.layout = Some(QubitLayout::line(2));
     for (start, end, label, description) in [
         (1, 1, "β orbital", "The first rotation sets the orbital weights for the β electron on q1."),
         (2, 5, "Conditional α rotation", "Two rotations and two controlled flips prepare the α electron on q0 conditional on q1."),
     ] {
-        circuit.set_section(None, CircuitSection {automatic: false, start, end, label: label.into(), description: description.into()})?;
+        circuit.set_section(None, CircuitSection {automatic: false, start, end, label: label.into(), description: description.into()}).expect("fixed sections cover the five preparation steps");
     }
     for (ops, name) in circuit.steps.iter_mut().zip([
         "Set β orbital weights",
@@ -218,6 +277,12 @@ pub fn point(model: Model) -> Result<Point> {
     ]) {
         ops[0].name = Some(name.into());
     }
+    (circuit, energy)
+}
+pub fn point(model: Model) -> Result<Point> {
+    let (circuit, energy) = preparation(&model);
+    let lo = solve(&generate(model.r - DELTA)?).1;
+    let hi = solve(&generate(model.r + DELTA)?).1;
     Ok(Point {
         model,
         circuit,
@@ -229,6 +294,117 @@ pub fn point(model: Model) -> Result<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn frontier_pair_matches_independent_pyscf() {
+        // PySCF 2.10.0: gto.M(..., basis="sto-3g", unit="Angstrom"),
+        // RHF converged to 1e-13 Eh, then mcscf.CASCI(mf, 2, 2).kernel().
+        for (a, b, d, charge, rhf, cas) in [
+            (
+                Element::H,
+                Element::H,
+                0.74,
+                0,
+                -1.1167593073964253,
+                -1.137283834488502,
+            ),
+            (
+                Element::He,
+                Element::H,
+                0.772,
+                1,
+                -2.841382489834082,
+                -2.8510240299774203,
+            ),
+            (
+                Element::Li,
+                Element::H,
+                1.6,
+                0,
+                -7.8618647698086415,
+                -7.862128833372132,
+            ),
+        ] {
+            let atoms = [
+                Atom {
+                    element: a,
+                    xy: [0., 0.],
+                },
+                Atom {
+                    element: b,
+                    xy: [d, 0.],
+                },
+            ];
+            let m = generate_geometry(&atoms, charge).unwrap();
+            let (circuit, energy) = preparation(&m);
+            assert!(
+                (m.h[(0, 0)] - rhf).abs() < 1e-8,
+                "{a:?}{b:?} RHF {}",
+                m.h[(0, 0)]
+            );
+            assert!((energy - cas).abs() < 1e-8, "{a:?}{b:?} circuit {energy}");
+            // The frozen-core offset and the nine displayed Pauli coefficients
+            // reconstruct every diagonal and transition in the editor Hamiltonian.
+            let rebuilt = coefficients(&m.h)
+                .iter()
+                .enumerate()
+                .map(|(k, w)| op(k) * *w)
+                .sum::<H>();
+            assert!((rebuilt - m.h).norm() < 1e-10);
+            let x = X::from(read(&circuit, circuit.steps.len(), &m.h).1);
+            assert!((m.h * x - energy * x).norm() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn custom_bent_geometry_is_independent_of_atom_order() {
+        let o = Atom {
+            element: Element::O,
+            xy: [0., 0.],
+        };
+        let a = Atom {
+            element: Element::H,
+            xy: [0.98, 0.],
+        };
+        let b = Atom {
+            element: Element::H,
+            xy: [-0.23, 0.93],
+        };
+        for atoms in [[o, a, b], [b, o, a]] {
+            let m = generate_geometry(&atoms, 0).unwrap();
+            let (_, energy) = preparation(&m);
+            // Same PySCF frontier-orbital reference as for the diatomics.
+            assert!((m.h[(0, 0)] + 74.9641454253643).abs() < 1e-8);
+            assert!((energy + 74.96538362312172).abs() < 1e-8);
+        }
+    }
+
+    #[test]
+    fn invalid_custom_geometries_are_rejected() {
+        let a = Atom {
+            element: Element::H,
+            xy: [0., 0.],
+        };
+        let b = Atom {
+            xy: [0.74, 0.],
+            ..a
+        };
+        assert!(generate_geometry(&[a, a], 0).is_err());
+        assert!(generate_geometry(&[a, b], 1).is_err());
+        assert!(generate_geometry(&[a, b], -2).is_err());
+        assert!(generate_geometry(&[a; MAX_ORBITALS + 1], 0).is_err());
+        assert!(generate_geometry(
+            &[
+                a,
+                Atom {
+                    xy: [f64::NAN, 0.],
+                    ..b
+                }
+            ],
+            0
+        )
+        .is_err());
+    }
+
     #[test]
     fn independent_water_reference() {
         for (r, rhf, cas, force) in [

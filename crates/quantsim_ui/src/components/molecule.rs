@@ -1,18 +1,23 @@
-//! Linked water geometry, projected Hamiltonian and gate-level bond scan.
+//! Student-built geometries and the guided water bond scan share an active-space circuit editor.
+mod builder;
 mod diagram;
 mod model;
+mod workspace;
 use egui::{pos2, vec2, Align2, Color32 as C, FontId, Pos2, Rect, Sense, Ui};
 use model::*;
 use quantsim_core::{circuit::Circuit, core::engine::QuantumState};
+pub(crate) use workspace::Lesson;
 
 #[derive(Debug)]
-pub(crate) struct WaterEnergy {
-    pub r: f64,
+pub(crate) struct MoleculeEnergy {
+    title: String,
+    geometry: String,
+    electrons: usize,
     pub reference: f64,
     h: H,
 }
 
-impl WaterEnergy {
+impl MoleculeEnergy {
     /// Returns true when the student requests the current step's energy.
     pub(crate) fn show_context(
         &self,
@@ -20,15 +25,13 @@ impl WaterEnergy {
         step: usize,
         state: Option<&QuantumState>,
     ) -> bool {
-        ui.strong(format!("Water · O–H stretch {:.3} Å", self.r));
-        ui.label(format!(
-            "The other O–H bond is fixed at {LEFT:.3} Å and the bond angle is {ANGLE:.1}°."
-        ));
-        ui.label("Two of the ten electrons can change orbitals in this STO-3G model. Each wire selects orbital 0 or 1 for one electron. Wire q0 carries spin α and q1 carries spin β.");
+        ui.strong(&self.title);
+        ui.label(&self.geometry);
+        ui.label(format!("STO-3G · 2 of {} electrons are active. Each wire selects orbital 0 or 1 for one electron. Wire q0 carries spin α and q1 carries spin β.", self.electrons));
         ui.separator();
         let current = state.and_then(|state| self.expectation(state));
         let mut calculate = false;
-        egui::Grid::new("water_step_energies").show(ui, |ui| {
+        egui::Grid::new("molecule_step_energies").show(ui, |ui| {
             ui.label(format!("Energy after step {step}"));
             if let Some(energy) = current {
                 ui.monospace(format!("{energy:.6} Eh"));
@@ -45,7 +48,7 @@ impl WaterEnergy {
                 ui.end_row();
             }
         });
-        ui.weak("The solved energy is the lowest singlet energy in this model at the selected bond length. Both energies are in hartree (Eh).");
+        ui.weak("The solved energy is the lowest singlet energy in this model at this geometry. Both energies are in hartree (Eh).");
         calculate
     }
 
@@ -82,7 +85,7 @@ enum Stage {
     Solve,
 }
 #[derive(Debug)]
-pub(crate) struct Lesson {
+struct WaterLesson {
     r: f64,
     stage: Stage,
     view: usize,
@@ -96,7 +99,7 @@ pub(crate) struct Lesson {
     error: Option<String>,
     confirm: bool,
 }
-impl Default for Lesson {
+impl Default for WaterLesson {
     fn default() -> Self {
         Self {
             r: LEFT,
@@ -154,7 +157,89 @@ fn equation(ui: &mut Ui) {
     }
     ui.label(job);
 }
-impl Lesson {
+fn open_in_editor(ui: &mut Ui, confirm: &mut bool) -> bool {
+    let mut open = false;
+    if *confirm {
+        ui.label("Replace the current editor circuit with this preparation?");
+        ui.horizontal(|ui| {
+            if ui.button("Replace circuit").clicked() {
+                open = true;
+                *confirm = false;
+            }
+            if ui.button("Cancel").clicked() {
+                *confirm = false;
+            }
+        });
+    } else if ui.button("Edit in Circuit tab").clicked() {
+        *confirm = true;
+    }
+    open
+}
+
+fn show_hamiltonian(ui: &mut Ui, m: &Model, view: &mut usize, term: &mut usize) {
+    ui.heading("Molecular Hamiltonian");
+    ui.horizontal(|ui| {
+        for (i, t) in ["Physical", "Orbital", "Qubit"].iter().enumerate() {
+            ui.selectable_value(view, i, *t);
+        }
+    });
+    ui.add_space(8.);
+    match *view {
+        0 => {
+            equation(ui);
+            ui.label("Contributions in the starting state |00> (Eh)");
+            egui::Grid::new("parts").show(ui, |ui| {
+                for (i, t) in NAMES.iter().enumerate() {
+                    ui.selectable_value(term, i, *t);
+                    ui.monospace(format!("{:+.5}", m.parts[i][(0, 0)]));
+                    ui.end_row();
+                }
+            });
+            ui.separator();
+            ui.label(
+                [
+                    "Kinetic energy depends on how the electron wavefunction varies in space.",
+                    "Each electron is attracted to the nuclei.",
+                    "Repulsion depends on how the electrons are distributed together.",
+                    "A constant for every electronic state at this geometry.",
+                ][*term],
+            );
+        }
+        1 => {
+            ui.strong("Active Hamiltonian (Eh)");
+            ui.label("Rows and columns follow 00, 01, 10, 11. Each bit chooses orbital 0 or 1 for one electron.");
+            egui::ScrollArea::horizontal().show(ui, |ui| {
+                egui::Grid::new("orbital_matrix")
+                    .spacing(vec2(5., 6.))
+                    .show(ui, |ui| {
+                        for i in 0..4 {
+                            for j in 0..4 {
+                                ui.monospace(format!("{:+.4}", m.h[(i, j)]));
+                            }
+                            ui.end_row();
+                        }
+                    });
+            });
+            ui.weak("Includes the frozen electrons and nuclear repulsion.");
+        }
+        _ => {
+            ui.label("Pauli coefficients (Eh)  ·  q1 β, q0 α");
+            let cs = coefficients(&m.h);
+            egui::Grid::new("pauli").show(ui, |ui| {
+                for i in 0..9 {
+                    ui.strong(LABELS[i]);
+                    ui.monospace(format!("{:+.6}", cs[i]));
+                    if i % 2 == 1 {
+                        ui.end_row();
+                    }
+                }
+            });
+            ui.weak("Energy is the weighted sum of these expectations.");
+        }
+    }
+}
+
+impl WaterLesson {
     fn change(&mut self, r: f64) {
         let r = (r.clamp(MIN, MAX) * 1000.).round() / 1000.;
         if (r - self.r).abs() < 1e-10 {
@@ -240,13 +325,17 @@ impl Lesson {
         self.r = m.r;
         self.model = Some(m);
     }
-    pub(crate) fn preparation(&self) -> Option<(&Circuit, usize, WaterEnergy)> {
+    pub(crate) fn preparation(&self) -> Option<(&Circuit, usize, MoleculeEnergy)> {
         let point = self.points.get(self.selected?)?;
         Some((
             &point.circuit,
             self.step,
-            WaterEnergy {
-                r: point.model.r,
+            MoleculeEnergy {
+                title: format!("Water · O–H stretch {:.3} Å", point.model.r),
+                geometry: format!(
+                    "The other O–H bond is fixed at {LEFT:.3} Å and the bond angle is {ANGLE:.1}°."
+                ),
+                electrons: 10,
                 reference: point.energy,
                 h: point.model.h,
             },
@@ -259,10 +348,7 @@ impl Lesson {
             ui.ctx().request_repaint();
         }
         ui.add_space(6.);
-        ui.horizontal_wrapped(|ui| {
-            ui.heading("Water · H₂O");
-            ui.label(egui::RichText::new("Under construction").small());
-        });
+        ui.heading("Water · H₂O");
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.stage, Stage::Build, "Build");
             ui.add_enabled_ui(self.model.is_some(), |ui| {
@@ -408,60 +494,12 @@ impl Lesson {
                 }
             }
             Stage::Hamiltonian => {
-                ui.heading("Molecular Hamiltonian");
-                ui.horizontal(|ui| {
-                    for (i, t) in ["Physical", "Orbital", "Qubit"].iter().enumerate() {
-                        ui.selectable_value(&mut self.view, i, *t);
-                    }
-                });
-                let m = self.model.as_ref().unwrap();
-                ui.add_space(8.);
-                match self.view {
-                    0 => {
-                        equation(ui);
-                        ui.label("Contributions in the starting state |00> (Eh)");
-                        egui::Grid::new("parts").show(ui, |ui| {
-                            for (i, t) in NAMES.iter().enumerate() {
-                                ui.selectable_value(&mut self.term, i, *t);
-                                ui.monospace(format!("{:+.5}", m.parts[i][(0, 0)]));
-                                ui.end_row();
-                            }
-                        });
-                        ui.separator();
-                        ui.label(["Kinetic energy depends on how the electron wavefunction varies in space.","Each electron is attracted to all three nuclei.","Repulsion depends on how the electrons are distributed together.","A constant for every electronic state at this geometry."][self.term]);
-                    }
-                    1 => {
-                        ui.strong("Active Hamiltonian (Eh)");
-                        ui.label("Rows and columns follow 00, 01, 10, 11. Each bit chooses orbital 0 or 1 for one electron.");
-                        egui::ScrollArea::horizontal().show(ui, |ui| {
-                            egui::Grid::new("orbital_matrix")
-                                .spacing(vec2(5., 6.))
-                                .show(ui, |ui| {
-                                    for i in 0..4 {
-                                        for j in 0..4 {
-                                            ui.monospace(format!("{:+.4}", m.h[(i, j)]));
-                                        }
-                                        ui.end_row();
-                                    }
-                                });
-                        });
-                        ui.weak("Includes the frozen electrons and nuclear repulsion.");
-                    }
-                    _ => {
-                        ui.label("Pauli coefficients (Eh)  ·  q1 β, q0 α");
-                        let cs = coefficients(&m.h);
-                        egui::Grid::new("pauli").show(ui, |ui| {
-                            for i in 0..9 {
-                                ui.strong(LABELS[i]);
-                                ui.monospace(format!("{:+.6}", cs[i]));
-                                if i % 2 == 1 {
-                                    ui.end_row();
-                                }
-                            }
-                        });
-                        ui.weak("Energy is the weighted sum of these expectations.");
-                    }
-                }
+                show_hamiltonian(
+                    ui,
+                    self.model.as_ref().unwrap(),
+                    &mut self.view,
+                    &mut self.term,
+                );
                 ui.add_space(10.);
                 if primary(ui, "Solve bond scan") {
                     self.start();
@@ -593,20 +631,7 @@ impl Lesson {
         ui.group(|ui| {
             ui.set_min_width(ui.available_width());
             ui.heading("State preparation circuit");
-            if self.confirm {
-                ui.label("Replace the current editor circuit with this preparation?");
-                ui.horizontal(|ui| {
-                    if ui.button("Replace circuit").clicked() {
-                        export = true;
-                        self.confirm = false;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        self.confirm = false;
-                    }
-                });
-            } else if ui.button("Edit in Circuit tab").clicked() {
-                self.confirm = true;
-            }
+            export = open_in_editor(ui, &mut self.confirm);
             ui.label("Each wire chooses orbital 0 or 1 for one electron. Both orbitals extend across the molecule.");
             let reference = self.points.iter().find(|p| p.model.r == LEFT).expect("scan includes the reference bond");
             diagram::show(ui, &q.circuit, &reference.circuit, &mut self.step);
@@ -652,7 +677,7 @@ mod tests {
         let mut app = QCSimApp::default();
         let point = point(generate(1.130).unwrap()).unwrap();
         let solved = point.energy;
-        let lesson = &mut app.state.ui_state.molecule;
+        let lesson = &mut app.state.ui_state.molecule.water;
         lesson.points.push(point);
         lesson.select(0);
         lesson.step = 5;
@@ -670,7 +695,7 @@ mod tests {
         let energy = |app: &QCSimApp| {
             app.state
                 .ui_state
-                .water_energy
+                .molecule_energy
                 .as_ref()
                 .unwrap()
                 .expectation(app.state.simulation_state.quantum_state.as_ref().unwrap())
@@ -685,16 +710,21 @@ mod tests {
         app.handle_message(Message::SelectTimestep(5));
         assert!(energy(&app) > solved + 1e-3);
         assert_eq!(
-            app.state.ui_state.water_energy.as_ref().unwrap().reference,
+            app.state
+                .ui_state
+                .molecule_energy
+                .as_ref()
+                .unwrap()
+                .reference,
             solved
         );
         app.handle_message(Message::LoadTemplate("bell.json".into()));
-        assert!(app.state.ui_state.water_energy.is_none());
+        assert!(app.state.ui_state.molecule_energy.is_none());
     }
 
     #[test]
     fn linked_scan() {
-        let mut l = Lesson::default();
+        let mut l = WaterLesson::default();
         l.change(1.073);
         l.inspect();
         l.change(1.074);
