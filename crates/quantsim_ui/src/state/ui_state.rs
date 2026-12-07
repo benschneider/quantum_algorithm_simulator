@@ -30,6 +30,7 @@ impl SectionDraft {
         Self {
             original_start: existing.map(|section| section.start),
             section: existing.cloned().unwrap_or_else(|| CircuitSection {
+                automatic: false,
                 start: step,
                 end: step,
                 label: String::new(),
@@ -138,6 +139,7 @@ use nalgebra::{Complex, DMatrix};
 /// updated by the message handlers in response to user actions.
 #[derive(Debug)]
 pub struct UIState {
+    pub(crate) water_energy: Option<crate::components::molecule::WaterEnergy>,
     pub(crate) molecule: crate::components::molecule::Lesson,
     pub placement_mode: PlacementMode,
     pub active_left_tab: LeftPanelTab,
@@ -184,6 +186,7 @@ impl Default for UIState {
             placement_mode: PlacementMode::Idle,
             active_left_tab: LeftPanelTab::GatePalette,
             active_central_tab: CentralPanelTab::Circuit,
+            water_energy: None,
             molecule: Default::default(),
             active_info_tab: InfoPanelTab::GateReference,
             active_tutorial_step: TutorialStep::TutorialIntro,

@@ -220,6 +220,7 @@ impl Circuit {
         annotations.insert(
             insert_at,
             CircuitSection {
+                automatic: false,
                 start: after_step + 1,
                 end: after_step + depth,
                 label: "QFT".into(),
@@ -437,12 +438,14 @@ mod tests {
             .collect();
         original.sections = vec![
             CircuitSection {
+                automatic: false,
                 start: 1,
                 end: 3,
                 label: "Input".into(),
                 description: "Prepare data.".into(),
             },
             CircuitSection {
+                automatic: false,
                 start: 4,
                 end: 4,
                 label: "Output".into(),

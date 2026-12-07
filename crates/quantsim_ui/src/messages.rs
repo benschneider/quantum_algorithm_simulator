@@ -61,6 +61,7 @@ pub enum Message {
     // JSON Editor Messages
     UpdateJsonFromCircuit,
     UpdateCircuitFromJson(String),
+    EditWaterCircuit,
     CopyJsonToClipboard,
     FormatJson,
     ToggleInfoWindow,

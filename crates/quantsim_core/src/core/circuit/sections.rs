@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 /// A simulation-neutral annotation spanning inclusive, one-based gate columns.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CircuitSection {
+    /// The editor can refresh this annotation from the gates on the next run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic: bool,
     pub start: usize,
     pub end: usize,
     pub label: String,
@@ -60,7 +63,100 @@ impl CircuitData {
     }
 }
 
+/// Group by the operation visible to the student. Mixed parallel columns
+/// describe their gate arity without guessing the purpose of the circuit.
+#[derive(PartialEq)]
+enum ColumnKind<'a> {
+    Named(&'a str),
+    Gate(&'a super::Gate),
+    Matrix,
+    SingleWire,
+    MultiWire,
+    Mixed,
+}
+
+impl<'a> ColumnKind<'a> {
+    fn of(ops: &'a [super::Operation]) -> Option<Self> {
+        let first = ops.first()?;
+        let kind = |op: &'a super::Operation| {
+            if let Some(name) = op.name.as_deref().filter(|name| !name.trim().is_empty()) {
+                Self::Named(name)
+            } else if op.matrix.is_some() {
+                Self::Matrix
+            } else {
+                Self::Gate(&op.id)
+            }
+        };
+        let first_kind = kind(first);
+        Some(if ops.iter().skip(1).all(|op| kind(op) == first_kind) {
+            first_kind
+        } else if ops.iter().all(|op| op.qubits.len() == 1) {
+            Self::SingleWire
+        } else if ops.iter().all(|op| op.qubits.len() > 1) {
+            Self::MultiWire
+        } else {
+            Self::Mixed
+        })
+    }
+
+    fn annotation(&self, circuit: &Circuit) -> (String, String) {
+        let label = match self {
+            Self::Named(name) => name,
+            Self::Matrix => "Custom matrix",
+            Self::SingleWire => "Single-wire gates",
+            Self::MultiWire => "Multi-wire gates",
+            Self::Mixed => "Mixed gates",
+            Self::Gate(gate) => {
+                return circuit.registry.get_meta(gate).map_or_else(
+                    || (gate.to_string(), String::new()),
+                    |meta| (meta.label.clone(), meta.description.clone()),
+                )
+            }
+        };
+        (label.to_string(), String::new())
+    }
+}
+
 impl Circuit {
+    /// Refreshes only inferred annotations. Authored sections take precedence,
+    /// including across empty columns. All ranges use inclusive one-based steps.
+    pub fn refresh_automatic_sections(&mut self) {
+        let mut authored = std::mem::take(&mut self.sections);
+        authored.retain(|section| !section.automatic);
+        authored.sort_unstable_by_key(|section| section.start);
+        let mut sections = Vec::with_capacity(authored.len());
+        let mut step = 1;
+        for section in authored {
+            self.annotate_gap(step, section.start - 1, &mut sections);
+            step = section.end + 1;
+            sections.push(section);
+        }
+        self.annotate_gap(step, self.steps.len(), &mut sections);
+        self.sections = sections;
+    }
+
+    fn annotate_gap(&self, start: usize, end: usize, sections: &mut Vec<CircuitSection>) {
+        let mut previous = None;
+        for step in start..=end {
+            let current = ColumnKind::of(&self.steps[step - 1]);
+            if let Some(kind) = &current {
+                if previous.as_ref() == Some(kind) {
+                    sections.last_mut().unwrap().end = step;
+                } else {
+                    let (label, description) = kind.annotation(self);
+                    sections.push(CircuitSection {
+                        automatic: true,
+                        start: step,
+                        end: step,
+                        label,
+                        description,
+                    });
+                }
+            }
+            previous = current;
+        }
+    }
+
     /// Adds a section, or replaces the section identified by its original first step.
     pub fn set_section(
         &mut self,
@@ -69,9 +165,12 @@ impl Circuit {
     ) -> Result<(), String> {
         section.validate(self.steps.len())?;
         let mut replacing = None;
+        let mut overlaps_automatic = false;
         for (index, other) in self.sections.iter().enumerate() {
             if Some(other.start) == original_start {
                 replacing = Some(index);
+            } else if !section.automatic && other.automatic {
+                overlaps_automatic |= section.start <= other.end && other.start <= section.end;
             } else {
                 section.check_disjoint(other)?;
             }
@@ -83,7 +182,11 @@ impl Circuit {
         } else {
             return Err("The section being edited no longer exists.".into());
         }
-        self.sections.sort_unstable_by_key(|section| section.start);
+        if overlaps_automatic {
+            self.refresh_automatic_sections();
+        } else {
+            self.sections.sort_unstable_by_key(|section| section.start);
+        }
         Ok(())
     }
 
@@ -114,6 +217,7 @@ mod tests {
 
     fn section(start: usize, end: usize, label: &str) -> CircuitSection {
         CircuitSection {
+            automatic: false,
             start,
             end,
             label: label.into(),

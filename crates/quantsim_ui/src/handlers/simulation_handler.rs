@@ -8,7 +8,17 @@ use quantsim_core::core::engine::QuantumState;
 pub(super) fn invalidate_edited_gate(state: &mut AppState, column: usize) {
     if column < state.ui_state.current_timestep {
         state.simulation_state = Default::default();
+        if state.ui_state.water_energy.is_some() {
+            let step = state.ui_state.current_timestep;
+            refresh_water_step(state, step);
+        }
     }
+}
+
+pub(super) fn refresh_water_step(state: &mut AppState, step: usize) {
+    let was_open = state.ui_state.show_results_window;
+    handle_simulation_message(state, Message::SelectTimestep(step), &mut []);
+    state.ui_state.show_results_window = was_open;
 }
 
 pub fn handle_simulation_message(
@@ -63,7 +73,12 @@ pub fn handle_simulation_message(
             .grouped_buffer_limit_mib
             .map(|mib| mib.saturating_mul(1 << 20)),
     ) {
-        Ok(()) => state.ui_state.error_message = None,
+        Ok(()) => {
+            state.ui_state.error_message = None;
+            if timestep.is_none() {
+                state.circuit_state.circuit.refresh_automatic_sections();
+            }
+        }
         Err(error) => {
             state.simulation_state = Default::default();
             state.ui_state.error_message = Some(format!("Simulation failed: {error}"));

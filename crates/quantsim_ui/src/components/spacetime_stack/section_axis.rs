@@ -164,6 +164,7 @@ mod tests {
                 .set_section(
                     None,
                     CircuitSection {
+                        automatic: false,
                         start: step,
                         end: step,
                         label,

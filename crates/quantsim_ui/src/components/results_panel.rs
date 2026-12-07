@@ -377,6 +377,7 @@ mod tests {
             .set_section(
                 None,
                 CircuitSection {
+                    automatic: false,
                     start: 1,
                     end: 1,
                     label: "Spread the amplitude".into(),
@@ -477,6 +478,7 @@ mod tests {
             .set_section(
                 None,
                 quantsim_core::circuit::CircuitSection {
+                    automatic: false,
                     start: 1,
                     end: 1,
                     label: "Parity readout".into(),

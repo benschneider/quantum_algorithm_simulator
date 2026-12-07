@@ -84,8 +84,8 @@ node tests/browser/keyboard.mjs http://127.0.0.1:8000/ http://127.0.0.1:9222
 
 The application consists of several key panels:
 
-- **Gate Palette** (Left): Available quantum gates organized by category
-- **Circuit Grid** (Center): Main canvas for building circuits
+- **Gates** expands directly below the timeline in the **Circuit** tab. Choose a gate by category, then click a cell to place it.
+- **Circuit grid** scrolls across steps and down wires independently of the gate palette. Wire labels and timestep numbers stay visible as you scroll. Small circuits use only the space they need.
 - **Qubit layout** sits below the grid. Choose **Edit layout** to arrange wires in a line, grid, ring or custom set of sites and links.
 - **Results** shows each wire’s probability of reading 1 after the selected step. Choose **Amplitude waveform** to inspect individual amplitudes or **Overview** to see how probability is distributed across the register.
 - **Top Panel**: Application controls and menu
@@ -105,7 +105,7 @@ The application consists of several key panels:
 - Choose a gate from the palette and click an empty cell to place it. For a controlled-X gate, click the control and then the target in the same column.
 - Choose **Insert QFT…** to insert an editable Fourier transform. Select its first wire, width and starting point. Later gates move to the right.
 - Use **Layout → Edit layout** to set site positions and physical links. The circuit JSON stores one integer `[x, y]` position per wire and lists each link as a pair of wire indices. You can apply gates between unlinked sites too.
-- Use **Sections** beside the timestep slider to label a range of steps. In **JSON**, choose **Copy to Clipboard** to save a copy of the circuit or paste an edited version and choose **Apply Changes**.
+- **Run** groups adjacent matching gate columns into sections wherever the timeline has no authored label. Empty columns separate groups. Click a section to inspect its last step. Use **Sections** beside the timestep slider to edit a label or description. Saving it preserves your wording on future runs. In **JSON**, choose **Copy to Clipboard** to save a copy of the circuit or paste an edited version and choose **Apply Changes**.
 
 #### Simulation
 

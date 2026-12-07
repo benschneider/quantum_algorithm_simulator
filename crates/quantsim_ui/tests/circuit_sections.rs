@@ -44,6 +44,7 @@ fn editing_sections_preserves_the_readout_and_exports_the_saved_ranges() {
     assert_eq!(draft.section.description, "Flip q1 when q0 is one.");
     let description = "Spread q0 across both states.\nThen flip q1 when q0 is one.";
     draft.section = CircuitSection {
+        automatic: false,
         start: 1,
         end: 4,
         label: "Prepare Bell pair".into(),
@@ -142,4 +143,67 @@ fn failed_import_keeps_the_current_edit_while_resize_and_replacement_clear_it() 
     assert!(app.state.ui_state.error_message.is_none());
     let bell = quantsim_core::circuits::load_template("bell").unwrap();
     assert_eq!(app.state.circuit_state.circuit.sections, bell.sections);
+}
+
+#[test]
+fn run_fills_gaps_and_refreshes_only_automatic_sections_after_reload() {
+    let mut app = QCSimApp::default();
+    app.handle_message(Message::UpdateCircuitFromJson(
+        json!({
+            "num_qubits":2,
+            "steps":[[{"id":"H","qubits":[0]}],[{"id":"H","qubits":[1]}],
+                     [{"id":"CX","qubits":[0,1]}],[],[{"id":"H","qubits":[0]}]],
+            "sections":[{"start":3,"end":3,"label":"My coupling","description":"Keep this."}]
+        })
+        .to_string(),
+    ));
+    app.handle_message(Message::SelectTimestep(2));
+    assert_eq!(app.state.circuit_state.circuit.sections.len(), 1);
+    app.handle_message(Message::RunSimulation);
+    let sections = &app.state.circuit_state.circuit.sections;
+    let ranges: Vec<_> = sections
+        .iter()
+        .map(|s| (s.start, s.end, s.automatic))
+        .collect();
+    assert_eq!(ranges, [(1, 2, true), (3, 3, false), (5, 5, true)]);
+    assert_eq!(sections[0].label, sections[2].label);
+    assert_eq!(sections[1].description, "Keep this.");
+    let mut draft = SectionDraft::new(1, Some(&sections[0]));
+    draft.section.label = "Prepare inputs".into();
+    app.state.ui_state.section_editor = Some(draft);
+    app.handle_message(Message::SaveSection);
+    app.handle_message(Message::UpdateJsonFromCircuit);
+    let json = app.state.ui_state.circuit_json_string.clone();
+    app.handle_message(Message::UpdateCircuitFromJson(json));
+    app.handle_message(Message::DeleteGate(0, 4));
+    app.handle_message(Message::RunSimulation);
+    app.handle_message(Message::RunSimulation);
+    let sections = &app.state.circuit_state.circuit.sections;
+    assert_eq!(sections.len(), 2);
+    assert_eq!(sections[0].label, "Prepare inputs");
+    assert!(!sections[0].automatic);
+    assert_eq!(sections[1].label, "My coupling");
+}
+
+#[test]
+fn authored_range_can_span_several_automatic_sections() {
+    let mut app = QCSimApp::default();
+    app.handle_message(Message::UpdateCircuitFromJson(
+        json!({
+            "num_qubits":2, "steps":[[{"id":"H","qubits":[0]}],
+            [{"id":"CX","qubits":[0,1]}],[{"id":"X","qubits":[0]}]]
+        })
+        .to_string(),
+    ));
+    app.handle_message(Message::RunSimulation);
+    let mut draft = SectionDraft::new(1, app.state.circuit_state.circuit.section_at(1));
+    draft.section.end = 2;
+    draft.section.label = "Prepare Bell pair".into();
+    app.state.ui_state.section_editor = Some(draft);
+    app.handle_message(Message::SaveSection);
+    assert!(app.state.ui_state.section_editor.is_none());
+    let sections = &app.state.circuit_state.circuit.sections;
+    assert_eq!(sections.len(), 2);
+    assert_eq!(sections[0].label, "Prepare Bell pair");
+    assert!(sections[1].automatic);
 }

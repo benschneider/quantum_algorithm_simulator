@@ -55,11 +55,14 @@ pub fn circuit_grid(
         state.ui_state.selected_gate = None;
     }
 
+    let viewport = ui.clip_rect();
+    let corner = grid.header_corner;
+    let step_header_top = corner.top() + grid.grid_rect.top() - grid.rect.top();
     if !circuit.sections.is_empty() {
         ui.painter().text(
             egui::pos2(
-                grid.rect.left() + 4.0,
-                (grid.rect.top() + grid.grid_rect.top()) / 2.0,
+                corner.left() + 4.0,
+                (corner.top() + step_header_top) / 2.0,
             ),
             egui::Align2::LEFT_CENTER,
             "Section",
@@ -68,13 +71,16 @@ pub fn circuit_grid(
         );
     }
     ui.painter().text(
-        egui::pos2(grid.rect.left() + 4.0, grid.grid_rect.top() + 15.0),
+        egui::pos2(corner.left() + 4.0, (step_header_top + corner.bottom()) / 2.0),
         egui::Align2::LEFT_CENTER,
         "Wire role",
         egui::TextStyle::Small.resolve(ui.style()),
         ui.visuals().weak_text_color(),
     );
 
+    let columns = viewport.with_min_x(corner.right());
+    let rows = viewport.with_min_y(corner.bottom());
+    let body = columns.intersect(rows);
     let mut next_widget = 0;
     for cell in &grid.cells {
         // Preserve focus and pointer identity as cells enter and leave the viewport.
@@ -87,6 +93,12 @@ pub fn circuit_grid(
         }
         ui.skip_ahead_auto_ids(skipped as usize);
         next_widget = index + 1;
+        // Clip both painting and hit testing where a partial cell meets a pinned header.
+        ui.set_clip_rect(match cell {
+            GridCell::Section { .. } | GridCell::Timestep { .. } => columns.with_max_y(corner.bottom()),
+            GridCell::QubitLabel { .. } => rows.with_max_x(corner.right()),
+            _ => body,
+        });
         match cell {
             GridCell::QubitLabel { rect, row } => {
                 let current = circuit.qubit_roles[*row];
@@ -119,14 +131,12 @@ pub fn circuit_grid(
                 let button = egui::Button::new(&section.label)
                     .selected(active)
                     .truncate();
-                if ui
-                    .place(*rect, button)
-                    .on_hover_text(format!(
-                        "{} · steps {}–{}\nInspect all wires after step {}",
-                        section.label, section.start, section.end, section.end
-                    ))
-                    .clicked()
-                {
+                let response = ui.place(*rect, button).on_hover_ui(|ui| {
+                    ui.label(format!("{} · steps {}–{}", section.label, section.start, section.end));
+                    if !section.description.is_empty() { ui.label(&section.description); }
+                    ui.label(format!("Inspect all wires after step {}", section.end));
+                });
+                if response.clicked() {
                     messages.push(Message::SelectTimestep(section.end));
                 }
             }
@@ -255,6 +265,7 @@ pub fn circuit_grid(
         }
     }
 
+    ui.set_clip_rect(body);
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) || ui.input(|i| i.pointer.secondary_clicked())
     {
         if let PlacementMode::PendingPlacement { .. } = state.ui_state.placement_mode {
@@ -268,6 +279,7 @@ pub fn circuit_grid(
             if let DraggedItem::GridGate(row, col) = payload.as_ref() {
                 if !grid
                     .grid_rect
+                    .intersect(body)
                     .contains(ui.input(|i| i.pointer.hover_pos().unwrap_or_default()))
                 {
                     messages.push(Message::DeleteGate(*row, *col));
@@ -337,4 +349,5 @@ pub fn circuit_grid(
             }
         }
     }
+    ui.set_clip_rect(viewport);
 }

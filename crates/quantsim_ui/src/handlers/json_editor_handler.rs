@@ -43,6 +43,7 @@ pub(super) fn load_circuit_json(state: &mut AppState, json: String) {
     state.simulation_state = Default::default();
 
     let ui = &mut state.ui_state;
+    ui.water_energy = None;
     ui.current_timestep = 0;
     ui.cut_order = quantsim_core::mps_ladder::CutOrder::WireOrder;
     ui.cut_left_sites = None;
@@ -69,6 +70,34 @@ pub fn handle_json_editor_message(
     _messages: &mut Vec<Message>,
 ) {
     match message {
+        Message::EditWaterCircuit => {
+            let Some((circuit, step, energy)) = state.ui_state.molecule.preparation() else {
+                return;
+            };
+            let data: CircuitData = circuit.clone().into();
+            let wire = step
+                .checked_sub(1)
+                .and_then(|i| circuit.steps.get(i))
+                .and_then(|ops| ops.first())
+                .and_then(|op| op.qubits.first())
+                .map(|q| *q as usize);
+            load_circuit_json(
+                state,
+                serde_json::to_string(&data).expect("valid generated circuit"),
+            );
+            if state.ui_state.error_message.is_none() {
+                state.ui_state.water_energy = Some(energy);
+                state.ui_state.active_central_tab =
+                    crate::state::ui_state::CentralPanelTab::Circuit;
+                state.ui_state.selected_layout_wire = wire;
+                super::simulation_handler::handle_simulation_message(
+                    state,
+                    Message::SelectTimestep(step),
+                    &mut [],
+                );
+                state.ui_state.show_results_window = false;
+            }
+        }
         Message::UpdateJsonFromCircuit => {
             let mut circuit_data: CircuitData = state.circuit_state.circuit.clone().into();
             circuit_data.compact_custom_gate_matrices();

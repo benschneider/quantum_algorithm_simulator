@@ -65,6 +65,9 @@ pub fn handle_circuit_grid_message(
             }
         }
         Message::SelectGateForEditing(row, col) => {
+            if state.ui_state.water_energy.is_some() && state.ui_state.current_timestep != col + 1 {
+                super::simulation_handler::refresh_water_step(state, col + 1);
+            }
             state.ui_state.selected_gate_for_editing = Some((row, col));
             state.ui_state.placement_mode = crate::state::ui_state::PlacementMode::Idle;
             state.ui_state.show_gate_editor_window = true;

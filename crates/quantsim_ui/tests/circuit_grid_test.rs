@@ -3,13 +3,14 @@ use quantsim_core::core::types::{Gate, Operation};
 use quantsim_ui::ui::circuit_grid::{generate_circuit_grid, GridCell};
 
 #[test]
-fn timeline_scrollbar_is_visible_and_reaches_the_last_columns() {
+fn timeline_scrollbars_reach_the_last_cell_and_keep_gates_visible() {
     use egui::{Event, PointerButton, Pos2, RawInput, Rect, Shape};
     use quantsim_ui::{messages::Message, ui::central_panel, QCSimApp};
 
-    for (size, qubits) in [
-        (egui::vec2(1200.0, 700.0), 50),
-        (egui::vec2(390.0, 640.0), 3),
+    for (size, qubits, steps) in [
+        (egui::vec2(1200.0, 700.0), 50, 100),
+        (egui::vec2(1720.0, 940.0), 23, 48),
+        (egui::vec2(390.0, 640.0), 3, 100),
     ] {
         let screen = Rect::from_min_size(Pos2::ZERO, size);
         let ctx = egui::Context::default();
@@ -20,7 +21,22 @@ fn timeline_scrollbar_is_visible_and_reaches_the_last_columns() {
         });
         let mut app = QCSimApp::default();
         app.handle_message(Message::ChangeQubits(qubits));
-        app.handle_message(Message::ChangeTimesteps(100));
+        app.handle_message(Message::ChangeTimesteps(steps));
+        app.handle_message(Message::PlaceGate(Gate::Z, qubits - 1, steps - 1));
+        app.state
+            .circuit_state
+            .circuit
+            .set_section(
+                None,
+                CircuitSection {
+                    automatic: false,
+                    start: steps - 2,
+                    end: steps,
+                    label: "Final gates".into(),
+                    description: String::new(),
+                },
+            )
+            .unwrap();
         let mut render = |events| {
             ctx.run(
                 RawInput {
@@ -52,29 +68,65 @@ fn timeline_scrollbar_is_visible_and_reaches_the_last_columns() {
                 None
             })
             .expect("a visible horizontal scroll track within the viewport");
-        let has_step_99 = |frame: &egui::FullOutput| {
-            frame.shapes.iter().any(|shape| {
-                matches!(&shape.shape, Shape::Text(text) if text.galley.text() == "99"
-                && shape.clip_rect.contains(text.visual_bounding_rect().center()))
+        let text_position = |frame: &egui::FullOutput, label: &str| {
+            frame.shapes.iter().find_map(|shape| {
+                let Shape::Text(text) = &shape.shape else {
+                    return None;
+                };
+                let pos = text.visual_bounding_rect().center();
+                (text.galley.text() == label && shape.clip_rect.intersect(screen).contains(pos))
+                    .then_some(pos)
             })
         };
-        assert!(!has_step_99(&frame));
-        let pos = egui::pos2(track.right() - 2.0, track.center().y);
-        for pressed in [true, false] {
-            render(vec![
-                Event::PointerMoved(pos),
-                Event::PointerButton {
-                    pos,
-                    button: PointerButton::Primary,
-                    pressed,
-                    modifiers: Default::default(),
-                },
-            ]);
-        }
+        let gates = text_position(&frame, "Gates").expect("palette below the visible timeline");
+        // The toolbar also shows the total number of steps.
+        let near_end = (steps - 1).to_string();
+        assert!(text_position(&frame, &near_end).is_none());
+        let mut click = |pos| {
+            for pressed in [true, false] {
+                render(vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ]);
+            }
+            render(vec![])
+        };
+        let right = click(egui::pos2(track.right() - 2.0, track.center().y));
+        assert!(text_position(&right, &near_end).is_some());
+        let last = if qubits == 3 {
+            assert!(gates.y < size.y / 2.0, "small circuits stay compact");
+            right
+        } else {
+            let vertical = right
+                .shapes
+                .iter()
+                .find_map(|shape| {
+                    let Shape::Rect(rect) = &shape.shape else {
+                        return None;
+                    };
+                    let visible = rect.rect.intersect(shape.clip_rect).intersect(screen);
+                    (rect.fill == track_color
+                        && visible.height() > size.y / 3.0
+                        && visible.width() <= 16.0
+                        && visible.bottom() < gates.y)
+                        .then_some(visible)
+                })
+                .expect("vertical scrollbar beside the grid");
+            click(egui::pos2(vertical.center().x, vertical.bottom() - 2.0))
+        };
         assert!(
-            has_step_99(&render(vec![])),
-            "scrollbar should reveal the far end of the timeline"
+            text_position(&last, "Z").is_some(),
+            "last wire and step are reachable"
         );
+        assert!(text_position(&last, &format!("q{}", qubits - 1)).is_some());
+        assert!(text_position(&last, &near_end).is_some());
+        assert!(text_position(&last, "Final gates").is_some());
+        assert_eq!(text_position(&last, "Gates"), Some(gates));
     }
 }
 
@@ -86,6 +138,7 @@ fn section_header_spans_its_numbered_columns_and_aligns_with_gates() {
         .set_section(
             None,
             CircuitSection {
+                automatic: false,
                 label: "X coupling".into(),
                 description: String::new(),
                 start: 2,

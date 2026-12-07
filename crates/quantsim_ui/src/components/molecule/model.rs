@@ -2,7 +2,7 @@
 //! RHF subspaces to define a continuous pair of active orbitals.
 use nalgebra::{SMatrix, SVector};
 use quantsim_core::{
-    circuit::{Circuit, RunOptions},
+    circuit::{Circuit, CircuitSection, QubitLayout, RunOptions},
     ry_preparation::RyPreparation,
 };
 type M = SMatrix<f64, 7, 7>;
@@ -199,9 +199,25 @@ fn solve(m: &Model) -> (Circuit, f64) {
     (circuit, energy)
 }
 pub fn point(model: Model) -> Result<Point> {
-    let (circuit, energy) = solve(&model);
+    let (mut circuit, energy) = solve(&model);
     let lo = solve(&generate(model.r - DELTA)?).1;
     let hi = solve(&generate(model.r + DELTA)?).1;
+    circuit.layout = Some(QubitLayout::line(2));
+    for (start, end, label, description) in [
+        (1, 1, "β orbital", "The first rotation sets the orbital weights for the β electron on q1."),
+        (2, 5, "Conditional α rotation", "Two rotations and two controlled flips prepare the α electron on q0 conditional on q1."),
+    ] {
+        circuit.set_section(None, CircuitSection {automatic: false, start, end, label: label.into(), description: description.into()})?;
+    }
+    for (ops, name) in circuit.steps.iter_mut().zip([
+        "Set β orbital weights",
+        "First α rotation",
+        "Controlled orbital flip",
+        "Second α rotation",
+        "Complete the conditional rotation",
+    ]) {
+        ops[0].name = Some(name.into());
+    }
     Ok(Point {
         model,
         circuit,

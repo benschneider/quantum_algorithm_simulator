@@ -133,7 +133,6 @@ mod tests {
         click(&mut app, "Cancel");
         assert!(app.state.ui_state.qft_draft.is_none() && app.messages.is_empty());
 
-        click(&mut app, "Gates");
         click(&mut app, "Insert QFT…");
         for (field, value) in [("q0", "1"), ("5", "3"), ("4", "2")] {
             click(&mut app, field);

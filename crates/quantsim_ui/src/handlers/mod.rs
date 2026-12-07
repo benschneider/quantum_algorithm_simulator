@@ -48,6 +48,7 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
             | Message::DeleteGate(..)
             | Message::UpdateGateAngle(_)
             | Message::SwapControlAndTarget
+            | Message::EditWaterCircuit
             | Message::UpdateCircuitFromJson(_)
             | Message::ApplyInitialStateFromEditor(_)
             | Message::ResetInitialState
@@ -107,6 +108,7 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
             info_panel_handler::handle_info_panel_message(state, message, messages)
         }
         Message::UpdateJsonFromCircuit
+        | Message::EditWaterCircuit
         | Message::UpdateCircuitFromJson(_)
         | Message::CopyJsonToClipboard
         | Message::FormatJson => {

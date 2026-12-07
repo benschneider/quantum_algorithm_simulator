@@ -4,6 +4,31 @@ Move the outlined hydrogen along its bond. The other O–H distance stays at
 0.958 Å and the angle stays at 104.5°. The Hamiltonian updates with the
 geometry. After a scan, dragging selects the nearest computed point.
 
+## Following a gate through the stretch
+
+Select the first Ry gate in the circuit below the scan, then drag the outlined
+hydrogen. The selection stays on that gate. Its label shows the angle passed
+to the simulator and the difference from the same gate at 0.958 Å. Watch the
+orbital probabilities and amplitudes below the wires as the angle changes.
+Select either CX column to see its fixed control (dot) and target (circled
+plus). Its effect on the state depends on the amplitudes entering the gate.
+
+![The first Ry gate stays selected at 1.130 Å and shows a change of +0.079 radians from the reference geometry.](water-viewport/gate-comparison.jpg)
+
+Choose **Edit in Circuit tab** and confirm the replacement to open this point
+in the editable timeline. Hover a section or gate for its preparation role.
+The two-site layout shows the link used for the controlled flips. Clicking
+a gate opens the standard gate editor at its step. Editing a rotation
+recalculates that step's energy at the exported geometry. Click step 5 to
+compare the full edited preparation with the solved energy in the **Chemistry**
+panel below the timeline. Click the **Qubit layout** or **Chemistry** heading
+to collapse or reopen that panel independently.
+
+The two wires encode orbital choices for electrons of opposite spin. An
+individual wire has no unique atom assigned to it. The five gates prepare
+the state used to evaluate the Hamiltonian. The Pauli coefficients in the
+Hamiltonian tab supply the weights for that energy calculation.
+
 ## Reading the plot
 
 The energy plot sets zero at the lowest sampled energy and shows differences

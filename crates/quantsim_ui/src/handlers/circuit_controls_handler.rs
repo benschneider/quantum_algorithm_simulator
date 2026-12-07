@@ -36,10 +36,12 @@ pub fn handle_circuit_controls_message(
         }
         Message::SaveSection => {
             if let Some(draft) = &mut state.ui_state.section_editor {
+                let mut section = draft.section.clone();
+                section.automatic = false;
                 match state
                     .circuit_state
                     .circuit
-                    .set_section(draft.original_start, draft.section.clone())
+                    .set_section(draft.original_start, section)
                 {
                     Ok(()) => state.ui_state.section_editor = None,
                     Err(error) => draft.error = Some(error),
@@ -99,6 +101,7 @@ fn resize_wires(state: &mut AppState, count: usize) -> bool {
             return false;
         }
         state.simulation_state = Default::default();
+        state.ui_state.water_energy = None;
         state.ui_state.current_timestep = 0;
         state.ui_state.error_message = None;
         state.ui_state.layout_draft = None;

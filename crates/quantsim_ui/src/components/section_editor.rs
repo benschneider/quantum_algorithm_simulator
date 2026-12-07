@@ -41,6 +41,9 @@ pub(super) fn show(ctx: &egui::Context, state: &mut AppState, messages: &mut Vec
                     }
                 });
 
+            if selected.is_some_and(|section| section.automatic) {
+                ui.weak("Generated on Run. Save to keep your edits.");
+            }
             egui::Grid::new("section_fields").show(ui, |ui| {
                 ui.label("Label");
                 ui.add(egui::TextEdit::singleline(&mut draft.section.label).desired_width(200.0));

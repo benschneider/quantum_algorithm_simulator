@@ -2,10 +2,7 @@ use crate::components::{
     circuit_controls, circuit_grid, gate_palette, json_editor_panel, layout_panel,
 };
 use crate::messages::Message;
-use crate::state::{
-    ui_state::{CentralPanelTab, LeftPanelTab},
-    AppState,
-};
+use crate::state::{ui_state::CentralPanelTab, AppState};
 
 /// The `central_panel` module is responsible for rendering the main content of
 /// the application. This includes the circuit grid, the JSON editor, and the
@@ -15,44 +12,8 @@ use crate::state::{
 /// composed of several smaller components, each of which is responsible for
 /// a specific part of the UI.
 pub fn render(state: &mut AppState, ctx: &egui::Context, messages: &mut Vec<Message>) {
-    let compact_palette = ctx.available_rect().width() < 720.0;
-    let show_palette = matches!(
-        state.ui_state.active_central_tab,
-        CentralPanelTab::Circuit | CentralPanelTab::JsonEditor
-    );
-    if show_palette && !compact_palette {
-        egui::SidePanel::left("left_panel").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.selectable_value(
-                    &mut state.ui_state.active_left_tab,
-                    LeftPanelTab::GatePalette,
-                    "Gates",
-                );
-            });
-
-            ui.separator();
-
-            match state.ui_state.active_left_tab {
-                LeftPanelTab::GatePalette => {
-                    gate_palette::gate_palette(state, ui, messages);
-                }
-            }
-        });
-    }
-
     egui::CentralPanel::default().show(ctx, |ui| {
         ui.horizontal(|ui| {
-            if show_palette && compact_palette {
-                ui.menu_button("Gates", |ui| {
-                    let before = messages.len();
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        gate_palette::gate_palette(state, ui, messages);
-                    });
-                    if messages.len() != before || state.ui_state.qft_draft.is_some() {
-                        ui.close();
-                    }
-                });
-            }
             ui.selectable_value(
                 &mut state.ui_state.active_central_tab,
                 CentralPanelTab::Circuit,
@@ -98,40 +59,46 @@ pub fn render(state: &mut AppState, ctx: &egui::Context, messages: &mut Vec<Mess
                 egui::ScrollArea::vertical()
                     .id_salt("water_workspace")
                     .show(ui, |ui| {
-                        if let Some((c, step)) = state.ui_state.molecule.show(ui) {
-                            let data: quantsim_core::circuit::CircuitData = c.into();
-                            messages.push(Message::UpdateCircuitFromJson(
-                                serde_json::to_string(&data).unwrap(),
-                            ));
-                            messages.push(Message::SelectTimestep(step));
-                            state.ui_state.active_central_tab = CentralPanelTab::Circuit;
+                        if state.ui_state.molecule.show(ui) {
+                            messages.push(Message::EditWaterCircuit);
                         }
                     });
             }
             CentralPanelTab::Circuit => {
-                // Keep overflowing timelines discoverable even before the pointer enters the grid.
+                // Small circuits take their natural height. Larger circuits scroll
+                // independently, leaving at least a third of the workspace for tools.
                 ui.spacing_mut().scroll.floating = false;
+                let grid_height = ui.available_height() * 2.0 / 3.0;
+                egui::ScrollArea::both()
+                    .id_salt("circuit_grid_viewport")
+                    .max_height(grid_height)
+                    .min_scrolled_height(0.0)
+                    .auto_shrink([false, true])
+                    .show_viewport(ui, |ui, viewport| {
+                        ui.shrink_clip_rect(viewport.translate(ui.min_rect().min.to_vec2()));
+                        circuit_grid::circuit_grid(
+                            state,
+                            ui,
+                            messages,
+                            state.ui_state.current_timestep,
+                        );
+                    });
+                ui.add_space(6.0);
                 egui::ScrollArea::vertical()
-                    .id_salt("circuit_workspace")
+                    .id_salt("circuit_tools")
                     .show(ui, |ui| {
-                        egui::ScrollArea::horizontal()
-                            .id_salt("circuit_columns")
-                            .show(ui, |ui| {
-                                circuit_grid::circuit_grid(
-                                    state,
-                                    ui,
-                                    messages,
-                                    state.ui_state.current_timestep,
-                                );
-                            });
-                        ui.add_space(12.0);
-                        layout_panel::show(ui, state, messages);
+                        let width = ui.available_width().min(660.0);
+                        detail_panel(ui, "Gates", width, false, |ui| {
+                            gate_palette::gate_palette(state, ui, messages);
+                        });
+                        ui.add_space(6.0);
+                        show_details(ui, state, messages);
                     });
             }
             CentralPanelTab::Layout => {
                 egui::ScrollArea::vertical()
                     .id_salt("layout_workspace")
-                    .show(ui, |ui| layout_panel::show(ui, state, messages));
+                    .show(ui, |ui| show_details(ui, state, messages));
             }
             CentralPanelTab::JsonEditor => {
                 egui::ScrollArea::both().show(ui, |ui| {
@@ -141,4 +108,92 @@ pub fn render(state: &mut AppState, ctx: &egui::Context, messages: &mut Vec<Mess
         }
     });
     gate_palette::show_qft_builder(ctx, state, messages);
+}
+
+fn show_details(ui: &mut egui::Ui, state: &mut AppState, messages: &mut Vec<Message>) {
+    let in_circuit = state.ui_state.active_central_tab == CentralPanelTab::Circuit;
+    let mut width = ui
+        .available_rect_before_wrap()
+        .intersect(ui.clip_rect())
+        .width();
+    if state.ui_state.show_results_window && ui.ctx().screen_rect().width() >= 920.0 {
+        width = (width - 380.0).max(280.0).min(width);
+    }
+    if in_circuit {
+        width = width.min(660.0);
+    }
+    detail_panel(ui, "Qubit layout", width, true, |ui| {
+        layout_panel::show(ui, state, messages)
+    });
+    if in_circuit {
+        if let Some(water) = &state.ui_state.water_energy {
+            ui.add_space(6.0);
+            detail_panel(ui, "Chemistry", width, true, |ui| {
+                let step = state.ui_state.current_timestep;
+                if water.show_context(ui, step, state.simulation_state.quantum_state.as_ref()) {
+                    messages.push(Message::SelectTimestep(step));
+                }
+            });
+        }
+    }
+}
+
+fn detail_panel(
+    ui: &mut egui::Ui,
+    title: &str,
+    width: f32,
+    default_open: bool,
+    contents: impl FnOnce(&mut egui::Ui),
+) {
+    let frame = egui::Frame::group(ui.style());
+    let inner_width = (width - frame.total_margin().sum().x).max(1.0);
+    frame.show(ui, |ui| {
+        ui.set_width(inner_width);
+        egui::CollapsingHeader::new(egui::RichText::new(title).heading())
+            .id_salt(title)
+            .default_open(default_open)
+            .show_unindented(ui, contents);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use CentralPanelTab::{Circuit, JsonEditor, Layout, Molecule};
+
+    #[test]
+    fn navigation_stays_in_place_across_tabs_at_both_editor_widths() {
+        for width in [420., 1280.] {
+            let ctx = egui::Context::default();
+            let mut state = AppState::default();
+            let mut first = None;
+            for tab in [Circuit, Layout, Molecule, JsonEditor, Circuit] {
+                state.ui_state.active_central_tab = tab;
+                let frame = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 720.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| render(&mut state, ctx, &mut Vec::new()),
+                );
+                let position = |label| {
+                    frame.shapes.iter().find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos),
+                        _ => None,
+                    })
+                };
+                assert_eq!(position("Gates").is_some(), tab == Circuit);
+                if tab == Circuit {
+                    assert!(position("q0").unwrap().y < position("Gates").unwrap().y);
+                    assert!(position("Gates").unwrap().y < position("Qubit layout").unwrap().y);
+                }
+                let tabs =
+                    ["Circuit", "Layout", "Molecule", "JSON"].map(|label| position(label).unwrap());
+                assert_eq!(tabs, *first.get_or_insert(tabs), "width {width} in {tab:?}");
+            }
+        }
+    }
 }

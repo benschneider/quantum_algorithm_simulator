@@ -10,6 +10,8 @@ pub struct CircuitGrid {
     pub rect: Rect,
     /// The bounding box of the grid cells, excluding labels.
     pub grid_rect: Rect,
+    /// Intersection of the stationary wire-label column and timestep header.
+    pub(crate) header_corner: Rect,
     /// The number of qubit rows in the grid.
     pub num_qubits: usize,
     /// The number of time-step columns in the grid.
@@ -198,15 +200,19 @@ pub(crate) fn generate_grid_in_view(
         canvas_rect.min + egui::vec2(label_width, section_height),
         canvas_rect.max,
     );
+    let header_corner = Rect::from_min_size(
+        canvas_rect.min.max(viewport.min),
+        egui::vec2(label_width, section_height + cell_height),
+    );
     let columns = visible_indices(
-        viewport.left(),
+        header_corner.right(),
         viewport.right(),
         grid_rect.left(),
         cell_width,
         num_steps,
     );
     let rows = visible_indices(
-        viewport.top(),
+        header_corner.bottom(),
         viewport.bottom(),
         grid_rect.top() + cell_height,
         cell_height,
@@ -218,14 +224,15 @@ pub(crate) fn generate_grid_in_view(
         let rect = Rect::from_min_max(
             egui::pos2(
                 grid_rect.left() + (section.start - 1) as f32 * cell_width,
-                canvas_rect.top(),
+                header_corner.top(),
             ),
             egui::pos2(
                 grid_rect.left() + section.end as f32 * cell_width,
-                grid_rect.top(),
+                header_corner.top() + section_height,
             ),
         );
-        if viewport.intersects(rect) {
+        let rect = rect.intersect(viewport.with_min_x(header_corner.right()));
+        if rect.is_positive() {
             cells.push(GridCell::Section {
                 rect: rect.shrink(2.0),
                 index,
@@ -235,7 +242,7 @@ pub(crate) fn generate_grid_in_view(
 
     for row in rows.clone() {
         let label_pos = egui::pos2(
-            canvas_rect.left(),
+            header_corner.left(),
             grid_rect.top() + (row + 1) as f32 * cell_height,
         );
         let rect = Rect::from_min_size(label_pos, egui::vec2(label_width, cell_height));
@@ -250,7 +257,7 @@ pub(crate) fn generate_grid_in_view(
     let mut column_maps = Vec::new();
     for col in columns.clone() {
         let rect = Rect::from_min_size(
-            grid_rect.min + egui::vec2(col as f32 * cell_width, 0.0),
+            egui::pos2(grid_rect.left() + col as f32 * cell_width, header_corner.top() + section_height),
             egui::vec2(cell_width, cell_height),
         );
         if viewport.intersects(rect) {
@@ -341,7 +348,8 @@ pub(crate) fn generate_grid_in_view(
         }
     }
 
-    let painter = ui.painter();
+    let painter = ui.painter_at(viewport.with_min_x(header_corner.right())
+        .with_min_y(header_corner.top() + section_height));
 
     // Draw lines for qubit lanes
     for row in rows.start..=rows.end.saturating_add(1).min(num_qubits) {
@@ -376,7 +384,7 @@ pub(crate) fn generate_grid_in_view(
                 grid_rect.max.y,
             ),
         );
-        ui.painter().rect_filled(
+        painter.rect_filled(
             gray_out_rect,
             0.0,
             Color32::from_rgba_unmultiplied(128, 128, 128, 128),
@@ -384,6 +392,7 @@ pub(crate) fn generate_grid_in_view(
     }
     CircuitGrid {
         rect: canvas_rect,
+        header_corner,
         grid_rect,
         num_qubits,
         num_steps,
@@ -462,7 +471,7 @@ mod tests {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let origin = ui.next_widget_position();
                 let viewport = Rect::from_min_max(
-                    origin + egui::vec2(108.0 + 997.0 * 48.0, 126.0 * 30.0),
+                    origin + egui::vec2(997.0 * 48.0, 125.0 * 30.0),
                     origin + egui::vec2(108.0 + 1000.0 * 48.0, 129.0 * 30.0),
                 );
                 let grid = generate_grid_in_view(&circuit, ui, 1000, 1000, viewport);
@@ -470,7 +479,7 @@ mod tests {
                     grid.grid_rect.size(),
                     egui::vec2(1000.0 * 48.0, 129.0 * 30.0)
                 );
-                assert_eq!(grid.cells.len(), 9);
+                assert_eq!(grid.cells.len(), 15);
                 let Some(GridCell::Gate(gate)) = grid.cells.last() else {
                     panic!("Missing final gate");
                 };

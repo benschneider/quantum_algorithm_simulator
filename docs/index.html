@@ -11,8 +11,8 @@
     <!-- config for our rust wasm binary. go to https://trunkrs.dev/assets/#rust for more customization -->
     
 <script type="module">
-import init, * as bindings from './quantsim_ui-13712f8f05d9ad7e.js';
-const wasm = await init({ module_or_path: './quantsim_ui-13712f8f05d9ad7e_bg.wasm' });
+import init, * as bindings from './quantsim_ui-c9ff1b99d956f2ed.js';
+const wasm = await init({ module_or_path: './quantsim_ui-c9ff1b99d956f2ed_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -145,7 +145,7 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
             }
         }
     </style>
-<link rel="modulepreload" href="./quantsim_ui-13712f8f05d9ad7e.js" crossorigin="anonymous" integrity="sha384-ozVgL179byaXTnNLuAfWR0gTlshg1rnA8/iGbNebx9ljBBLAqVEm87S/XeTRqtkL"><link rel="preload" href="./quantsim_ui-13712f8f05d9ad7e_bg.wasm" crossorigin="anonymous" integrity="sha384-h6gMDX9XXsCwor7mIs+qc5g5Oti3dE2v48hU2b/FxXdLWTpIQDLbMWFhrGAezWlK" as="fetch" type="application/wasm"></head>
+<link rel="modulepreload" href="./quantsim_ui-c9ff1b99d956f2ed.js" crossorigin="anonymous" integrity="sha384-kv72fJr//oRpd6p5fmA/CUm0PbrQYr0S7d1dH27qGmtED5GUaOLoWtvxVTqKG/BX"><link rel="preload" href="./quantsim_ui-c9ff1b99d956f2ed_bg.wasm" crossorigin="anonymous" integrity="sha384-ZzjLnwrHpAyhwrU0C2KKxFxDk4ysqlNWYpAu09l93x+hihpKYaJUFM5J+qf4u3It" as="fetch" type="application/wasm"></head>
 
 <body>
     <!-- The WASM code will resize the canvas dynamically -->

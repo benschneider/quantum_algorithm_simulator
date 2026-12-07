@@ -1,8 +1,67 @@
 //! Linked water geometry, projected Hamiltonian and gate-level bond scan.
+mod diagram;
 mod model;
 use egui::{pos2, vec2, Align2, Color32 as C, FontId, Pos2, Rect, Sense, Ui};
 use model::*;
-use quantsim_core::{circuit::Circuit, types::Param};
+use quantsim_core::{circuit::Circuit, core::engine::QuantumState};
+
+#[derive(Debug)]
+pub(crate) struct WaterEnergy {
+    pub r: f64,
+    pub reference: f64,
+    h: H,
+}
+
+impl WaterEnergy {
+    /// Returns true when the student requests the current step's energy.
+    pub(crate) fn show_context(
+        &self,
+        ui: &mut Ui,
+        step: usize,
+        state: Option<&QuantumState>,
+    ) -> bool {
+        ui.strong(format!("Water · O–H stretch {:.3} Å", self.r));
+        ui.label(format!(
+            "The other O–H bond is fixed at {LEFT:.3} Å and the bond angle is {ANGLE:.1}°."
+        ));
+        ui.label("Two of the ten electrons can change orbitals in this STO-3G model. Each wire selects orbital 0 or 1 for one electron. Wire q0 carries spin α and q1 carries spin β.");
+        ui.separator();
+        let current = state.and_then(|state| self.expectation(state));
+        let mut calculate = false;
+        egui::Grid::new("water_step_energies").show(ui, |ui| {
+            ui.label(format!("Energy after step {step}"));
+            if let Some(energy) = current {
+                ui.monospace(format!("{energy:.6} Eh"));
+            } else {
+                calculate = ui.small_button("Calculate step energy").clicked();
+            }
+            ui.end_row();
+            ui.label("Solved energy");
+            ui.monospace(format!("{:.6} Eh", self.reference));
+            ui.end_row();
+            if let Some(energy) = current {
+                ui.label("Difference");
+                ui.monospace(format!("{:+.6} Eh", energy - self.reference));
+                ui.end_row();
+            }
+        });
+        ui.weak("The solved energy is the lowest singlet energy in this model at the selected bond length. Both energies are in hartree (Eh).");
+        calculate
+    }
+
+    pub fn expectation(&self, state: &QuantumState) -> Option<f64> {
+        if state.num_qubits != 2 {
+            return None;
+        }
+        // H is real symmetric. Both parts of an edited complex state contribute.
+        let real = nalgebra::Vector4::from_fn(|i, _| f64::from(state.state_vector[i].re));
+        let imag = nalgebra::Vector4::from_fn(|i, _| f64::from(state.state_vector[i].im));
+        let norm = real.norm_squared() + imag.norm_squared();
+        (norm.is_finite() && norm > 0.)
+            .then(|| (real.dot(&(self.h * real)) + imag.dot(&(self.h * imag))) / norm)
+    }
+}
+
 const AMBER: C = C::from_rgb(250, 192, 92);
 const BLUE: C = C::from_rgb(132, 195, 238);
 const PAPER: C = C::from_rgb(228, 233, 238);
@@ -175,13 +234,26 @@ impl Lesson {
     }
     fn select(&mut self, i: usize) {
         self.selected = Some(i);
-        self.step = 0;
+        self.step = self.step.min(self.points[i].circuit.steps.len());
         self.confirm = false;
         let m = self.points[i].model.clone();
         self.r = m.r;
         self.model = Some(m);
     }
-    pub fn show(&mut self, ui: &mut Ui) -> Option<(Circuit, usize)> {
+    pub(crate) fn preparation(&self) -> Option<(&Circuit, usize, WaterEnergy)> {
+        let point = self.points.get(self.selected?)?;
+        Some((
+            &point.circuit,
+            self.step,
+            WaterEnergy {
+                r: point.model.r,
+                reference: point.energy,
+                h: point.model.h,
+            },
+        ))
+    }
+
+    pub fn show(&mut self, ui: &mut Ui) -> bool {
         if !self.pending.is_empty() {
             self.tick();
             ui.ctx().request_repaint();
@@ -219,7 +291,7 @@ impl Lesson {
             return self.steps(ui);
         }
         self.confirm = false;
-        None
+        false
     }
     fn geometry(&mut self, ui: &mut Ui) {
         ui.group(|ui| {
@@ -514,27 +586,32 @@ impl Lesson {
             ui.weak("Negative slope of the energy. Positive pushes H outward.");
         }
     }
-    fn steps(&mut self, ui: &mut Ui) -> Option<(Circuit, usize)> {
+    fn steps(&mut self, ui: &mut Ui) -> bool {
         let q = &self.points[self.selected.unwrap()];
         let n = q.circuit.steps.len();
-        let mut export = None;
+        let mut export = false;
         ui.group(|ui| {
             ui.set_min_width(ui.available_width());
-            ui.heading("State preparation");
-            ui.weak("Two orbital choices per electron  ·  STO-3G  ·  2 active electrons");
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut self.step, 0, "Start");
-                for (i, g) in q.circuit.steps.iter().enumerate() {
-                    let g = &g[0];
-                    let desc = if let Some(Param::Scalar(x)) = g.params.first() {
-                        format!("Ry q{} ({x:+.3})", g.qubits[0])
-                    } else {
-                        "CX q1 to q0".into()
-                    };
-                    ui.selectable_value(&mut self.step, i + 1, desc);
-                }
-            });
+            ui.heading("State preparation circuit");
+            if self.confirm {
+                ui.label("Replace the current editor circuit with this preparation?");
+                ui.horizontal(|ui| {
+                    if ui.button("Replace circuit").clicked() {
+                        export = true;
+                        self.confirm = false;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.confirm = false;
+                    }
+                });
+            } else if ui.button("Edit in Circuit tab").clicked() {
+                self.confirm = true;
+            }
+            ui.label("Each wire chooses orbital 0 or 1 for one electron. Both orbitals extend across the molecule.");
+            let reference = self.points.iter().find(|p| p.model.r == LEFT).expect("scan includes the reference bond");
+            diagram::show(ui, &q.circuit, &reference.circuit, &mut self.step);
             ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.step, 0, "Start");
                 if ui
                     .add_enabled(self.step > 0, egui::Button::new("Back"))
                     .clicked()
@@ -550,6 +627,9 @@ impl Lesson {
                 }
             });
             let (energy, x) = read(&q.circuit, self.step, &q.model.h);
+            let [_, a01, a10, a11] = x;
+            ui.label(format!("Chance of orbital 1    α (q0) {:.1}%    β (q1) {:.1}%",
+                100. * (a01*a01 + a11*a11), 100. * (a10*a10 + a11*a11)));
             ui.monospace(format!("Step energy  {energy:.6} Eh"));
             ui.horizontal_wrapped(|ui| {
                 for (j, v) in x.iter().enumerate() {
@@ -558,20 +638,7 @@ impl Lesson {
             });
             ui.weak("The graph uses the final state. Intermediate steps can mix spins.");
  ui.collapsing("How is this solved?",|ui|{ui.label("We diagonalize the active singlet Hamiltonian, prepare its lowest state with five gates and measure the Pauli expectations exactly. Force uses the energy difference between two nearby distances (±0.001 Å).");});
-            if self.confirm {
-                ui.label("Replace the current editor circuit with this preparation?");
-                ui.horizontal(|ui| {
-                    if ui.button("Replace circuit").clicked() {
-                        export = Some((q.circuit.clone(), self.step));
-                        self.confirm = false;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        self.confirm = false;
-                    }
-                });
-            } else if ui.button("Open in circuit editor").clicked() {
-                self.confirm = true;
-            }
+
         });
         export
     }
@@ -579,6 +646,52 @@ impl Lesson {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn circuit_tab_edits_the_annotated_preparation_at_its_exported_geometry() {
+        use crate::{messages::Message, state::ui_state::CentralPanelTab, QCSimApp};
+        let mut app = QCSimApp::default();
+        let point = point(generate(1.130).unwrap()).unwrap();
+        let solved = point.energy;
+        let lesson = &mut app.state.ui_state.molecule;
+        lesson.points.push(point);
+        lesson.select(0);
+        lesson.step = 5;
+        app.handle_message(Message::EditWaterCircuit);
+        let state = &app.state;
+        assert_eq!(state.ui_state.active_central_tab, CentralPanelTab::Circuit);
+        let circuit = &state.circuit_state.circuit;
+        assert_eq!(circuit.layout.as_ref().unwrap().links, [[0, 1]]);
+        assert_eq!(circuit.section_at(1).unwrap().label, "β orbital");
+        assert_eq!(
+            circuit.section_at(5).unwrap().label,
+            "Conditional α rotation"
+        );
+        assert!(circuit.steps.iter().flatten().all(|op| op.name.is_some()));
+        let energy = |app: &QCSimApp| {
+            app.state
+                .ui_state
+                .water_energy
+                .as_ref()
+                .unwrap()
+                .expectation(app.state.simulation_state.quantum_state.as_ref().unwrap())
+                .unwrap()
+        };
+        assert!((energy(&app) - solved).abs() < 1e-8);
+        app.handle_message(Message::SelectGateForEditing(1, 0));
+        assert_eq!(app.state.ui_state.current_timestep, 1);
+        let before = energy(&app);
+        app.handle_message(Message::UpdateGateAngle(1.3));
+        assert!((energy(&app) - before).abs() > 1e-3);
+        app.handle_message(Message::SelectTimestep(5));
+        assert!(energy(&app) > solved + 1e-3);
+        assert_eq!(
+            app.state.ui_state.water_energy.as_ref().unwrap().reference,
+            solved
+        );
+        app.handle_message(Message::LoadTemplate("bell.json".into()));
+        assert!(app.state.ui_state.water_energy.is_none());
+    }
+
     #[test]
     fn linked_scan() {
         let mut l = Lesson::default();
@@ -601,7 +714,7 @@ mod tests {
         }
         l.step = 5;
         l.change(1.279);
-        assert_eq!(l.step, 0);
+        assert_eq!(l.step, 5);
         assert_eq!(l.r, 1.28);
         assert_eq!(
             l.model.as_ref().unwrap().h,

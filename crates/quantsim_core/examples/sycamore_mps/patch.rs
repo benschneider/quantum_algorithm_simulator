@@ -80,6 +80,7 @@ pub fn circuit(rounds: usize) -> Result<Circuit, Box<dyn std::error::Error>> {
             .collect();
         circuit.steps.push(gates);
         circuit.sections.push(CircuitSection {
+            automatic: false,
             start,
             end: circuit.steps.len(),
             label: format!("Round {round}"),
