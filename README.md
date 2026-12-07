@@ -60,6 +60,22 @@ Try **Scale experiments → bell 256** under **File → Load Template**. Only th
 
 **Est. simulation RAM** beside **Run** estimates the major simulation buffers. Process memory also includes the application and allocator. Click it to set your own warning threshold. You can still run above it. [What the qubit counts mean, with measured examples](docs/benchmarks/README.md#what-the-qubit-counts-mean)
 
+## How the simulator does the work
+
+A general way to simulate a circuit is to keep one amplitude for every possible bit string. That works for any gate, but every extra qubit doubles the list. Quantsim checks the gates leading up to the step you selected to see whether a smaller description will work.
+
+| Technique | Where you can see it | Why it helps |
+|---|---|---|
+| Independent groups | The **bell 256** template | Only two wires share the Bell pair. The other 254 can each be described on their own, so the simulator can avoid building one enormous list. |
+| Stabilizer rules | Wide circuits made from gates such as H, S and CX | A short set of rules describes which measurements agree and how gates change the state. Updating those rules can track even strongly entangled qubits exactly. |
+| Matrix product states (MPS) | Chains of interacting neighbors | The chain is stored in pieces. Each link carries the information shared across that cut. When a small link suffices at every cut, the whole state takes much less memory. |
+| Local calculations and reuse | The 64-qubit energy benchmark below | To find one contribution to the energy, trace back which gates could affect it. Nearby contributions can share work, and a backward pass can find how the energy changes with many gate angles at once. |
+
+Two experiments show how a problem becomes a circuit you can edit:
+
+- **Build a molecule** uses an *active space*. You choose which orbitals (places electrons can occupy) can change their occupation. This keeps the calculation small enough to explore. The reported energy belongs to that choice of orbitals and spin. [Molecule builder](crates/quantsim_ui/README.md#build-a-molecule)
+- **Max-Cut** gives each vertex one qubit. Its measured bit chooses a side, and each edge crossing between sides scores a point. One round of *QAOA* marks assignments with a phase based on their score, then mixes them. On the ten-vertex Petersen graph, the default angles raise the chance of a best cut from **0.98%** for a random assignment to **19.77%**. The demo checks all 1,024 assignments to establish the exact maximum. [Try the Max-Cut experiment](crates/quantsim_ui/README.md#max-cut)
+
 ## Benchmark evolution on a 64-qubit VQE circuit
 
 A variational quantum eigensolver (VQE) adjusts a circuit parameter to lower its energy. In this native 64-qubit Ising benchmark, all four versions took 11 optimizer updates and reached the same energy to 12 significant digits (−27.5520769039).
