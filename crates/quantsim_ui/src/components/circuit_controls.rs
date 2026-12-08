@@ -101,21 +101,33 @@ const DEFAULT_WARNING_MIB: u64 = if cfg!(target_arch = "wasm32") {
     128
 };
 
+pub(super) fn workspace_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < MIB {
+        format!("{} KiB", bytes.div_ceil(1024))
+    } else if bytes < 1 << 30 {
+        format!("{} MiB", bytes.div_ceil(MIB))
+    } else {
+        let order = bytes.ilog2() / 10;
+        let unit = ["GiB", "TiB", "PiB", "EiB"][(order - 3) as usize];
+        let tenths = (10 * u128::from(bytes)).div_ceil(1u128 << (10 * order));
+        if tenths.is_multiple_of(10) {
+            format!("{} {unit}", tenths / 10)
+        } else {
+            format!("{}.{} {unit}", tenths / 10, tenths % 10)
+        }
+    }
+}
+
 fn ram_label(bytes: Option<u64>, warning_mib: u64) -> (String, bool) {
     let Some(bytes) = bytes else {
         return ("Simulation RAM estimate unavailable".into(), false);
     };
     let mut label = if bytes == u64::MAX {
         "Est. simulation RAM ≥ 16 EiB".into()
-    } else if bytes < MIB {
-        format!("Est. simulation RAM {} KiB", bytes.div_ceil(1024))
-    } else if bytes < 1 << 30 {
-        format!("Est. simulation RAM {} MiB", bytes.div_ceil(MIB))
     } else {
-        let order = bytes.ilog2() / 10;
-        let unit = ["GiB", "TiB", "PiB", "EiB"][(order - 3) as usize];
-        let tenths = (10 * u128::from(bytes)).div_ceil(1u128 << (10 * order));
-        format!("Est. simulation RAM {}.{} {unit}", tenths / 10, tenths % 10)
+        format!("Est. simulation RAM {}", workspace_size(bytes))
     };
     let above = u128::from(bytes) > u128::from(warning_mib) * u128::from(MIB);
     if above {

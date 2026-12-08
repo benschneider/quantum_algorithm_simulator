@@ -147,15 +147,8 @@ pub fn results_panel(ui: &mut egui::Ui, state: &mut AppState) -> Option<Message>
     message
 }
 
-fn workspace_size(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else {
-        format!("{} KiB", bytes.div_ceil(1024))
-    }
-}
-
 pub(super) fn walkthrough_workspace(ui: &mut egui::Ui, walk: &WalkthroughReadout) {
+    use super::circuit_controls::workspace_size;
     let needed = walk.required_bytes.map(workspace_size)
         .unwrap_or_else(|| "unavailable".into());
     let label = if walk.wire_one.iter().any(Option::is_none) {

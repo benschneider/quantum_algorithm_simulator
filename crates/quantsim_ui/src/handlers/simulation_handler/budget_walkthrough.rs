@@ -17,9 +17,6 @@ use quantsim_core::{
 /// output, and gate application scratch). Gate definitions and circuit metadata
 /// are outside this model. This is not a limit on process RSS.
 fn dense_bytes(width: usize) -> Option<u64> {
-    if width >= usize::BITS as usize {
-        return None;
-    }
     1u64.checked_shl(u32::try_from(width).ok()?.checked_add(5)?)
 }
 
@@ -258,6 +255,7 @@ pub(super) fn step_availability(
     steps: usize,
     budget: u64,
 ) -> Result<Option<StepAvailability>, String> {
+    let budget = budget.min(usize::MAX as u64);
     let prefix = plan_prefix(circuit, steps, budget)?;
     let mut skipped = 0;
     let mut known = prefix.untouched.len();
@@ -281,9 +279,11 @@ pub(super) fn step_availability(
 pub(super) fn run(
     circuit: &Circuit,
     steps: usize,
-    max_bytes: u64,
+    requested_bytes: u64,
     block: Option<&ModularBlock>,
 ) -> Result<(WalkthroughReadout, Option<Vec<f64>>), String> {
+    // Report the same cost on desktop and web while enforcing the target address space.
+    let max_bytes = requested_bytes.min(usize::MAX as u64);
     let steps = steps.min(circuit.steps.len());
     let prefix = plan_prefix(circuit, steps, max_bytes)?;
     let mut wire_one = vec![None; circuit.num_qubits];
@@ -396,7 +396,7 @@ pub(super) fn run(
             wire_one,
             first_skipped_step,
             required_bytes,
-            budget_bytes: max_bytes,
+            budget_bytes: requested_bytes,
             mps_wires,
         },
         joint,

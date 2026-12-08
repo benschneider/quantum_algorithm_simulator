@@ -28,6 +28,12 @@ Open **Scale experiments → GHZ bridge (workspace limit)** at **1,024 KiB** per
 
 Delete the CZ at step 6 and run again. All 29 wire probabilities fit in the original budget. Reload the template and turn off **Budgeted walkthrough** to compare with Quantsim's exact Clifford simulation. The 8 GiB figure estimates numerical workspace for that group on the walkthrough's dense route. Actual process memory also includes the editor, circuit storage and other overhead.
 
+## Watch electrons hop between sites
+
+Open **Scale experiments → Hubbard electron hopping (workspace limit)**. The two rows in the layout show opposite spins on 16 sites. Each pair of neighboring sites starts with two electrons on its left site. At step 5 either electron has a 50% chance of being on either site. Step 6 pulses the on-site repulsion. At step 10 either spin reads 25% on the left and 75% on the right. Set both step 6 phases on the first dimer (q0–q16 and q1–q17) to zero. The second hopping pulse now transfers both electrons to the right site.
+
+This is a pulsed Fermi–Hubbard model with hopping angle π/4 and on-site phase −π/3. Each four-gate hopping block temporarily stores occupation parity; interpret site occupations at the end of the block. At step 11 the first gates between dimers join all 32 wires. The walkthrough estimates 128 GiB of dense workspace and shows **?** at the default 1 MiB per group. This limit applies to the chosen simulation route. Smaller models and other classical methods can still give exact results. For physical context, see [two fermions in a double-well experiment](https://doi.org/10.1103/PhysRevLett.114.080402).
+
 ## Follow a ring or a tree
 
 Under **Qubit layouts**, open **Ring interferometer (8 qubits)** and step through the 2D map. At step 4 the excitation is equally likely to be at q0 or q1. Three pairs of SWAPs carry those amplitudes around opposite sides of the ring. At step 11 they recombine and q4 reads 1 with certainty. To send the excitation to q5 instead, open **Circuit**, right-click the Z on q4 in step 8 to remove it, and press **Run**.

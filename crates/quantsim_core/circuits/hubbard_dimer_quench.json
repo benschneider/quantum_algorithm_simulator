@@ -1,0 +1,152 @@
+{
+  "num_qubits": 32,
+  "layout": {
+    "positions": [[0, 0], [1, 0], [2, 0], [3, 0], [4, 0], [5, 0], [6, 0], [7, 0], [8, 0], [9, 0], [10, 0], [11, 0], [12, 0], [13, 0], [14, 0], [15, 0], [0, 2], [1, 2], [2, 2], [3, 2], [4, 2], [5, 2], [6, 2], [7, 2], [8, 2], [9, 2], [10, 2], [11, 2], [12, 2], [13, 2], [14, 2], [15, 2]],
+    "links": [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 7], [7, 8], [8, 9], [9, 10], [10, 11], [11, 12], [12, 13], [13, 14], [14, 15], [16, 17], [17, 18], [18, 19], [19, 20], [20, 21], [21, 22], [22, 23], [23, 24], [24, 25], [25, 26], [26, 27], [27, 28], [28, 29], [29, 30], [30, 31], [0, 16], [1, 17], [2, 18], [3, 19], [4, 20], [5, 21], [6, 22], [7, 23], [8, 24], [9, 25], [10, 26], [11, 27], [12, 28], [13, 29], [14, 30], [15, 31]]
+  },
+  "sections": [
+    {"start": 1, "end": 1, "label": "Place electron pairs", "description": "Each even site starts with two electrons, one of each spin. q0–q15 track spin up and q16–q31 track spin down. The final links exceed the default 1 MiB walkthrough budget."},
+    {"start": 2, "end": 5, "label": "Hop inside dimers", "description": "Electrons can tunnel inside each two-site pair. Read occupation at the end of the four-gate hopping pulse; the intermediate wires temporarily encode parity."},
+    {"start": 6, "end": 6, "label": "Pulse the repulsion", "description": "CZPow adds a phase of −π/3 when both spins occupy a site. A phase alone leaves the occupation probabilities unchanged."},
+    {"start": 7, "end": 10, "label": "Interfere the paths", "description": "A second hopping pulse reveals the phase. Compare q0 and q1 at step 10. Set both on-site phases for their dimer to zero and repeat."},
+    {"start": 11, "end": 14, "label": "Open the chain", "description": "Hopping now connects adjacent dimers. At 1 MiB the walkthrough skips the joined group. A ? marks a missing occupation. Step back to inspect the isolated dimers."}
+  ],
+  "steps": [
+    [
+      {"id": "X", "qubits": [0]}, {"id": "X", "qubits": [2]},
+      {"id": "X", "qubits": [4]}, {"id": "X", "qubits": [6]},
+      {"id": "X", "qubits": [8]}, {"id": "X", "qubits": [10]},
+      {"id": "X", "qubits": [12]}, {"id": "X", "qubits": [14]},
+      {"id": "X", "qubits": [16]}, {"id": "X", "qubits": [18]},
+      {"id": "X", "qubits": [20]}, {"id": "X", "qubits": [22]},
+      {"id": "X", "qubits": [24]}, {"id": "X", "qubits": [26]},
+      {"id": "X", "qubits": [28]}, {"id": "X", "qubits": [30]}
+    ],
+    [
+      {"id": "CX", "qubits": [0, 1]}, {"id": "CX", "qubits": [2, 3]},
+      {"id": "CX", "qubits": [4, 5]}, {"id": "CX", "qubits": [6, 7]},
+      {"id": "CX", "qubits": [8, 9]}, {"id": "CX", "qubits": [10, 11]},
+      {"id": "CX", "qubits": [12, 13]}, {"id": "CX", "qubits": [14, 15]},
+      {"id": "CX", "qubits": [16, 17]}, {"id": "CX", "qubits": [18, 19]},
+      {"id": "CX", "qubits": [20, 21]}, {"id": "CX", "qubits": [22, 23]},
+      {"id": "CX", "qubits": [24, 25]}, {"id": "CX", "qubits": [26, 27]},
+      {"id": "CX", "qubits": [28, 29]}, {"id": "CX", "qubits": [30, 31]}
+    ],
+    [
+      {"id": "CXPow", "qubits": [1, 0], "params": [-0.5]}, {"id": "CXPow", "qubits": [3, 2], "params": [-0.5]},
+      {"id": "CXPow", "qubits": [5, 4], "params": [-0.5]}, {"id": "CXPow", "qubits": [7, 6], "params": [-0.5]},
+      {"id": "CXPow", "qubits": [9, 8], "params": [-0.5]}, {"id": "CXPow", "qubits": [11, 10], "params": [-0.5]},
+      {"id": "CXPow", "qubits": [13, 12], "params": [-0.5]}, {"id": "CXPow", "qubits": [15, 14], "params": [-0.5]},
+      {"id": "CXPow", "qubits": [17, 16], "params": [-0.5]}, {"id": "CXPow", "qubits": [19, 18], "params": [-0.5]},
+      {"id": "CXPow", "qubits": [21, 20], "params": [-0.5]}, {"id": "CXPow", "qubits": [23, 22], "params": [-0.5]},
+      {"id": "CXPow", "qubits": [25, 24], "params": [-0.5]}, {"id": "CXPow", "qubits": [27, 26], "params": [-0.5]},
+      {"id": "CXPow", "qubits": [29, 28], "params": [-0.5]}, {"id": "CXPow", "qubits": [31, 30], "params": [-0.5]}
+    ],
+    [
+      {"id": "ZPow", "qubits": [1], "params": [0.25]}, {"id": "ZPow", "qubits": [3], "params": [0.25]},
+      {"id": "ZPow", "qubits": [5], "params": [0.25]}, {"id": "ZPow", "qubits": [7], "params": [0.25]},
+      {"id": "ZPow", "qubits": [9], "params": [0.25]}, {"id": "ZPow", "qubits": [11], "params": [0.25]},
+      {"id": "ZPow", "qubits": [13], "params": [0.25]}, {"id": "ZPow", "qubits": [15], "params": [0.25]},
+      {"id": "ZPow", "qubits": [17], "params": [0.25]}, {"id": "ZPow", "qubits": [19], "params": [0.25]},
+      {"id": "ZPow", "qubits": [21], "params": [0.25]}, {"id": "ZPow", "qubits": [23], "params": [0.25]},
+      {"id": "ZPow", "qubits": [25], "params": [0.25]}, {"id": "ZPow", "qubits": [27], "params": [0.25]},
+      {"id": "ZPow", "qubits": [29], "params": [0.25]}, {"id": "ZPow", "qubits": [31], "params": [0.25]}
+    ],
+    [
+      {"id": "CX", "qubits": [0, 1]}, {"id": "CX", "qubits": [2, 3]},
+      {"id": "CX", "qubits": [4, 5]}, {"id": "CX", "qubits": [6, 7]},
+      {"id": "CX", "qubits": [8, 9]}, {"id": "CX", "qubits": [10, 11]},
+      {"id": "CX", "qubits": [12, 13]}, {"id": "CX", "qubits": [14, 15]},
+      {"id": "CX", "qubits": [16, 17]}, {"id": "CX", "qubits": [18, 19]},
+      {"id": "CX", "qubits": [20, 21]}, {"id": "CX", "qubits": [22, 23]},
+      {"id": "CX", "qubits": [24, 25]}, {"id": "CX", "qubits": [26, 27]},
+      {"id": "CX", "qubits": [28, 29]}, {"id": "CX", "qubits": [30, 31]}
+    ],
+    [
+      {"id": "CZPow", "qubits": [0, 16], "params": [-0.3333333333333333]}, {"id": "CZPow", "qubits": [1, 17], "params": [-0.3333333333333333]},
+      {"id": "CZPow", "qubits": [2, 18], "params": [-0.3333333333333333]}, {"id": "CZPow", "qubits": [3, 19], "params": [-0.3333333333333333]},
+      {"id": "CZPow", "qubits": [4, 20], "params": [-0.3333333333333333]}, {"id": "CZPow", "qubits": [5, 21], "params": [-0.3333333333333333]},
+      {"id": "CZPow", "qubits": [6, 22], "params": [-0.3333333333333333]}, {"id": "CZPow", "qubits": [7, 23], "params": [-0.3333333333333333]},
+      {"id": "CZPow", "qubits": [8, 24], "params": [-0.3333333333333333]}, {"id": "CZPow", "qubits": [9, 25], "params": [-0.3333333333333333]},
+      {"id": "CZPow", "qubits": [10, 26], "params": [-0.3333333333333333]}, {"id": "CZPow", "qubits": [11, 27], "params": [-0.3333333333333333]},
+      {"id": "CZPow", "qubits": [12, 28], "params": [-0.3333333333333333]}, {"id": "CZPow", "qubits": [13, 29], "params": [-0.3333333333333333]},
+      {"id": "CZPow", "qubits": [14, 30], "params": [-0.3333333333333333]}, {"id": "CZPow", "qubits": [15, 31], "params": [-0.3333333333333333]}
+    ],
+    [
+      {"id": "CX", "qubits": [0, 1]}, {"id": "CX", "qubits": [2, 3]},
+      {"id": "CX", "qubits": [4, 5]}, {"id": "CX", "qubits": [6, 7]},
+      {"id": "CX", "qubits": [8, 9]}, {"id": "CX", "qubits": [10, 11]},
+      {"id": "CX", "qubits": [12, 13]}, {"id": "CX", "qubits": [14, 15]},
+      {"id": "CX", "qubits": [16, 17]}, {"id": "CX", "qubits": [18, 19]},
+      {"id": "CX", "qubits": [20, 21]}, {"id": "CX", "qubits": [22, 23]},
+      {"id": "CX", "qubits": [24, 25]}, {"id": "CX", "qubits": [26, 27]},
+      {"id": "CX", "qubits": [28, 29]}, {"id": "CX", "qubits": [30, 31]}
+    ],
+    [
+      {"id": "CXPow", "qubits": [1, 0], "params": [-0.5]}, {"id": "CXPow", "qubits": [3, 2], "params": [-0.5]},
+      {"id": "CXPow", "qubits": [5, 4], "params": [-0.5]}, {"id": "CXPow", "qubits": [7, 6], "params": [-0.5]},
+      {"id": "CXPow", "qubits": [9, 8], "params": [-0.5]}, {"id": "CXPow", "qubits": [11, 10], "params": [-0.5]},
+      {"id": "CXPow", "qubits": [13, 12], "params": [-0.5]}, {"id": "CXPow", "qubits": [15, 14], "params": [-0.5]},
+      {"id": "CXPow", "qubits": [17, 16], "params": [-0.5]}, {"id": "CXPow", "qubits": [19, 18], "params": [-0.5]},
+      {"id": "CXPow", "qubits": [21, 20], "params": [-0.5]}, {"id": "CXPow", "qubits": [23, 22], "params": [-0.5]},
+      {"id": "CXPow", "qubits": [25, 24], "params": [-0.5]}, {"id": "CXPow", "qubits": [27, 26], "params": [-0.5]},
+      {"id": "CXPow", "qubits": [29, 28], "params": [-0.5]}, {"id": "CXPow", "qubits": [31, 30], "params": [-0.5]}
+    ],
+    [
+      {"id": "ZPow", "qubits": [1], "params": [0.25]}, {"id": "ZPow", "qubits": [3], "params": [0.25]},
+      {"id": "ZPow", "qubits": [5], "params": [0.25]}, {"id": "ZPow", "qubits": [7], "params": [0.25]},
+      {"id": "ZPow", "qubits": [9], "params": [0.25]}, {"id": "ZPow", "qubits": [11], "params": [0.25]},
+      {"id": "ZPow", "qubits": [13], "params": [0.25]}, {"id": "ZPow", "qubits": [15], "params": [0.25]},
+      {"id": "ZPow", "qubits": [17], "params": [0.25]}, {"id": "ZPow", "qubits": [19], "params": [0.25]},
+      {"id": "ZPow", "qubits": [21], "params": [0.25]}, {"id": "ZPow", "qubits": [23], "params": [0.25]},
+      {"id": "ZPow", "qubits": [25], "params": [0.25]}, {"id": "ZPow", "qubits": [27], "params": [0.25]},
+      {"id": "ZPow", "qubits": [29], "params": [0.25]}, {"id": "ZPow", "qubits": [31], "params": [0.25]}
+    ],
+    [
+      {"id": "CX", "qubits": [0, 1]}, {"id": "CX", "qubits": [2, 3]},
+      {"id": "CX", "qubits": [4, 5]}, {"id": "CX", "qubits": [6, 7]},
+      {"id": "CX", "qubits": [8, 9]}, {"id": "CX", "qubits": [10, 11]},
+      {"id": "CX", "qubits": [12, 13]}, {"id": "CX", "qubits": [14, 15]},
+      {"id": "CX", "qubits": [16, 17]}, {"id": "CX", "qubits": [18, 19]},
+      {"id": "CX", "qubits": [20, 21]}, {"id": "CX", "qubits": [22, 23]},
+      {"id": "CX", "qubits": [24, 25]}, {"id": "CX", "qubits": [26, 27]},
+      {"id": "CX", "qubits": [28, 29]}, {"id": "CX", "qubits": [30, 31]}
+    ],
+    [
+      {"id": "CX", "qubits": [1, 2]}, {"id": "CX", "qubits": [3, 4]},
+      {"id": "CX", "qubits": [5, 6]}, {"id": "CX", "qubits": [7, 8]},
+      {"id": "CX", "qubits": [9, 10]}, {"id": "CX", "qubits": [11, 12]},
+      {"id": "CX", "qubits": [13, 14]}, {"id": "CX", "qubits": [17, 18]},
+      {"id": "CX", "qubits": [19, 20]}, {"id": "CX", "qubits": [21, 22]},
+      {"id": "CX", "qubits": [23, 24]}, {"id": "CX", "qubits": [25, 26]},
+      {"id": "CX", "qubits": [27, 28]}, {"id": "CX", "qubits": [29, 30]}
+    ],
+    [
+      {"id": "CXPow", "qubits": [2, 1], "params": [-0.5]}, {"id": "CXPow", "qubits": [4, 3], "params": [-0.5]},
+      {"id": "CXPow", "qubits": [6, 5], "params": [-0.5]}, {"id": "CXPow", "qubits": [8, 7], "params": [-0.5]},
+      {"id": "CXPow", "qubits": [10, 9], "params": [-0.5]}, {"id": "CXPow", "qubits": [12, 11], "params": [-0.5]},
+      {"id": "CXPow", "qubits": [14, 13], "params": [-0.5]}, {"id": "CXPow", "qubits": [18, 17], "params": [-0.5]},
+      {"id": "CXPow", "qubits": [20, 19], "params": [-0.5]}, {"id": "CXPow", "qubits": [22, 21], "params": [-0.5]},
+      {"id": "CXPow", "qubits": [24, 23], "params": [-0.5]}, {"id": "CXPow", "qubits": [26, 25], "params": [-0.5]},
+      {"id": "CXPow", "qubits": [28, 27], "params": [-0.5]}, {"id": "CXPow", "qubits": [30, 29], "params": [-0.5]}
+    ],
+    [
+      {"id": "ZPow", "qubits": [2], "params": [0.25]}, {"id": "ZPow", "qubits": [4], "params": [0.25]},
+      {"id": "ZPow", "qubits": [6], "params": [0.25]}, {"id": "ZPow", "qubits": [8], "params": [0.25]},
+      {"id": "ZPow", "qubits": [10], "params": [0.25]}, {"id": "ZPow", "qubits": [12], "params": [0.25]},
+      {"id": "ZPow", "qubits": [14], "params": [0.25]}, {"id": "ZPow", "qubits": [18], "params": [0.25]},
+      {"id": "ZPow", "qubits": [20], "params": [0.25]}, {"id": "ZPow", "qubits": [22], "params": [0.25]},
+      {"id": "ZPow", "qubits": [24], "params": [0.25]}, {"id": "ZPow", "qubits": [26], "params": [0.25]},
+      {"id": "ZPow", "qubits": [28], "params": [0.25]}, {"id": "ZPow", "qubits": [30], "params": [0.25]}
+    ],
+    [
+      {"id": "CX", "qubits": [1, 2]}, {"id": "CX", "qubits": [3, 4]},
+      {"id": "CX", "qubits": [5, 6]}, {"id": "CX", "qubits": [7, 8]},
+      {"id": "CX", "qubits": [9, 10]}, {"id": "CX", "qubits": [11, 12]},
+      {"id": "CX", "qubits": [13, 14]}, {"id": "CX", "qubits": [17, 18]},
+      {"id": "CX", "qubits": [19, 20]}, {"id": "CX", "qubits": [21, 22]},
+      {"id": "CX", "qubits": [23, 24]}, {"id": "CX", "qubits": [25, 26]},
+      {"id": "CX", "qubits": [27, 28]}, {"id": "CX", "qubits": [29, 30]}
+    ]
+  ]
+}
