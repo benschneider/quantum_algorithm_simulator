@@ -69,6 +69,8 @@ pub enum Message {
     ToggleAboutWindow,
     ToggleTutorialWindow,
     SelectTimestep(usize),
+    /// Read a circuit checkpoint without opening or closing the Results window.
+    ReadInspectorStep(usize),
     InspectLayoutSite {
         wire: usize,
         step: usize,

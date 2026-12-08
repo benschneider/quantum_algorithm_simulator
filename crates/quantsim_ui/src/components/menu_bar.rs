@@ -108,6 +108,10 @@ fn template_picker(ui: &mut egui::Ui, state: &mut AppState, messages: &mut Vec<M
             ui.collapsing(category, |ui| {
                 for file in files {
                     let label = match file.as_str() {
+                        "error_correction_lattice_surgery.json" => {
+                            "Lattice surgery (two logical qubits)".into()
+                        }
+                        "error_correction_steane.json" => "Steane code (7 data qubits)".into(),
                         "sycamore_patch_16.json" => "Sycamore 2×8 patch".into(),
                         "ring_interferometer_8.json" => "Ring interferometer (8 qubits)".into(),
                         "tree_ghz_7.json" => "Binary tree GHZ (7 qubits)".into(),

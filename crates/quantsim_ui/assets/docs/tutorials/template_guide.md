@@ -79,4 +79,6 @@ In **plaquette z check**, four data qubits surround one ancilla, q4. This is one
 
 Step 1 flips q3. Predict when q4 will first read 1. Switch to **3D stack** and click the central ancilla at **t4**, then **t5**. The dashed links show its physical neighbors. At t5 the gold connection shows the CNOT from q3 to q4. In **Results**, q4's probability of reading 1 rises from 0% to 100% as it records odd parity.
 
-For the four repetition-code templates, open **Error correction** in this tutorial.
+For the repetition-code templates and **Steane code (7 data qubits)**, open **Error correction** in this tutorial. In the Steane example, compare the two syndrome registers after **Z checks** and **X checks** to locate a bit flip, a phase flip, or both.
+
+In **Lattice surgery (two logical qubits)**, follow the seam between the two patches. Inspect q10 at **Read logical ZZ** to see the parity they share, then step through the split to leave an encoded Bell pair.

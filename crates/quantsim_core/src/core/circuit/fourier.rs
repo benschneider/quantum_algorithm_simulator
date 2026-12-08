@@ -230,6 +230,9 @@ impl Circuit {
             },
         );
         self.steps.splice(after_step..after_step, steps);
+        if let Some(layout) = &mut self.layout {
+            layout.insert_columns(after_step, depth);
+        }
         self.sections = annotations;
         Ok(depth)
     }

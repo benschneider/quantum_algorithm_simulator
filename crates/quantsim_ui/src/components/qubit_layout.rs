@@ -1,16 +1,86 @@
 use super::site_readout::{probability_color, SiteReadout};
 use egui::{pos2, vec2, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use quantsim_core::{
-    circuit::{Circuit, QubitLayout, QubitRole},
+    circuit::{CheckRegion, Circuit, QubitLayout, QubitRole},
     core::types::Operation,
 };
 use std::collections::BTreeSet;
+
+pub(super) mod check_regions;
+
+/// An author can choose the checks to illustrate at a particular checkpoint.
+/// All uncovered steps still use the gate-derived checks.
+pub(super) fn regions_at_step<'a>(
+    layout: &'a QubitLayout,
+    inferred: &'a [CheckRegion],
+    step: usize,
+) -> &'a [CheckRegion] {
+    if inferred.is_empty()
+        || layout.check_regions.iter().any(|r| (r.start..=r.end).contains(&step))
+    {
+        &layout.check_regions
+    } else {
+        inferred
+    }
+}
+
+/// The same annotation precedence as the viewer, across the whole timeline.
+/// Arrangement runs on a click, so ordinary playback only needs regions_at_step.
+pub(super) fn arrangement_regions<'a>(
+    layout: &'a QubitLayout,
+    inferred: &'a [CheckRegion],
+) -> std::borrow::Cow<'a, [CheckRegion]> {
+    use std::borrow::Cow;
+    let authored = &layout.check_regions;
+    if authored.is_empty() {
+        return Cow::Borrowed(inferred);
+    }
+    if inferred.is_empty() {
+        return Cow::Borrowed(authored);
+    }
+    let mut ranges: Vec<_> = authored.iter().map(|r| (r.start, r.end)).collect();
+    ranges.sort_unstable();
+    let mut covered: Vec<(usize, usize)> = Vec::new();
+    for (start, end) in ranges {
+        if let Some(last) = covered
+            .last_mut()
+            .filter(|r| start <= r.1.saturating_add(1))
+        {
+            last.1 = last.1.max(end);
+        } else {
+            covered.push((start, end));
+        }
+    }
+    let mut regions = authored.clone();
+    'inferred: for r in inferred {
+        let mut start = r.start;
+        let first = covered.partition_point(|&(_, end)| end < start);
+        for &(a, b) in &covered[first..] {
+            if a > r.end {
+                break;
+            }
+            if start < a {
+                regions.push(CheckRegion {
+                    start,
+                    end: a - 1,
+                    ..r.clone()
+                });
+            }
+            if b >= r.end {
+                continue 'inferred;
+            }
+            start = b + 1;
+        }
+        regions.push(CheckRegion { start, ..r.clone() });
+    }
+    Cow::Owned(regions)
+}
 
 /// Show physical links and the operations in the selected gate column.
 pub(super) fn draw_map(
     ui: &mut Ui,
     circuit: &Circuit,
-    layout: &QubitLayout,
+    (layout, regions): (&QubitLayout, &[CheckRegion]),
     timestep: usize,
     selected: &mut Option<usize>,
     readout: SiteReadout<'_>,
@@ -25,6 +95,9 @@ pub(super) fn draw_map(
         (ui.clip_rect().height() - 155.0).max(120.0),
     );
     let has_ancillas = circuit.qubit_roles.contains(&Some(QubitRole::Ancilla));
+    if !regions.is_empty() {
+        check_regions::legend(ui, layout, regions, timestep);
+    }
     let (natural_size, centers) = map_geometry(&layout.positions, viewport, has_ancillas);
     let fit = fit_zoom(natural_size, viewport);
     let zoom = map_zoom_controls(ui, fit);
@@ -52,6 +125,11 @@ pub(super) fn draw_map(
                 .iter()
                 .map(|offset| origin + *offset * zoom)
                 .collect();
+            for region in regions {
+                if (region.start..=region.end).contains(&timestep) {
+                    check_regions::paint(ui, region, &centers, zoom);
+                }
+            }
             for &[a, b] in &layout.links {
                 let stroke = if *selected == Some(a) || *selected == Some(b) {
                     Stroke::new(3.0_f32, accent)
@@ -390,6 +468,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn arrangement_uses_the_same_checks_as_each_displayed_step() {
+        use quantsim_core::circuit::CheckBasis;
+        let region = |wire, start, end| CheckRegion {
+            basis: CheckBasis::Z,
+            wires: vec![0, wire],
+            start,
+            end,
+        };
+        let layout = QubitLayout {
+            check_regions: vec![region(1, 5, 6), region(2, 3, 5), region(3, 9, 9)],
+            ..QubitLayout::default()
+        };
+        let inferred = [region(4, 1, 12), region(5, 3, 4), region(6, 5, 8)];
+        let all = arrangement_regions(&layout, &inferred);
+        for step in 0..=13 {
+            let visible = |regions: &[CheckRegion]| -> BTreeSet<_> {
+                regions
+                    .iter()
+                    .filter(|r| (r.start..=r.end).contains(&step))
+                    .map(|r| r.wires.clone())
+                    .collect()
+            };
+            assert_eq!(
+                visible(&all),
+                visible(regions_at_step(&layout, &inferred, step))
+            );
+        }
+    }
+
+    #[test]
     fn sycamore_fits_all_sites_then_zooms_and_returns_to_fit() {
         let circuit = quantsim_core::circuits::load_template("sycamore_53").unwrap();
         let layout = circuit.layout.as_ref().unwrap();
@@ -407,7 +515,7 @@ mod tests {
                         draw_map(
                             ui,
                             &circuit,
-                            layout,
+                            (layout, &layout.check_regions),
                             0,
                             &mut selected,
                             SiteReadout::Unavailable,
@@ -506,7 +614,7 @@ mod tests {
                         draw_map(
                             ui,
                             &circuit,
-                            circuit.layout.as_ref().unwrap(),
+                            (circuit.layout.as_ref().unwrap(), &[]),
                             step,
                             &mut Some(3),
                             SiteReadout::Unavailable,
@@ -568,7 +676,7 @@ mod tests {
                         draw_map(
                             ui,
                             &circuit,
-                            layout,
+                            (layout, &layout.check_regions),
                             0,
                             &mut selected,
                             SiteReadout::Unavailable,

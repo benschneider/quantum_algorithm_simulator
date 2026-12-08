@@ -54,6 +54,7 @@ Click a numbered column to revisit a step, choose **Play** to advance every two 
 
 If a long row of wires is hard to follow, choose **Arrange by interactions** in the Circuit tab’s **Inspector** or in **Layout**.
 For **bell 256**, this brings q0 and q255 together and puts the other 254 wires in a grid.
+When parity checks share data qubits, the arrangement also uses which wires belong to each check. In **Steane**, for example, q6 belongs to all three Z checks.
 Use step 0 to arrange for the whole circuit, or select a step first to give nearby gates more weight.
 Preview the same positions in 2D or 3D, then choose **Save layout** or **Cancel**.
 Saving moves the drawing and preserves the gate order, wire identities and physical links.

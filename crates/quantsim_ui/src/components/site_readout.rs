@@ -1,6 +1,9 @@
 use crate::state::SimulationState;
 use egui::{Color32, Sense, Ui, Vec2};
-use quantsim_core::{circuit::Circuit, types::QubitPrep};
+use quantsim_core::{
+    circuit::{Circuit, QubitRole},
+    types::QubitPrep,
+};
 
 /// Computational-basis marginals for the step shown in the layout.
 #[derive(Clone, Copy)]
@@ -71,6 +74,36 @@ pub(super) fn legend(ui: &mut Ui) {
         );
         ui.label(label);
     }
+}
+
+/// Display each ancilla's marginal, even during extraction when it need not be a definite bit.
+pub(super) fn show_ancillas(ui: &mut Ui, circuit: &Circuit, readout: SiteReadout<'_>) {
+    let ancillas = circuit
+        .qubit_roles
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, role)| **role == Some(QubitRole::Ancilla));
+    let count = ancillas.clone().count();
+    if count == 0 {
+        return;
+    }
+    egui::CollapsingHeader::new("Ancilla readout")
+        .default_open(count <= 8)
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (wire, _) in ancillas {
+                    let value = match readout.probability(wire) {
+                        None => "—".to_owned(),
+                        Some(p) if p <= 1e-6 => "0".to_owned(),
+                        Some(p) if p >= 1.0 - 1e-6 => "1".to_owned(),
+                        Some(p) => format!("{:.2}%", 100.0 * p),
+                    };
+                    ui.monospace(format!("q{wire} {value}"))
+                        .on_hover_text("Probability of reading 1. Values within one part per million of 0 or 1 are shown as bits.");
+                }
+            });
+        });
 }
 
 #[cfg(test)]

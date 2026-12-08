@@ -1,6 +1,6 @@
 mod section_axis;
 
-use super::qubit_layout::{local_coordinates, site_name};
+use super::qubit_layout::{check_regions, local_coordinates, site_name};
 use super::site_readout::{probability_color, SiteReadout};
 use crate::state::ui_state::StackCamera;
 use egui::{
@@ -8,7 +8,7 @@ use egui::{
     StrokeKind, Ui, Vec2,
 };
 use quantsim_core::{
-    circuit::{Circuit, QubitLayout, QubitRole},
+    circuit::{CheckRegion, Circuit, QubitLayout, QubitRole},
     core::types::Operation,
 };
 
@@ -176,7 +176,7 @@ fn canvas_size(ui: &Ui, expanded: bool) -> Vec2 {
 pub(super) fn draw_stack(
     ui: &mut Ui,
     circuit: &Circuit,
-    layout: &QubitLayout,
+    (layout, regions): (&QubitLayout, &[CheckRegion]),
     (timestep, selected): (usize, Option<usize>),
     camera: &mut StackCamera,
     expanded: bool,
@@ -260,6 +260,20 @@ pub(super) fn draw_stack(
             );
         }
     }
+    // Use screen-space padding, as for the active qubit glyphs. This leaves a
+    // visible band even when the camera projects the entire plane onto a line.
+    for region in regions
+        .iter()
+        .filter(|r| (r.start..=r.end).contains(&active))
+    {
+        let sites = region
+            .wires
+            .iter()
+            .copied()
+            .filter(|&wire| wire < view.base.len())
+            .map(|wire| view.site(wire, active).0);
+        check_regions::paint_projected(ui, &painter, &region.basis, sites, 10.0, 0.85);
+    }
     for wire in 0..layout.positions.len() {
         let traced = selected == Some(wire);
         let stroke = if traced {
@@ -272,11 +286,20 @@ pub(super) fn draw_stack(
 
     let count = layout.positions.len();
     let crowded = count > 16;
-    let link_stroke = if crowded {
-        Stroke::new(1.3_f32, surface.lerp_to_gamma(physical, 0.52))
-    } else {
-        Stroke::new(2.7_f32, physical)
+    // Even a small register gets visually dense when adjacent slices are
+    // closer on screen than the diameter of an active site.
+    let dense_stack = crowded || (end > 0 && view.rise.abs() < 11.0);
+    let context_strength = |step: usize| {
+        if dense_stack {
+            0.23 + 0.22 / step.abs_diff(active).max(1) as f32
+        } else {
+            0.72
+        }
     };
+    let link_stroke = Stroke::new(
+        if dense_stack { 1.0_f32 } else { 1.5_f32 },
+        surface.lerp_to_gamma(physical, if dense_stack { 0.45 } else { 0.62 }),
+    );
     for &[a, b] in &layout.links {
         let line = [view.site(a, active).0, view.site(b, active).0];
         painter.extend(Shape::dashed_line(&line, link_stroke, 5.0, 3.0));
@@ -298,18 +321,19 @@ pub(super) fn draw_stack(
                     let last = last as usize;
                     if last < count {
                         let stroke = if step == active {
-                            Stroke::new(if crowded { 3.5_f32 } else { 2.2_f32 }, gate)
-                        } else if crowded {
-                            Stroke::new(1.0_f32, surface.lerp_to_gamma(gate, 0.25))
+                            Stroke::new(if dense_stack { 3.5_f32 } else { 2.2_f32 }, gate)
                         } else {
-                            Stroke::new(1.1_f32, gate.gamma_multiply(0.50))
+                            Stroke::new(
+                                1.0_f32,
+                                surface.lerp_to_gamma(gate, 0.72 * context_strength(step)),
+                            )
                         };
                         for &other in others.iter().take(count).filter(|&&w| (w as usize) < count) {
                             let line = Shape::line_segment(
                                 [view.site(last, step).0, view.site(other as usize, step).0],
                                 stroke,
                             );
-                            if crowded && step == active {
+                            if dense_stack && step == active {
                                 active_connections.push(line);
                             } else {
                                 painter.add(line);
@@ -332,7 +356,9 @@ pub(super) fn draw_stack(
     }
     // On a crowded chip paint the active bonds and their endpoints in front of
     // the other time slices. Hit testing uses the same order.
-    let foreground = |s: &Site<'_>| crowded && s.step == active && s.op.is_some();
+    let foreground = |s: &Site<'_>| {
+        dense_stack && s.step == active && (s.op.is_some() || selected == Some(s.wire))
+    };
     sites.sort_by(|a, b| {
         foreground(a)
             .cmp(&foreground(b))
@@ -360,7 +386,7 @@ pub(super) fn draw_stack(
         let r = site_radius(site, active);
         let (fill, border) = if site.step == active {
             if let Some(p) = readout.probability(site.wire) {
-                let width = if site.op.is_some() { 1.8_f32 } else { 0.8_f32 };
+                let width = if site.op.is_some() { 2.0_f32 } else { 0.8_f32 };
                 (
                     probability_color(p, visuals.dark_mode),
                     Stroke::new(width, color),
@@ -371,12 +397,7 @@ pub(super) fn draw_stack(
                 (color, Stroke::NONE)
             }
         } else {
-            let strength = match (crowded, site.op.is_some()) {
-                (true, true) => 0.38,
-                (true, false) => 0.20,
-                (false, true) => 0.8,
-                (false, false) => 0.46,
-            };
+            let strength = context_strength(site.step) * if site.op.is_some() { 1.0 } else { 0.6 };
             (surface.lerp_to_gamma(color, strength), Stroke::NONE)
         };
         let mark = Rect::from_center_size(site.pos, Vec2::splat(2.0 * r));
@@ -510,6 +531,9 @@ pub(super) fn draw_stack(
         ui.colored_label(gate, "Gold · gate");
         ui.weak("Drag to orbit");
     });
+    if !regions.is_empty() {
+        check_regions::legend(ui, layout, regions, active);
+    }
     if end > 100 {
         ui.weak(format!(
             "Showing {} slices across steps 0–{end}.",
@@ -585,7 +609,7 @@ mod tests {
                 draw_stack(
                     ui,
                     &circuit,
-                    &layout,
+                    (&layout, &layout.check_regions),
                     (502, None),
                     &mut camera,
                     false,
@@ -657,7 +681,7 @@ mod tests {
                     draw_stack(
                         ui,
                         &circuit,
-                        &layout,
+                        (&layout, &layout.check_regions),
                         (active, None),
                         &mut camera,
                         false,
@@ -711,6 +735,132 @@ mod tests {
     }
 
     #[test]
+    fn long_steane_stack_keeps_the_three_active_checks_above_fainter_context() {
+        let circuit = quantsim_core::circuits::load_template("error_correction_steane").unwrap();
+        let layout = circuit.layout.as_ref().unwrap();
+        for visuals in [egui::Visuals::light(), egui::Visuals::dark()] {
+            let background = visuals.extreme_bg_color;
+            let contrast = |color: Color32| {
+                i32::from(color.r().abs_diff(background.r()))
+                    + i32::from(color.g().abs_diff(background.g()))
+                    + i32::from(color.b().abs_diff(background.b()))
+            };
+            let ctx = egui::Context::default();
+            ctx.set_visuals(visuals);
+            let mut camera = StackCamera::default();
+            let mut plot = Rect::NOTHING;
+            let probabilities = vec![0.5; circuit.num_qubits];
+            let output = ctx.run(RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    plot = Rect::from_min_size(ui.next_widget_position(), canvas_size(ui, false));
+                    plot.min.x += (plot.width() * 0.30).min(132.0);
+                    draw_stack(
+                        ui,
+                        &circuit,
+                        (layout, &layout.check_regions),
+                        (13, Some(7)),
+                        &mut camera,
+                        false,
+                        SiteReadout::Measured(&probabilities),
+                    );
+                });
+            });
+            let view = Projection::new(layout, circuit.steps.len(), &camera, plot);
+            let square = |wire, step| {
+                let pos = view.site(wire, step).0;
+                output
+                    .shapes
+                    .iter()
+                    .enumerate()
+                    .find_map(|(i, s)| match &s.shape {
+                        Shape::Rect(r) if r.rect.center().distance(pos) < 0.01 => Some((i, r)),
+                        _ => None,
+                    })
+                    .expect("ancilla site")
+            };
+            // q7 participates in the Z checks at t9 and t12.
+            let (far_index, far) = square(7, 9);
+            let (near_index, near) = square(7, 12);
+            assert!(contrast(far.fill) < contrast(near.fill));
+            for wire in 10..=12 {
+                let (index, site) = square(wire, 13);
+                assert!(index > near_index && index > far_index);
+                assert!(site.stroke.width > 0.0);
+                assert!(contrast(site.stroke.color) > 2 * contrast(near.fill));
+            }
+        }
+    }
+
+    #[test]
+    fn check_regions_follow_the_active_slice_through_orbit_and_stay_behind_sites() {
+        let mut circuit = Circuit::new(4);
+        circuit.steps.resize(3, vec![]);
+        let layout = QubitLayout::grid(4);
+        // Supply a region separately from the authored layout, just as for a detected check.
+        let regions = [CheckRegion {
+            basis: quantsim_core::circuit::CheckBasis::Y,
+            wires: vec![0, 1, 2, 3],
+            start: 1,
+            end: 2,
+        }];
+        let ctx = egui::Context::default();
+        let green = Color32::from_rgb(100, 213, 147).gamma_multiply(0.17);
+        for (yaw, pitch) in [(0.0, 0.0), (45.0, 45.0), (-60.0, 75.0)] {
+            let mut camera = StackCamera { yaw, pitch };
+            for step in 0..=3 {
+                let mut rect = Rect::NOTHING;
+                let output = ctx.run(RawInput::default(), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        rect =
+                            Rect::from_min_size(ui.next_widget_position(), canvas_size(ui, false));
+                        draw_stack(
+                            ui,
+                            &circuit,
+                            (&layout, &regions),
+                            (step, None),
+                            &mut camera,
+                            false,
+                            SiteReadout::Unavailable,
+                        );
+                    });
+                });
+                let mut faces =
+                    output
+                        .shapes
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, s)| match &s.shape {
+                            Shape::Path(path) if path.fill == green => Some((i, path)),
+                            _ => None,
+                        });
+                if !(1..=2).contains(&step) {
+                    assert!(faces.next().is_none());
+                    continue;
+                }
+                let (face_index, face) = faces.next().unwrap();
+                assert!(
+                    faces.next().is_none(),
+                    "only the inspected layer gets a face"
+                );
+
+                let view = Projection::new(&layout, 3, &camera, rect);
+                let centers = [0, 1, 2, 3].map(|wire| view.site(wire, step).0);
+                let bounds = Rect::from_points(&face.points);
+                let expected = Rect::from_points(&centers).expand(10.0);
+                assert!(bounds.min.distance(expected.min) < 0.01);
+                assert!(bounds.max.distance(expected.max) < 0.01);
+                let later = &output.shapes[face_index + 1..];
+                assert!(later.iter().any(|s| matches!(&s.shape,
+                    Shape::Text(t) if t.galley.job.text == "Y" && bounds.expand(16.0).contains(t.pos))));
+                for p in centers {
+                    assert!(later.iter().any(|s| matches!(&s.shape,
+                        Shape::Circle(c) if c.center == p && c.radius == 5.5)));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn probability_colors_only_the_active_layer_and_preserves_gate_rings() {
         let mut circuit = Circuit::new(3);
         circuit.steps = vec![vec![Operation::new(Gate::H, vec![1], vec![])], vec![]];
@@ -727,7 +877,7 @@ mod tests {
                     draw_stack(
                         ui,
                         &circuit,
-                        &layout,
+                        (&layout, &layout.check_regions),
                         (active, None),
                         &mut camera,
                         false,
@@ -794,7 +944,7 @@ mod tests {
                         picked = draw_stack(
                             ui,
                             &circuit,
-                            &layout,
+                            (&layout, &layout.check_regions),
                             (2, Some(1)),
                             &mut camera,
                             false,

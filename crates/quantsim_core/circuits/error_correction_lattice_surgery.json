@@ -1,0 +1,45 @@
+{
+  "num_qubits": 14,
+  "qubit_roles": ["data", "data", "data", "data", "data", "data", "data", "data", "ancilla", "ancilla", "ancilla", "ancilla", "ancilla", "ancilla"],
+  "layout": {
+    "positions": [[0, 2], [2, 2], [0, 6], [2, 6], [6, 2], [8, 2], [6, 6], [8, 6], [4, 2], [4, 6], [4, 0], [2, 4], [6, 4], [4, 4]],
+    "links": [[0, 1], [0, 2], [2, 3], [4, 5], [5, 7], [6, 7], [1, 8], [4, 8], [3, 9], [6, 9], [1, 11], [3, 11], [4, 12], [6, 12], [1, 13], [3, 13], [4, 13], [6, 13]],
+    "check_regions": [
+      {"basis": "Z", "wires": [1, 4], "start": 12, "end": 13},
+      {"basis": "Z", "wires": [3, 6], "start": 12, "end": 13}
+    ]
+  },
+  "sections": [
+    {"start": 1, "end": 1, "label": "Prepare logical inputs", "description": "Prepare q0 and q4 independently in |+>. To try a definite odd parity, replace these two H gates with a single X on q4."},
+    {"start": 2, "end": 3, "label": "Encode two patches", "description": "The left square (q0–q3) and right square (q4–q7) each hold one logical qubit. Within either patch each vertical XX check and the four-site Z check has sign +1."},
+    {"start": 4, "end": 5, "label": "Merge at the seam", "description": "Read Z parity across the top boundary pair into q8 and the bottom pair into q9. These checks replace the separate X checks along the facing edges."},
+    {"start": 6, "end": 11, "label": "Check merged patch", "description": "q13 checks X on all four seam sites together. At the end q13 reads 0 (+1). The two squares now share one encoded degree of freedom for each seam outcome."},
+    {"start": 12, "end": 13, "label": "Read logical ZZ", "description": "q10 holds q8 XOR q9. Zero means the logical Z values agree, one means they differ. Both outcomes have probability 1/2 for the two |+> inputs."},
+    {"start": 14, "end": 17, "label": "Split the patches", "description": "Restore the two separate boundary XX checks. Their records q11 and q12 agree in every outcome because the merged four-site X check was +1."},
+    {"start": 18, "end": 19, "label": "Restore patch checks", "description": "If q11 is one, apply Z on q1 and q4 to restore both boundary signs. The two patches are separate again. For the default inputs q10 distinguishes the even and odd logical Bell states."},
+    {"start": 20, "end": 21, "label": "Align Bell outcomes", "description": "An odd record on q10 controls a logical X across the top row of the right patch. For the default inputs every outcome now gives (|00> + |11>)/sqrt(2) on the encoded pair. q10 keeps the original parity."}
+  ],
+  "steps": [
+    [{"id": "H", "qubits": [0]}, {"id": "H", "qubits": [4]}],
+    [{"id": "CX", "qubits": [0, 1]}, {"id": "CX", "qubits": [4, 5]}, {"id": "H", "qubits": [2]}, {"id": "H", "qubits": [3]}, {"id": "H", "qubits": [6]}, {"id": "H", "qubits": [7]}],
+    [{"id": "CX", "qubits": [2, 0]}, {"id": "CX", "qubits": [3, 1]}, {"id": "CX", "qubits": [6, 4]}, {"id": "CX", "qubits": [7, 5]}],
+    [{"id": "CX", "qubits": [1, 8]}, {"id": "CX", "qubits": [3, 9]}],
+    [{"id": "CX", "qubits": [4, 8]}, {"id": "CX", "qubits": [6, 9]}],
+    [{"id": "H", "qubits": [13]}],
+    [{"id": "CX", "qubits": [13, 1]}],
+    [{"id": "CX", "qubits": [13, 3]}],
+    [{"id": "CX", "qubits": [13, 6]}],
+    [{"id": "CX", "qubits": [13, 4]}],
+    [{"id": "H", "qubits": [13]}],
+    [{"id": "CX", "qubits": [8, 10]}],
+    [{"id": "CX", "qubits": [9, 10]}],
+    [{"id": "H", "qubits": [11]}, {"id": "H", "qubits": [12]}],
+    [{"id": "CX", "qubits": [11, 1]}, {"id": "CX", "qubits": [12, 4]}],
+    [{"id": "CX", "qubits": [11, 3]}, {"id": "CX", "qubits": [12, 6]}],
+    [{"id": "H", "qubits": [11]}, {"id": "H", "qubits": [12]}],
+    [{"id": "CZ", "qubits": [11, 1]}],
+    [{"id": "CZ", "qubits": [11, 4]}],
+    [{"id": "CX", "qubits": [10, 4]}],
+    [{"id": "CX", "qubits": [10, 5]}]
+  ]
+}

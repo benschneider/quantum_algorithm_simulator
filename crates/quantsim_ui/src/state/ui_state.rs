@@ -60,6 +60,7 @@ pub enum CentralPanelTab {
 pub enum LayoutView {
     Plane,
     Stack,
+    Follow,
     Orbitals,
 }
 

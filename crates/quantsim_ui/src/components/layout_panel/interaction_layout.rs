@@ -1,12 +1,19 @@
 //! A display-only embedding of the circuit's gate interactions.
-use quantsim_core::circuit::Circuit;
+mod shared_checks;
+
+use quantsim_core::circuit::{CheckRegion, Circuit};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 type Site = [i64; 2];
 type Neighbors = Vec<(usize, u64)>;
 
-pub(super) fn positions(circuit: &Circuit, step: usize) -> Vec<Site> {
+pub(super) fn positions(
+    circuit: &Circuit,
+    step: usize,
+    checks: &[CheckRegion],
+    links: &[[usize; 2]],
+) -> Vec<Site> {
     let mut edges = BTreeMap::new();
     for (t, column) in circuit.steps.iter().enumerate() {
         let weight = if step == 0 {
@@ -28,6 +35,13 @@ pub(super) fn positions(circuit: &Circuit, step: usize) -> Vec<Site> {
         }
     }
     let n = circuit.num_qubits;
+    let supports = shared_checks::Supports::new(circuit, checks, links);
+    // An authored support can also connect sites without a direct gate between them.
+    for support in &supports.groups {
+        for &q in &support[1..] {
+            edges.entry((support[0], q)).or_insert(1);
+        }
+    }
     let mut graph = vec![Neighbors::new(); n];
     for ((a, b), w) in edges {
         graph[a].push((b, w));
@@ -61,7 +75,9 @@ pub(super) fn positions(circuit: &Circuit, step: usize) -> Vec<Site> {
             }
             cursor += 1;
         }
-        arrange_component(&graph, &wires, &mut sites);
+        if !supports.arrange(circuit, &graph, &wires, &mut sites) {
+            arrange_component(&graph, &wires, &mut sites);
+        }
         let (mut lo, mut hi) = ([i64::MAX; 2], [i64::MIN; 2]);
         for &q in &wires {
             for axis in 0..2 {
@@ -242,7 +258,7 @@ mod tests {
     #[test]
     fn bell_endpoints_are_adjacent_and_idle_wires_form_a_separate_grid() {
         let c = circuit(256, &[(0, 255)]);
-        let p = positions(&c, 0);
+        let p = positions(&c, 0, &[], &[]);
         assert_eq!(distance(&p, 0, 255), 1);
         assert!(p[1..255].iter().all(|v| v[1] > p[0][1]));
         assert!(p.iter().all(|v| v[0] < 16 && v[1] < 20));
@@ -252,12 +268,12 @@ mod tests {
     #[test]
     fn cycle_and_hub_keep_their_symmetry() {
         let cycle = circuit(4, &[(0, 3), (3, 1), (1, 2), (2, 0)]);
-        let p = positions(&cycle, 0);
+        let p = positions(&cycle, 0, &[], &[]);
         for (a, b) in [(0, 3), (3, 1), (1, 2), (2, 0)] {
             assert_eq!(distance(&p, a, b), distance(&p, 0, 3));
         }
         let star = circuit(5, &[(0, 1), (0, 2), (0, 3), (0, 4)]);
-        let p = positions(&star, 0);
+        let p = positions(&star, 0, &[], &[]);
         assert!((1..5).all(|i| distance(&p, 0, i) == distance(&p, 0, 1)));
         assert_eq!(p[1][0] + p[3][0], 2 * p[0][0]);
         assert_eq!(p[1][1] + p[3][1], 2 * p[0][1]);
@@ -266,12 +282,12 @@ mod tests {
     #[test]
     fn recent_or_repeated_partners_take_nearer_positions_in_a_mixed_graph() {
         let mut c = circuit(7, &[(0, 1), (0, 2), (0, 3), (0, 4), (1, 2), (0, 5), (0, 6)]);
-        let global = positions(&c, 0);
-        let recent = positions(&c, 7);
+        let global = positions(&c, 0, &[], &[]);
+        let recent = positions(&c, 7, &[], &[]);
         assert!(distance(&recent, 0, 6) < distance(&global, 0, 6));
-        assert_eq!(recent, positions(&c, 7));
+        assert_eq!(recent, positions(&c, 7, &[], &[]));
         c.steps.push(c.steps.last().unwrap().clone());
-        assert!(distance(&positions(&c, 0), 0, 6) < distance(&global, 0, 6));
+        assert!(distance(&positions(&c, 0, &[], &[]), 0, 6) < distance(&global, 0, 6));
     }
 
     #[test]
@@ -282,7 +298,7 @@ mod tests {
             (0..257).collect(),
             vec![],
         )]);
-        let p = positions(&c, 0);
+        let p = positions(&c, 0, &[], &[]);
         let hub = p[256];
         for pair in p[..256].chunks_exact(2) {
             assert_eq!(pair[0][0] + pair[1][0], 2 * hub[0]);
@@ -300,7 +316,7 @@ mod tests {
             (64..1000).collect(),
             vec![],
         )]);
-        let p = positions(&c, 1);
+        let p = positions(&c, 1, &[], &[]);
         assert_eq!(p.iter().collect::<BTreeSet<_>>().len(), 1024);
     }
 }

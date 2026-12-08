@@ -1,4 +1,4 @@
-use quantsim_core::core::circuit::Circuit;
+use quantsim_core::core::circuit::{CheckRegion, Circuit};
 use smallvec::smallvec;
 use nalgebra::{Complex, DMatrix};
 use quantsim_core::core::types::{Gate, GateMatrix};
@@ -13,6 +13,8 @@ use quantsim_core::core::types::{Gate, GateMatrix};
 #[derive(Debug)]
 pub struct CircuitState {
     pub circuit: Circuit,
+    /// Derived drawing data, shared by both layout views until a circuit edit.
+    pub(crate) inferred_check_regions: Option<Vec<CheckRegion>>,
     pub num_qubits: usize,
     pub num_timesteps: usize,
     /// Copied into each new Custom operation so its circuit JSON is self-contained.
@@ -214,6 +216,7 @@ impl Default for CircuitState {
             num_timesteps,
             palette_custom_matrix: DMatrix::identity(2, 2),
             wide_buffer_estimate: None,
+            inferred_check_regions: None,
         }
     }
 }

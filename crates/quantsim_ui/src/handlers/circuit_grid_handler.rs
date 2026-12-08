@@ -25,6 +25,11 @@ pub fn handle_circuit_grid_message(
             state.circuit_state.num_timesteps = state.circuit_state.circuit.steps.len();
             super::simulation_handler::invalidate_edited_gate(state, after_step);
             let ui = &mut state.ui_state;
+            if let (Some(draft), Some(layout)) =
+                (&mut ui.layout_draft, &state.circuit_state.circuit.layout)
+            {
+                draft.check_regions.clone_from(&layout.check_regions);
+            }
             if ui.current_timestep > after_step {
                 ui.current_timestep += added;
             }
@@ -66,7 +71,7 @@ pub fn handle_circuit_grid_message(
         }
         Message::SelectGateForEditing(row, col) => {
             if state.ui_state.experiment.is_some() && state.ui_state.current_timestep != col + 1 {
-                super::simulation_handler::refresh_experiment_step(state, col + 1);
+                super::simulation_handler::read_step_in_place(state, col + 1);
             }
             state.ui_state.selected_gate_for_editing = Some((row, col));
             state.ui_state.placement_mode = crate::state::ui_state::PlacementMode::Idle;

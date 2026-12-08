@@ -116,6 +116,7 @@ impl Graph {
         circuit.layout = Some(QubitLayout {
             positions: self.positions().to_vec(),
             links: self.edges().map(|(a, b)| [a, b]).collect(),
+            ..QubitLayout::default()
         });
         circuit.steps.push(
             (0..self.vertices() as u32)

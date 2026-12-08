@@ -26,16 +26,19 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
         Message::RunSimulation
             | Message::SetGroupedBufferLimit(_)
             | Message::SelectTimestep(_)
+            | Message::ReadInspectorStep(_)
             | Message::InspectLayoutSite { .. }
             | Message::SimulationResultsPageChanged(_)
             | Message::TogglePlayback(_)
     ) {
         state.circuit_state.wide_buffer_estimate = None;
+        state.circuit_state.inferred_check_regions = None;
     }
     if matches!(
         message,
         Message::RunSimulation
             | Message::SelectTimestep(_)
+            | Message::ReadInspectorStep(_)
             | Message::InspectLayoutSite { .. }
             | Message::LoadTemplate(_)
             | Message::ChangeQubits(_)
@@ -64,6 +67,7 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
                 state.simulation_state = Default::default();
             }
         }
+        Message::ReadInspectorStep(step) => simulation_handler::read_step_in_place(state, step),
         Message::TogglePlayback(now) => playback::toggle(state, now),
         Message::NewCircuit => new_circuit_handler::new_circuit_handler(state),
         Message::LoadTemplate(_)

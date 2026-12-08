@@ -10,12 +10,12 @@ pub(super) fn invalidate_edited_gate(state: &mut AppState, column: usize) {
         state.simulation_state = Default::default();
         if state.ui_state.experiment.is_some() {
             let step = state.ui_state.current_timestep;
-            refresh_experiment_step(state, step);
+            read_step_in_place(state, step);
         }
     }
 }
 
-pub(super) fn refresh_experiment_step(state: &mut AppState, step: usize) {
+pub(super) fn read_step_in_place(state: &mut AppState, step: usize) {
     let was_open = state.ui_state.show_results_window;
     handle_simulation_message(state, Message::SelectTimestep(step), &mut []);
     state.ui_state.show_results_window = was_open;

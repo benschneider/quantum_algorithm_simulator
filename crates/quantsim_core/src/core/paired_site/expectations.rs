@@ -8,7 +8,7 @@ pub use action::LocalPauliAction;
 
 type Matrix = DMatrix<Complex64>;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Pauli {
     X,
     Y,

@@ -11,9 +11,10 @@ mod batch;
 pub use batch::evaluate_batch;
 pub(crate) use batch::map_with_workspace;
 mod layout;
+mod infer_checks;
 mod sections;
 pub use fourier::forward_qft_steps;
-pub use layout::QubitLayout;
+pub use layout::{CheckBasis, CheckRegion, QubitLayout};
 pub use sections::CircuitSection;
 
 use super::engine::QuantumState;
@@ -286,7 +287,7 @@ impl Circuit {
         data.sections.sort_unstable_by_key(|section| section.start);
         sections::validate_sorted_sections(data.sections.iter(), data.steps.len())?;
         if let Some(layout) = &data.layout {
-            layout.validate(data.num_qubits)?;
+            layout.validate_for_circuit(data.num_qubits, data.steps.len())?;
         }
         resize_wire_metadata(
             data.num_qubits,

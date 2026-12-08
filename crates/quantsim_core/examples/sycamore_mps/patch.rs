@@ -51,7 +51,11 @@ pub fn circuit(rounds: usize) -> Result<Circuit, Box<dyn std::error::Error>> {
     if positions != expected_positions || links.len() != 22 {
         return Err("Expected a connected 2×8 patch in chip row order".into());
     }
-    let layout = QubitLayout { positions, links };
+    let layout = QubitLayout {
+        positions,
+        links,
+        ..QubitLayout::default()
+    };
     let mut circuit = Circuit::new(WIRES);
     let mut rng = StdRng::seed_from_u64(SEED);
     for round in 1..=rounds {

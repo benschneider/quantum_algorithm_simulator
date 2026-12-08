@@ -81,6 +81,13 @@ fn resize_steps(state: &mut AppState, count: usize) {
     let circuit = &mut state.circuit_state.circuit;
     circuit.steps.resize(count, Vec::new());
     circuit.trim_sections();
+    for layout in circuit
+        .layout
+        .iter_mut()
+        .chain(&mut state.ui_state.layout_draft)
+    {
+        layout.trim_check_regions(count);
+    }
     if state.ui_state.current_timestep > count {
         state.ui_state.current_timestep = count;
         state.simulation_state = Default::default();

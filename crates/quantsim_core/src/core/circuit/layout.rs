@@ -1,13 +1,27 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
+pub use crate::core::paired_site::Pauli as CheckBasis;
+
+/// A diagram annotation for a same-basis Pauli check on the listed wires.
+/// Both ends of the one-based gate-column interval are included.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckRegion {
+    pub basis: CheckBasis,
+    pub wires: Vec<usize>,
+    pub start: usize,
+    pub end: usize,
+}
+
 /// Physical sites in wire order and undirected connections between wire indices.
 /// These annotations describe the drawing independently of the simulated gates.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QubitLayout {
     pub positions: Vec<[i64; 2]>,
     #[serde(default)]
     pub links: Vec<[usize; 2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub check_regions: Vec<CheckRegion>,
 }
 
 impl QubitLayout {
@@ -15,7 +29,7 @@ impl QubitLayout {
     pub fn wire_order(count: usize) -> Self {
         Self {
             positions: (0..count).map(|wire| [wire as i64, 0]).collect(),
-            links: Vec::new(),
+            ..Self::default()
         }
     }
 
@@ -40,7 +54,11 @@ impl QubitLayout {
                 links.push([wire - columns, wire]);
             }
         }
-        Self { positions, links }
+        Self {
+            positions,
+            links,
+            ..Self::default()
+        }
     }
 
     pub fn ring(count: usize) -> Self {
@@ -60,10 +78,18 @@ impl QubitLayout {
             })
             .collect();
         let links = (0..count).map(|wire| [wire, (wire + 1) % count]).collect();
-        Self { positions, links }
+        Self {
+            positions,
+            links,
+            ..Self::default()
+        }
     }
 
     pub fn validate(&self, count: usize) -> Result<(), String> {
+        self.validate_for_circuit(count, usize::MAX)
+    }
+
+    pub fn validate_for_circuit(&self, count: usize, steps: usize) -> Result<(), String> {
         if self.positions.len() != count {
             return Err(format!(
                 "Qubit layout needs one position per wire. Expected {count}, found {}.",
@@ -94,6 +120,25 @@ impl QubitLayout {
                 ));
             }
         }
+        for region in &self.check_regions {
+            if region.start == 0 || region.start > region.end || region.end > steps {
+                return Err(format!(
+                    "Invalid check region steps {}–{}.",
+                    region.start, region.end
+                ));
+            }
+            if region.wires.is_empty() {
+                return Err("A check region needs at least one wire.".into());
+            }
+            let mut seen = HashSet::new();
+            for &wire in &region.wires {
+                if wire >= count || !seen.insert(wire) {
+                    return Err(format!(
+                        "Check region wire q{wire} is outside the register or repeated."
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -102,6 +147,8 @@ impl QubitLayout {
         if count <= self.positions.len() {
             self.positions.truncate(count);
             self.links.retain(|&[a, b]| a < count && b < count);
+            self.check_regions
+                .retain(|r| r.wires.iter().all(|&q| q < count));
             return;
         }
         let occupied: HashSet<_> = self.positions.iter().copied().collect();
@@ -110,6 +157,32 @@ impl QubitLayout {
             .filter(|position| !occupied.contains(position));
         self.positions
             .extend(free_sites.take(count - self.positions.len()));
+    }
+
+    /// Shorten or remove annotations whose gate columns have been removed.
+    pub fn trim_check_regions(&mut self, steps: usize) {
+        self.check_regions.retain_mut(|region| {
+            region.end = region.end.min(steps);
+            region.start <= region.end
+        });
+    }
+
+    /// Leave newly inserted gates outside any previously authored check.
+    pub(super) fn insert_columns(&mut self, after: usize, count: usize) {
+        let mut tails = Vec::new();
+        for region in &mut self.check_regions {
+            if region.start > after {
+                region.start += count;
+                region.end += count;
+            } else if region.end > after {
+                let mut tail = region.clone();
+                tail.start = after + count + 1;
+                tail.end += count;
+                tails.push(tail);
+                region.end = after;
+            }
+        }
+        self.check_regions.extend(tails);
     }
 }
 
@@ -158,7 +231,7 @@ mod tests {
         let expected = circuit.run(&options).final_state_vector.unwrap();
         let layout = QubitLayout {
             positions: vec![[-1, 2], [4, 7]],
-            links: vec![],
+            ..QubitLayout::default()
         };
         circuit.layout = Some(layout.clone());
         let saved = serde_json::to_value(CircuitData::from(circuit)).unwrap();
@@ -203,10 +276,69 @@ mod tests {
     }
 
     #[test]
+    fn check_regions_round_trip_and_follow_their_wires_and_columns() {
+        let regions = json!([
+            {"basis":"Y","wires":[0,1],"start":1,"end":3},
+            {"basis":"Z","wires":[2],"start":3,"end":3}
+        ]);
+        let data = json!({"num_qubits":3,"steps":[[],[],[]],
+            "layout":{"positions":[[0,0],[1,0],[2,0]],"check_regions":regions}});
+        let mut circuit = Circuit::new(1);
+        circuit
+            .update_from_data(serde_json::from_value(data).unwrap())
+            .unwrap();
+        let saved = serde_json::to_value(CircuitData::from(circuit.clone())).unwrap();
+        assert_eq!(saved["layout"]["check_regions"], regions);
+
+        let added = circuit.insert_qft(1, 0, 2).unwrap();
+        let layout = circuit.layout.as_mut().unwrap();
+        let active = |step| {
+            layout
+                .check_regions
+                .iter()
+                .filter(|r| r.start <= step && step <= r.end)
+                .count()
+        };
+        assert_eq!(active(1), 1);
+        assert!((2..=1 + added).all(|s| active(s) == 0));
+        assert_eq!(active(added + 3), 2);
+        layout.resize(2);
+        layout.trim_check_regions(added + 2);
+        assert_eq!(layout.check_regions.len(), 2);
+        assert!(layout
+            .check_regions
+            .iter()
+            .all(|r| r.wires == [0, 1] && r.end <= added + 2));
+        layout.trim_check_regions(0);
+        assert!(layout.check_regions.is_empty());
+    }
+
+    #[test]
+    fn invalid_check_regions_leave_the_loaded_circuit_intact() {
+        let mut circuit = Circuit::new(1);
+        for (wires, start, end) in [
+            (vec![], 1, 1),
+            (vec![1, 1], 1, 1),
+            (vec![2], 1, 1),
+            (vec![0], 0, 1),
+            (vec![0], 2, 1),
+            (vec![0], 1, 2),
+        ] {
+            let data = json!({"num_qubits":2,"steps":[[]],"layout":{"positions":[[0,0],[1,0]],
+                "check_regions":[{"basis":"X","wires":wires,"start":start,"end":end}]}});
+            assert!(circuit
+                .update_from_data(serde_json::from_value(data).unwrap())
+                .is_err());
+            assert_eq!(circuit.num_qubits, 1);
+        }
+    }
+
+    #[test]
     fn resizing_retains_wire_identity_and_adds_unconnected_sites() {
         let mut layout = QubitLayout {
             positions: vec![[1, 0], [i64::MAX, 0], [-1, 0]],
             links: vec![[0, 1], [1, 2]],
+            ..QubitLayout::default()
         };
         layout.resize(2);
         assert_eq!(layout.positions, [[1, 0], [i64::MAX, 0]]);
