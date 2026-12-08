@@ -209,9 +209,8 @@ pub(super) fn draw_stack(
     if !circuit.sections.is_empty() {
         plot.min.x += (rect.width() * 0.30).min(132.0);
     }
-    let nav_id = response
-        .id
-        .with(("stack_navigation", circuit.num_qubits, end));
+    // Section descriptions and readout controls change the preceding widget count while stepping.
+    let nav_id = egui::Id::new(("stack_navigation", circuit.num_qubits, end));
     let mut nav = ui
         .data(|data| data.get_temp::<Navigation>(nav_id))
         .unwrap_or_default();
@@ -952,6 +951,7 @@ mod tests {
         let layout = QubitLayout::line(3);
         let mut camera = StackCamera::default();
         let mut canvas = Rect::NOTHING;
+        let section_description = std::cell::Cell::new(false);
         let mut frame = |events| {
             let mut picked = None;
             let output = ctx.run(
@@ -962,6 +962,9 @@ mod tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
+                        if section_description.get() {
+                            ui.label("Read the interference");
+                        }
                         canvas =
                             Rect::from_min_size(ui.next_widget_position(), canvas_size(ui, false));
                         picked = draw_stack(
@@ -1034,6 +1037,8 @@ mod tests {
         assert!(
             (pinched[0].distance(pinched[1]) / before[0].distance(before[1]) - 2.0).abs() < 1e-4
         );
+        section_description.set(true);
+        label(&frame(vec![]).1, "200%");
     }
 
     #[test]
