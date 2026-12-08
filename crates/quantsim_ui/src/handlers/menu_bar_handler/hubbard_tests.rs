@@ -2,35 +2,82 @@ use crate::{messages::Message, QCSimApp};
 use nalgebra::Complex;
 use quantsim_core::circuit::Circuit;
 
+// At a pulse boundary the two spins have equal site occupations. The first CX
+// inside a hopping block puts the right wire into odd-parity coordinates.
+fn expected_wire_one(step: usize, wire: usize) -> f64 {
+    let site = wire % 16;
+    let (left, right) = match step {
+        0 => (0., 0.),
+        1 => (1., 0.),
+        2 => (1., 1.),
+        3 | 4 | 7 => (0.5, 1.),
+        5 | 6 => (0.5, 0.5),
+        8 | 9 => (0.25, 1.),
+        10 => (0.25, 0.75),
+        11..=14 => {
+            // End sites are outside the final pulse. On an interior link the
+            // independent occupations before the pulse are 3/4 (odd site)
+            // and 1/4 (even site), giving odd parity 5/8. The balanced hop
+            // averages these occupations because the dimers share no coherence.
+            return match (site, step) {
+                (0, _) => 0.25,
+                (15, _) => 0.75,
+                (_, 14) => 0.5,
+                _ if site % 2 == 0 => 0.625,
+                (_, 11) => 0.75,
+                _ => 0.5,
+            };
+        }
+        _ => unreachable!(),
+    };
+    if site % 2 == 0 {
+        left
+    } else {
+        right
+    }
+}
+
 #[test]
-fn hubbard_template_shows_the_repulsion_signal_then_skips_the_joined_chain() {
+fn hubbard_template_reads_all_steps_at_default_and_large_budgets() {
     let mut app = QCSimApp::default();
     app.handle_message(Message::LoadTemplate("hubbard_dimer_quench.json".into()));
     assert_eq!(app.state.ui_state.active_walkthrough_budget(), Some(1024));
-    for step in [1, 5, 6, 10, 11, 14] {
-        app.handle_message(Message::SelectTimestep(step));
-        assert_eq!(app.state.ui_state.error_message, None);
-        let trace = app.state.simulation_state.walkthrough.as_ref().unwrap();
-        assert_eq!(trace.wire_one.len(), 32);
-        if step > 10 {
-            assert_eq!(trace.first_skipped_step, Some(11));
-            assert_eq!(trace.required_bytes, Some(128_u64 << 30));
-            assert!(trace.wire_one.iter().all(Option::is_none));
-        } else {
+    for kib in [1024, 10 * 1024 * 1024, 8, 1] {
+        app.handle_message(Message::SetWalkthroughBudgetKiB(Some(kib)));
+        for step in 0..=14 {
+            app.handle_message(Message::SelectTimestep(step));
+            assert_eq!(app.state.ui_state.error_message, None);
+            let trace = app.state.simulation_state.walkthrough.as_ref().unwrap();
+            assert_eq!(trace.wire_one.len(), 32);
+            let known = trace.wire_one.iter().flatten().count();
+            if step >= 11 {
+                assert_eq!(trace.required_bytes, Some(8 * 1024));
+                assert_eq!(trace.cone_wires, known);
+            }
+            if kib == 1 && step >= 11 {
+                assert_eq!(known, 4);
+                for q in [0, 15, 16, 31] {
+                    assert!(
+                        trace.wire_one[q].is_some(),
+                        "missing endpoint q{q} at step {step}"
+                    );
+                }
+            } else {
+                assert_eq!(known, 32, "missing readouts at step {step} under {kib} KiB");
+                assert_eq!(trace.first_skipped_step, None);
+            }
             for (wire, &value) in trace.wire_one.iter().enumerate() {
-                let left = match step {
-                    1 => 1.,
-                    10 => 0.25,
-                    _ => 0.5,
-                };
-                let expected = if wire % 2 == 0 { left } else { 1. - left };
-                assert!(
-                    (value.unwrap() - expected).abs() < 2e-6,
-                    "step {step}, q{wire}"
-                );
+                if let Some(p) = value {
+                    let expected = expected_wire_one(step, wire);
+                    assert!(
+                        (p - expected).abs() < 2e-6,
+                        "step {step}, q{wire}: {p} vs {expected}"
+                    );
+                }
             }
         }
     }
+    app.handle_message(Message::SetWalkthroughBudgetKiB(Some(1024)));
     for wire in [0, 1] {
         app.handle_message(Message::DeleteGate(wire, 5));
     }
@@ -61,7 +108,27 @@ fn hubbard_pulses_match_four_site_occupation_basis_evolution() {
 
     let mut psi = [Complex::<f64>::default(); 256];
     psi[0b0101_0101] = 1.0.into();
-    for step in [1, 5, 6, 10, 14] {
+    for step in 0..=14 {
+        let result = small.run_prefix(step, &Default::default());
+        assert!(result.diagnostics.is_empty());
+        for wire in 0..8 {
+            let site = wire % 4;
+            let full_wire = if site == 3 { 15 } else { site } + (wire / 4) * 16;
+            let p: f64 = result
+                .final_probabilities
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| index & (1 << wire) != 0)
+                .map(|(_, &p)| f64::from(p))
+                .sum();
+            assert!(
+                (p - expected_wire_one(step, full_wire)).abs() < 2e-6,
+                "step {step}, q{wire}"
+            );
+        }
+        if !matches!(step, 1 | 5 | 6 | 10 | 14) {
+            continue;
+        }
         if step == 6 {
             // exp(-i U dt n_up n_down) at each occupied pair.
             for (s, amplitude) in psi.iter_mut().enumerate() {
@@ -85,8 +152,6 @@ fn hubbard_pulses_match_four_site_occupation_basis_evolution() {
                 }
             }
         }
-        let result = small.run_prefix(step, &Default::default());
-        assert!(result.diagnostics.is_empty());
         for (s, (actual, expected)) in result
             .final_state_vector
             .unwrap()

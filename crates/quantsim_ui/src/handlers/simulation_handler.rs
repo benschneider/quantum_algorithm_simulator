@@ -1,5 +1,6 @@
 mod budget_walkthrough;
 
+use crate::state::circuit_state::StepMarker;
 use crate::{
     messages::Message,
     state::{AppState, CircuitState, SimulationState},
@@ -19,10 +20,10 @@ pub(super) fn refresh_walkthrough_steps(state: &mut AppState) {
     let circuit = &editor.circuit;
     if budget_walkthrough::can_preview(circuit, circuit.steps.len()) {
         for step in 1..=circuit.steps.len() {
-            if let Ok(Some(mark)) =
+            if let Ok(Some((availability, required_bytes))) =
                 budget_walkthrough::step_availability(circuit, step, kib.saturating_mul(1024))
             {
-                editor.walkthrough_steps.insert(step, mark);
+                editor.walkthrough_steps.insert(step, StepMarker { availability, required_bytes });
             }
         }
     }
@@ -37,7 +38,7 @@ pub(super) fn refresh_walkthrough_steps(state: &mut AppState) {
 }
 
 fn update_step_marker(
-    marks: &mut std::collections::BTreeMap<usize, crate::state::simulation_state::StepAvailability>,
+    marks: &mut std::collections::BTreeMap<usize, StepMarker>,
     step: usize,
     readout: &crate::state::simulation_state::WalkthroughReadout,
 ) {
@@ -48,10 +49,13 @@ fn update_step_marker(
     } else {
         marks.insert(
             step,
-            if unknown == readout.wire_one.len() {
-                StepAvailability::Unavailable
-            } else {
-                StepAvailability::Partial
+            StepMarker {
+                availability: if unknown == readout.wire_one.len() {
+                    StepAvailability::Unavailable
+                } else {
+                    StepAvailability::Partial
+                },
+                required_bytes: readout.required_bytes,
             },
         );
     }

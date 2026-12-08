@@ -157,7 +157,11 @@ pub(super) fn walkthrough_workspace(ui: &mut egui::Ui, walk: &WalkthroughReadout
         "Peak workspace estimate"
     };
     ui.label(format!("{label} {needed} · budget {} per group", workspace_size(walk.budget_bytes)))
-        .on_hover_text("MPS checks each allocation against the budget as its bonds grow. A skipped group shows the workspace needed for its next update. Each group reuses the same budget.");
+        .on_hover_text("Groups and single-wire calculations reuse this workspace. For missing readouts, the estimate covers the next MPS update or an available dense calculation. Total app memory also includes the circuit and display.");
+    if walk.cone_wires > 0 {
+        ui.label(format!("Wires read from backward light cones · {}", walk.cone_wires))
+            .on_hover_text("Each probability uses only earlier gates that can affect that wire.");
+    }
     if walk.mps_wires > 0 {
         ui.label(format!("Wires read with MPS · {}", walk.mps_wires));
     }
@@ -386,6 +390,7 @@ mod tests {
             budget_bytes: 128,
             required_bytes: Some(4096),
             mps_wires: 1,
+            cone_wires: 0,
         });
         for view in [
             ResultsView::Waveform,

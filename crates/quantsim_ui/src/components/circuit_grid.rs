@@ -1,4 +1,6 @@
+use super::circuit_controls::workspace_size;
 use crate::messages::Message;
+use crate::state::circuit_state::StepMarker;
 use crate::state::simulation_state::StepAvailability;
 use crate::state::ui_state::{DraggedItem, PlacementMode};
 use crate::state::AppState;
@@ -21,33 +23,89 @@ fn role_name(role: Option<QubitRole>) -> &'static str {
     }
 }
 
-/// Keep the selection fill for the current step. The border and label encode
-/// budget availability independently, including on a selected header.
-fn budget_header<'a>(
-    ui: &egui::Ui,
-    label: &str,
-    active: bool,
-    availability: Option<StepAvailability>,
-) -> egui::Button<'a> {
-    let (suffix, color) = match availability {
-        Some(StepAvailability::Unavailable) => ("?", ui.visuals().error_fg_color),
-        Some(StepAvailability::Partial) => ("*", ui.visuals().warn_fg_color),
-        None => return egui::Button::selectable(active, label.to_owned()),
+/// A collapsed column is entirely unavailable only if every constituent step is.
+fn folded_marker(
+    marks: &std::collections::BTreeMap<usize, StepMarker>,
+    start: usize,
+    end: usize,
+) -> Option<StepMarker> {
+    let mut marked = marks.range(start..=end).peekable();
+    marked.peek()?;
+    let mut unavailable = 0;
+    let mut required_bytes = Some(0_u64);
+    for (_, mark) in marked {
+        unavailable += usize::from(mark.availability == StepAvailability::Unavailable);
+        required_bytes = required_bytes.zip(mark.required_bytes).map(|(a, b)| a.max(b));
+    }
+    let availability = if unavailable == end - start + 1 {
+        StepAvailability::Unavailable
+    } else {
+        StepAvailability::Partial
     };
-    egui::Button::selectable(active, format!("{label} {suffix}"))
-        .frame_when_inactive(true)
-        .stroke(egui::Stroke::new(2.0_f32, color))
+    Some(StepMarker { availability, required_bytes })
 }
 
-fn budget_hint(mut hint: String, availability: Option<StepAvailability>, fold: bool) -> String {
-    let detail = match (availability, fold) {
-        (Some(StepAvailability::Unavailable), _) => "All wire readouts exceed the walkthrough budget.",
-        (Some(StepAvailability::Partial), false) => "Some wire readouts exceed the walkthrough budget.",
-        (Some(StepAvailability::Partial), true) => "This group contains steps with unavailable wire readouts.",
-        (None, _) => return hint,
+/// Use two lines inside the existing column so a workspace estimate does not widen the grid.
+fn step_header(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    label: &str,
+    active: bool,
+    marker: Option<StepMarker>,
+    folded: bool,
+) -> egui::Response {
+    let Some(marker) = marker else {
+        return ui.place(rect, egui::Button::selectable(active, label).frame_when_inactive(active || folded).truncate());
     };
-    hint.push('\n');
-    hint.push_str(detail);
+    let (suffix, color) = match marker.availability {
+        StepAvailability::Unavailable => ("?", ui.visuals().error_fg_color),
+        StepAvailability::Partial => ("*", ui.visuals().warn_fg_color),
+    };
+    let response = ui.place(rect, egui::Button::selectable(active, "")
+        .frame_when_inactive(true).stroke(egui::Stroke::new(2_f32, color)));
+    let text_color = ui.style().interact_selectable(&response, active).text_color();
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    let title = format!("{label} {suffix}");
+    let center = rect.center();
+    let arrow_space = if folded && label.chars().count() <= 4 && rect.width() >= 45. { 9. } else { 0. };
+    let font = egui::FontId::proportional(11.);
+    let title_width = rect.width() - arrow_space - 3.;
+    let title_center = egui::pos2(center.x + arrow_space * 0.5, center.y - 5.);
+    let galley = painter.layout_no_wrap(title, font.clone(), text_color);
+    if galley.size().x <= title_width {
+        painter.galley(title_center - galley.size() * 0.5, galley, text_color);
+    } else {
+        // Truncate the range before the status marker, keeping both endpoints in the tooltip.
+        let suffix = painter.layout_no_wrap(suffix.into(), font.clone(), text_color);
+        let mut job = egui::text::LayoutJob::simple_singleline(label.into(), font, text_color);
+        job.wrap.max_width = title_width - suffix.size().x - 2.;
+        job.wrap.max_rows = 1;
+        let galley = painter.layout_job(job);
+        let left = title_center.x - title_width * 0.5;
+        painter.galley(egui::pos2(left, title_center.y - galley.size().y * 0.5), galley, text_color);
+        painter.galley(egui::pos2(left + title_width - suffix.size().x, title_center.y - suffix.size().y * 0.5),
+                       suffix, text_color);
+    }
+    let size = marker.required_bytes.map(workspace_size).unwrap_or_else(|| "size ?".into());
+    painter.text(center + egui::vec2(0., 6.), egui::Align2::CENTER_CENTER, size,
+                 egui::FontId::proportional(9.), text_color);
+    response
+}
+
+fn budget_hint(mut hint: String, marker: Option<StepMarker>, budget_bytes: Option<u64>, fold: bool) -> String {
+    let Some(marker) = marker else { return hint };
+    let detail = match (marker.availability, fold) {
+        (StepAvailability::Unavailable, _) => "All wire readouts exceed the walkthrough budget.",
+        (StepAvailability::Partial, false) => "Some wire readouts exceed the walkthrough budget.",
+        (StepAvailability::Partial, true) => "This group contains steps with unavailable wire readouts.",
+    };
+    let scope = if fold { "Largest group workspace estimate across marked steps" }
+                else { "Largest group workspace estimate at this step" };
+    let size = marker.required_bytes.map(workspace_size).unwrap_or_else(|| "unknown".into());
+    hint.push_str(&format!("\n{detail}\n{scope}: {size}."));
+    if let Some(budget) = budget_bytes {
+        hint.push_str(&format!(" Budget per connected group: {}.", workspace_size(budget)));
+    }
     hint
 }
 
@@ -79,6 +137,7 @@ pub fn circuit_grid(
     current_timestep: usize,
 ) {
     let circuit = &state.circuit_state.circuit;
+    let budget_bytes = state.ui_state.active_walkthrough_budget().map(|kib| kib.saturating_mul(1024));
     let folds = state.circuit_state.visible_folds();
     let grid = circuit_grid::calculate_grid_layout_with_folds(
         circuit,
@@ -206,19 +265,9 @@ pub fn circuit_grid(
                     None => format!("Expand steps {range}"),
                 };
                 let label = name.filter(|name| name.starts_with('×')).unwrap_or(&range);
-                let mut flagged = state.circuit_state.walkthrough_steps.range(*start..=*end).peekable();
-                let availability = flagged.peek().is_some().then(|| {
-                    if flagged.filter(|(_, status)| **status == StepAvailability::Unavailable).count()
-                        == end - start + 1
-                    {
-                        StepAvailability::Unavailable
-                    } else {
-                        StepAvailability::Partial
-                    }
-                });
-                let hint = budget_hint(hint, availability, true);
-                let button = budget_header(ui, label, active, availability).frame_when_inactive(true).truncate();
-                let response = ui.place(*rect, button).on_hover_text(&hint);
+                let marker = folded_marker(&state.circuit_state.walkthrough_steps, *start, *end);
+                let hint = budget_hint(hint, marker, budget_bytes, true);
+                let response = step_header(ui, *rect, label, active, marker, true).on_hover_text(&hint);
                 if label.chars().count() <= 4 && rect.width() >= 45. {
                     paint_disclosure(ui, &response, egui::pos2(rect.left() + 7., rect.center().y), false);
                 }
@@ -228,10 +277,10 @@ pub fn circuit_grid(
                 }
             }
             GridCell::Timestep { rect, step } => {
-                let availability = state.circuit_state.walkthrough_steps.get(step).copied();
-                let button = budget_header(ui, &step.to_string(), *step == current_timestep, availability);
-                let hint = budget_hint(format!("Inspect all wires after step {step}"), availability, false);
-                let response = ui.place(*rect, button).on_hover_text(&hint);
+                let marker = state.circuit_state.walkthrough_steps.get(step).copied();
+                let hint = budget_hint(format!("Inspect all wires after step {step}"), marker, budget_bytes, false);
+                let response = step_header(ui, *rect, &step.to_string(), *step == current_timestep, marker, false)
+                    .on_hover_text(&hint);
                 ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(hint));
                 if response.clicked() {
                     messages.push(Message::SelectTimestep(*step));
@@ -442,7 +491,11 @@ mod budget_tests {
     use super::*;
 
     fn header_labels(ctx: &egui::Context, state: &mut AppState) -> Vec<String> {
-        let frame = ctx.run(Default::default(), |ctx| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(450., 350.))),
+            ..Default::default()
+        };
+        let frame = ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 circuit_grid(state, ui, &mut Vec::new(), 2);
             });
@@ -454,20 +507,36 @@ mod budget_tests {
     }
 
     #[test]
+    fn header_hint_names_the_estimate_scope_and_actual_budget() {
+        let mark = Some(StepMarker { availability: StepAvailability::Partial, required_bytes: Some(8192) });
+        let hint = budget_hint("Inspect all wires after step 3".into(), mark, Some(1024), false);
+        assert!(hint.contains("Largest group workspace estimate at this step: 8 KiB"));
+        assert!(hint.contains("Budget per connected group: 1 KiB"));
+        let fold = budget_hint("Expand steps 2–3".into(), mark, Some(1024), true);
+        assert!(fold.contains("Largest group workspace estimate across marked steps: 8 KiB"));
+        assert_eq!(budget_hint("Inspect".into(), None, Some(1024), false), "Inspect");
+    }
+
+    #[test]
     fn column_labels_show_unknown_partial_and_unmarked_steps_including_folds() {
         let ctx = egui::Context::default();
         let mut state = AppState::default();
         let grid = &mut state.circuit_state;
-        grid.walkthrough_steps.insert(2, StepAvailability::Unavailable);
-        grid.walkthrough_steps.insert(3, StepAvailability::Partial);
+        grid.walkthrough_steps.insert(2, StepMarker { availability: StepAvailability::Unavailable, required_bytes: Some(4096) });
+        grid.walkthrough_steps.insert(3, StepMarker { availability: StepAvailability::Partial, required_bytes: Some(8192) });
         let labels = header_labels(&ctx, &mut state);
-        for label in ["1", "2 ?", "3 *", "4"] {
+        for label in ["1", "2 ?", "4 KiB", "3 *", "8 KiB", "4"] {
             assert!(labels.iter().any(|s| s == label), "missing {label}: {labels:?}");
         }
         state.circuit_state.toggle_fold(2, 3);
-        assert!(header_labels(&ctx, &mut state).iter().any(|s| s == "2–3 *"));
-        state.circuit_state.walkthrough_steps.insert(3, StepAvailability::Unavailable);
-        assert!(header_labels(&ctx, &mut state).iter().any(|s| s == "2–3 ?"));
+        let labels = header_labels(&ctx, &mut state);
+        assert!(labels.iter().any(|s| s == "2–3 *"));
+        assert!(labels.iter().any(|s| s == "8 KiB"));
+        assert!(!labels.iter().any(|s| s == "4 KiB"));
+        state.circuit_state.walkthrough_steps.insert(3, StepMarker { availability: StepAvailability::Unavailable, required_bytes: None });
+        let labels = header_labels(&ctx, &mut state);
+        assert!(labels.iter().any(|s| s == "2–3 ?"));
+        assert!(labels.iter().any(|s| s == "size ?"));
         state.circuit_state.walkthrough_steps.clear();
         assert!(header_labels(&ctx, &mut state).iter().any(|s| s == "2–3"));
     }

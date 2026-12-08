@@ -20,6 +20,13 @@ impl CircuitFold {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StepMarker {
+    pub availability: super::simulation_state::StepAvailability,
+    /// Largest estimated workspace among the groups needed for this step.
+    pub required_bytes: Option<u64>,
+}
+
 /// The `CircuitState` struct contains all the state related to the quantum
 /// circuit itself. This includes the circuit definition, the number of qubits,
 /// and the number of timesteps.
@@ -30,7 +37,7 @@ impl CircuitFold {
 #[derive(Debug)]
 pub struct CircuitState {
     pub circuit: Circuit,
-    pub(crate) walkthrough_steps: std::collections::BTreeMap<usize, super::simulation_state::StepAvailability>,
+    pub(crate) walkthrough_steps: std::collections::BTreeMap<usize, StepMarker>,
     /// Derived drawing data, shared by both layout views until a circuit edit.
     pub(crate) inferred_check_regions: Option<Vec<CheckRegion>>,
     pub(crate) modular_block_cache: Option<(usize, Option<ModularBlock>)>,

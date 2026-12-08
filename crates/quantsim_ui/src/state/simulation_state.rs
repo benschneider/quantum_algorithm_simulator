@@ -84,6 +84,7 @@ pub(crate) struct WalkthroughReadout {
     pub required_bytes: Option<u64>,
     pub budget_bytes: u64,
     pub mps_wires: usize,
+    pub cone_wires: usize,
 }
 
 /// Joint probability of each count and its mapped residue at this one-based step.

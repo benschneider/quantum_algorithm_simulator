@@ -120,12 +120,18 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState, messages: &mut Vec<M
         if let Some(section) = circuit.section_at(step).filter(|s| !s.description.is_empty()) {
             ui.add(egui::Label::new(&section.description).wrap());
         }
-        if let Some(walk) = &state.simulation_state.walkthrough {
-            if let Some(first) = walk.first_skipped_step {
-                ui.small(format!("? · Depends on skipped work from step {first}."));
-            } else if walk.wire_one.iter().any(Option::is_none) {
-                ui.small("? · Depends on skipped work.");
-            }
+        if let Some(walk) = state.simulation_state.walkthrough.as_ref()
+            .filter(|walk| walk.wire_one.iter().any(Option::is_none))
+        {
+            let estimate = walk.required_bytes
+                .map(super::circuit_controls::workspace_size)
+                .unwrap_or_else(|| "unavailable".into());
+            let skipped = walk.first_skipped_step
+                .map(|step| format!(" · first skipped step {step}"))
+                .unwrap_or_default();
+            let marker = if walk.wire_one.iter().all(Option::is_none) { "?" } else { "*" };
+            ui.small(format!("{marker} · Step workspace estimate {estimate}{skipped}"))
+                .on_hover_text("Estimate for the step’s missing readouts. Each group reuses the same workspace.");
         }
         site_readout::show_ancillas(ui, circuit, readout);
     }

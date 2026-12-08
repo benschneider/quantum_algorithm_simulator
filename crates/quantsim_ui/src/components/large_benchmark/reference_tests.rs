@@ -123,48 +123,53 @@ fn walkthrough_compares_every_computed_wire_against_the_closed_form() {
             let required = readout
                 .required_bytes
                 .expect("published nearest-neighbor circuit");
-            let should_fit = step < 9 || kib >= 180;
+            let connected_group = step >= 9;
+            let via_cone = connected_group && kib == 1;
             assert_eq!(readout.budget_bytes, kib * 1024);
-            assert_eq!(required <= kib * 1024, should_fit, "step {step}");
+            assert!(required <= kib * 1024, "step {step}: {required} bytes");
+            assert_eq!(readout.first_skipped_step, None);
+            assert_eq!(readout.cone_wires, if via_cone { 1000 } else { 0 });
+            assert_eq!(
+                readout.mps_wires,
+                if connected_group && !via_cone {
+                    1000
+                } else {
+                    0
+                }
+            );
             if matches!(step, 0 | 1 | 4 | 9 | 11 | 15) {
                 println!(
-                    "  step {step}: {required} workspace bytes, {} MPS wires",
-                    readout.mps_wires
+                    "  step {step}: {required} workspace bytes, {} MPS wires, {} cone wires",
+                    readout.mps_wires, readout.cone_wires
                 );
             }
-            if step >= 9 {
-                assert_eq!(readout.mps_wires, if should_fit { 1000 } else { 0 });
-            }
             for (wire, p) in readout.wire_one.iter().enumerate() {
-                assert_eq!(p.is_some(), should_fit, "{kib} KiB step {step} wire {wire}");
-                if let Some(p) = p {
-                    if kib == 180 {
-                        at_180_kib.push(p.to_bits());
-                    } else if kib == 578 {
-                        assert_eq!(p.to_bits(), at_180_kib[count], "q{wire} step {step}");
-                    }
-                    let error = (p - reference(&bonds, wire, step)).abs();
+                let p = p.unwrap_or_else(|| panic!("? at {kib} KiB, q{wire}, step {step}"));
+                if kib == 180 {
+                    at_180_kib.push(p.to_bits());
+                } else if kib == 578 {
+                    assert_eq!(p.to_bits(), at_180_kib[count], "q{wire} step {step}");
+                }
+                let error = (p - reference(&bonds, wire, step)).abs();
+                assert!(
+                    error < 2e-6,
+                    "{kib} KiB, q{wire} step {step}: abs error {error}"
+                );
+                largest = largest.max(error);
+                count += 1;
+                if step >= 9 {
+                    largest_connected = largest_connected.max(error);
+                    let rounded_error = (p - reference(&editor_bonds, wire, step)).abs();
+                    largest_connected_rounded = largest_connected_rounded.max(rounded_error);
+                    let tolerance = if via_cone { 2e-6 } else { 1e-10 };
                     assert!(
-                        error < 2e-6,
-                        "{kib} KiB, q{wire} step {step}: abs error {error}"
+                        rounded_error < tolerance,
+                        "q{wire} step {step}: {rounded_error}"
                     );
-                    largest = largest.max(error);
-                    count += 1;
-                    if step >= 9 {
-                        largest_connected = largest_connected.max(error);
-                        let rounded_error = (p - reference(&editor_bonds, wire, step)).abs();
-                        largest_connected_rounded = largest_connected_rounded.max(rounded_error);
-                        assert!(rounded_error < 1e-10);
-                        connected += 1;
-                    }
-                } else {
-                    assert!(
-                        !should_fit && step >= 9,
-                        "unexpected ? at {kib} KiB, q{wire}, step {step}"
-                    );
+                    connected += 1;
                 }
             }
         }
-        println!("{kib} KiB: {count}/16000 probabilities; max abs error {largest:.9e}. Steps 9–15: {connected}/7000; max against published angles {:?}, max against editor angles {:?}", (connected > 0).then_some(largest_connected), (connected > 0).then_some(largest_connected_rounded));
+        println!("{kib} KiB: {count}/16000 probabilities; max abs error {largest:.9e}. Steps 9–15: {connected}/7000; max against published angles {largest_connected:.9e}, max against editor angles {largest_connected_rounded:.9e}");
     }
 }

@@ -5,11 +5,11 @@
     "links": [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 7], [7, 8], [8, 9], [9, 10], [10, 11], [11, 12], [12, 13], [13, 14], [14, 15], [16, 17], [17, 18], [18, 19], [19, 20], [20, 21], [21, 22], [22, 23], [23, 24], [24, 25], [25, 26], [26, 27], [27, 28], [28, 29], [29, 30], [30, 31], [0, 16], [1, 17], [2, 18], [3, 19], [4, 20], [5, 21], [6, 22], [7, 23], [8, 24], [9, 25], [10, 26], [11, 27], [12, 28], [13, 29], [14, 30], [15, 31]]
   },
   "sections": [
-    {"start": 1, "end": 1, "label": "Place electron pairs", "description": "Each even site starts with two electrons, one of each spin. q0–q15 track spin up and q16–q31 track spin down. The final links exceed the default 1 MiB walkthrough budget."},
+    {"start": 1, "end": 1, "label": "Place electron pairs", "description": "Each even site starts with two electrons, one of each spin. q0–q15 track spin up and q16–q31 track spin down. Follow q0 and q1 to compare the two sites of the first dimer."},
     {"start": 2, "end": 5, "label": "Hop inside dimers", "description": "Electrons can tunnel inside each two-site pair. Read occupation at the end of the four-gate hopping pulse; the intermediate wires temporarily encode parity."},
     {"start": 6, "end": 6, "label": "Pulse the repulsion", "description": "CZPow adds a phase of −π/3 when both spins occupy a site. A phase alone leaves the occupation probabilities unchanged."},
     {"start": 7, "end": 10, "label": "Interfere the paths", "description": "A second hopping pulse reveals the phase. Compare q0 and q1 at step 10. Set both on-site phases for their dimer to zero and repeat."},
-    {"start": 11, "end": 14, "label": "Open the chain", "description": "Hopping now connects adjacent dimers. At 1 MiB the walkthrough skips the joined group. A ? marks a missing occupation. Step back to inspect the isolated dimers."}
+    {"start": 11, "end": 14, "label": "Open the chain", "description": "Hopping now connects adjacent dimers. At step 14 compare the end sites with the interior. The walkthrough can compute each occupation from the gates that influence that wire. Try a 1 KiB budget to see which wires still fit."}
   ],
   "steps": [
     [

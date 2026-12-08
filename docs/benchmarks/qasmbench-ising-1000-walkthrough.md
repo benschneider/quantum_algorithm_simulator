@@ -2,7 +2,18 @@
 
 At **180 KiB**, the editor now completes all 15 layers. The previous estimate stopped after layer 10 because it reserved space for bonds that could grow in later layers. Checking the bonds during evolution recovers the last 5,000 probabilities at the same measured peak of 168,360 bytes. [Published QASMBench gate list](https://github.com/pnnl/DM-Sim/blob/4255f1ecb0fbc350039e2df3724378fc88d43b86/qasmbench/large/ising_model_n1000/ising_model_n1000.qasm)
 
-## Editor replay
+## December 8, 2026 · Local wire readout
+
+At **1 KiB** the editor now recovers all 7,000 wire probabilities in steps 9–15, bringing the total to **16,000 of 16,000**. Each wire depends on at most four input spins. The editor evolves those gates with up to 512 bytes of dense solver workspace per cone. This budget covers the numerical state workspace and excludes circuit storage, cone discovery and UI memory.
+
+| Budget | Method at steps 9–15 | Maximum absolute probability error vs published angles | Maximum vs editor-rounded angles |
+|---|---|---:|---:|
+| 1 KiB | Dense causal cones | 6.29 × 10⁻⁷ | 6.45 × 10⁻⁷ |
+| 180 KiB | Whole-chain MPS | 2.47 × 10⁻⁸ | 1.23 × 10⁻¹⁵ |
+
+The 578 KiB replay again matched the 180 KiB replay bit for bit. The table below records the earlier MPS-only comparison.
+
+## Earlier editor replay
 
 Each run checked all 1,000 wire probabilities in the initial state and after each of the 15 layers of the 10,994-gate circuit. Results below are for native macOS arm64.
 
@@ -12,7 +23,7 @@ Each run checked all 1,000 wire probabilities in the initial state and after eac
 | 180 KiB | 10 → 15 | 11,000 → 16,000 | 2,000 → 7,000 | 2.47 × 10⁻⁸ | 1.23 × 10⁻¹⁵ |
 | 578 KiB | 15 → 15 | 16,000 → 16,000 | 7,000 → 7,000 | 2.47 × 10⁻⁸ | 1.23 × 10⁻¹⁵ |
 
-The 180 and 578 KiB runs produce bit-identical probabilities at every step. Their maximum errors also match the original full 578 KiB replay. The old 180 KiB run reached only the two MPS layers with uniform probabilities, where its maximum error was 7.78 × 10⁻¹⁶. Dense calculations of individual spins and pairs in the early layers had a maximum absolute error of 3.43 × 10⁻⁷ in both versions. At 1 KiB all seven connected layers return unknown for all 1,000 wires.
+The 180 and 578 KiB runs produce bit-identical probabilities at every step. Their maximum errors also match the original full 578 KiB replay. The old 180 KiB run reached only the two MPS layers with uniform probabilities, where its maximum error was 7.78 × 10⁻¹⁶. Dense calculations of individual spins and pairs in the early layers had a maximum absolute error of 3.43 × 10⁻⁷ in both versions. In that MPS-only replay, the 1 KiB budget left all 1,000 wires unknown on the seven connected layers.
 
 The WebAssembly editor also reached step 15 at 180 KiB. Its final readout reported all 1,000 MPS wires and a peak workspace estimate of 169 KiB.
 

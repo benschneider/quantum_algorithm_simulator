@@ -15,48 +15,49 @@ fn ghz_bridge_retains_exact_independent_readouts_and_recovers_after_an_edit() {
     let mut exact = QCSimApp::default();
     exact.handle_message(Message::LoadTemplate("ghz_workspace_bridge.json".into()));
     exact.handle_message(Message::SetWalkthroughBudgetKiB(None));
-    for step in 0..=8 {
-        app.handle_message(Message::SelectTimestep(step));
-        exact.handle_message(Message::SelectTimestep(step));
-        assert_eq!(app.state.ui_state.error_message, None);
-        assert_eq!(exact.state.ui_state.error_message, None);
-        let trace = app.state.simulation_state.walkthrough.as_ref().unwrap();
-        let reference = &exact.state.simulation_state.wire_one_probabilities;
-        assert_eq!(trace.wire_one.len(), 29);
-        assert_eq!(reference.len(), 29);
-        for (q, (&value, &expected)) in trace.wire_one.iter().zip(reference).enumerate() {
-            assert_eq!(value.is_some(), step < 6 || (q == 28 && step < 8));
-            if let Some(p) = value {
-                assert!((p - expected).abs() < 1e-6, "step {step}, q{q}");
+    for kib in [1024, 2] {
+        app.handle_message(Message::SetWalkthroughBudgetKiB(Some(kib)));
+        for step in 0..=8 {
+            app.handle_message(Message::SelectTimestep(step));
+            exact.handle_message(Message::SelectTimestep(step));
+            assert_eq!(app.state.ui_state.error_message, None);
+            assert_eq!(exact.state.ui_state.error_message, None);
+            let trace = app.state.simulation_state.walkthrough.as_ref().unwrap();
+            if kib == 1024 && step >= 6 {
+                let (wires, bytes) = if step == 8 {
+                    (29, 64 << 10)
+                } else {
+                    (28, 32 << 10)
+                };
+                assert_eq!(trace.cone_wires, wires);
+                assert_eq!(trace.required_bytes, Some(bytes));
             }
-        }
-        assert_eq!(trace.first_skipped_step, (step >= 6).then_some(6));
-        match step {
-            5 => assert_eq!(trace.required_bytes, Some(512 << 10)),
-            6 | 7 => {
-                assert_eq!(trace.required_bytes, Some(8 << 30));
+            let reference = &exact.state.simulation_state.wire_one_probabilities;
+            assert_eq!(trace.wire_one.len(), 29);
+            assert_eq!(reference.len(), 29);
+            for (q, (&value, &expected)) in trace.wire_one.iter().zip(reference).enumerate() {
+                let oversized =
+                    kib == 2 && step >= 6 && (q == 0 || q == 14 || (step == 8 && q == 28));
+                assert_eq!(value.is_none(), oversized, "{kib} KiB, step {step}, q{q}");
+                if let Some(p) = value {
+                    assert!((p - expected).abs() < 1e-6, "{kib} KiB, step {step}, q{q}");
+                }
+            }
+            let mark = app.state.circuit_state.walkthrough_steps.get(&step).map(|m| &m.availability);
+            assert_eq!(
+                mark,
+                (kib == 2 && step >= 6).then_some(&StepAvailability::Partial)
+            );
+            if step == 6 || step == 7 {
                 assert_eq!(trace.wire_one[28], Some(f64::from(step == 7)));
-                assert_eq!(
-                    app.state.circuit_state.walkthrough_steps[&step],
-                    StepAvailability::Partial
-                );
             }
-            8 => {
-                assert_eq!(trace.required_bytes, Some(16 << 30));
-                assert_eq!(
-                    app.state.circuit_state.walkthrough_steps[&step],
-                    StepAvailability::Unavailable
-                );
-            }
-            _ => {}
         }
     }
 
+    // At 2 KiB, removing the bridge leaves at most six wires per readout cone.
     app.handle_message(Message::DeleteGate(0, 5));
     app.handle_message(Message::RunSimulation);
     let restored = app.state.simulation_state.walkthrough.as_ref().unwrap();
-    assert_eq!(restored.first_skipped_step, None);
-    assert_eq!(restored.required_bytes, Some(1 << 20));
     assert!(restored
         .wire_one
         .iter()
@@ -65,8 +66,9 @@ fn ghz_bridge_retains_exact_independent_readouts_and_recovers_after_an_edit() {
     app.handle_message(Message::PlaceMultiQubitGate(Gate::CZ, vec![0, 14], 5));
     app.handle_message(Message::RunSimulation);
     let reconnected = app.state.simulation_state.walkthrough.as_ref().unwrap();
-    assert_eq!(reconnected.first_skipped_step, Some(6));
-    assert!(reconnected.wire_one.iter().all(Option::is_none));
+    for (q, p) in reconnected.wire_one.iter().enumerate() {
+        assert_eq!(p.is_none(), matches!(q, 0 | 14 | 28));
+    }
 }
 
 #[test]
@@ -195,7 +197,6 @@ fn grouped_blocks_1024_bridge_changes_correlations_with_equal_wire_marginals() {
 
 #[test]
 fn ising_template_shows_interference_and_respects_the_lesson_budget() {
-    use crate::state::simulation_state::StepAvailability;
     let mut app = QCSimApp::default();
     app.state.ui_state.active_central_tab = CentralPanelTab::Molecule;
     app.handle_message(Message::LoadTemplate("ising_chain_1000.json".into()));
@@ -232,8 +233,18 @@ fn ising_template_shows_interference_and_respects_the_lesson_budget() {
     app.handle_message(Message::SetWalkthroughBudgetKiB(Some(1)));
     app.handle_message(Message::ReadInspectorStep(6));
     let readout = app.state.simulation_state.walkthrough.as_ref().unwrap();
-    assert_eq!(readout.first_skipped_step, Some(6));
-    assert!(readout.wire_one.iter().all(Option::is_none));
+    assert_eq!(readout.first_skipped_step, None);
+    assert_eq!(readout.cone_wires, 1000);
+    assert_eq!(readout.mps_wires, 0);
+    assert!(readout
+        .wire_one
+        .iter()
+        .all(|p| p.is_some_and(|p| (p - 0.5).abs() < 2e-6)));
+    app.handle_message(Message::ReadInspectorStep(9));
+    let readout = app.state.simulation_state.walkthrough.as_ref().unwrap();
+    assert_eq!(readout.cone_wires, 1000);
+    // Re-read the edited interference signal with dense causal cones.
+    assert!((readout.wire_one[1].unwrap() - 0.25).abs() < 2e-6);
     app.handle_message(Message::ReadInspectorStep(5));
     let readout = app.state.simulation_state.walkthrough.as_ref().unwrap();
     assert!(readout
@@ -241,13 +252,14 @@ fn ising_template_shows_interference_and_respects_the_lesson_budget() {
         .iter()
         .all(|p| p.is_some_and(|p| (p - 0.5).abs() < 2e-6)));
     app.handle_message(Message::DeleteGate(1, 5));
-    assert_eq!(
-        app.state.circuit_state.walkthrough_steps[&6],
-        StepAvailability::Partial
-    );
+    assert!(!app.state.circuit_state.walkthrough_steps.contains_key(&6));
     app.handle_message(Message::ReadInspectorStep(6));
-    let partial = app.state.simulation_state.walkthrough.as_ref().unwrap();
-    assert_eq!(partial.wire_one.iter().flatten().count(), 2);
+    let edited = app.state.simulation_state.walkthrough.as_ref().unwrap();
+    assert_eq!(edited.cone_wires, 998); // q0 and q1 form a separate dense group
+    assert!(edited
+        .wire_one
+        .iter()
+        .all(|p| p.is_some_and(|p| (p - 0.5).abs() < 2e-6)));
     app.handle_message(Message::LoadTemplate("bell.json".into()));
     assert_eq!(app.state.ui_state.active_walkthrough_budget(), None);
 }
