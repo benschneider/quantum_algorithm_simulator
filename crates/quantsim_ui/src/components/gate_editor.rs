@@ -177,15 +177,31 @@ fn reference_preview_state(gate: &Gate) -> (&'static str, Matrix2<Complex<f64>>)
 /// * `messages` - A vector of messages to be sent to the application.
 pub fn gate_editor_panel(state: &mut AppState, ui: &mut egui::Ui, messages: &mut Vec<Message>) {
     let mut op = None;
+    let mut expanded_modular_gate = false;
 
     if let Some((row, col)) = state.ui_state.selected_gate_for_editing {
-        op = state
+        if let Some(index) = state
             .circuit_state
             .circuit
             .steps
             .get(col)
-            .and_then(|step| step.iter().find(|op| op.qubits.contains(&(row as u32))))
-            .map(Cow::Borrowed);
+            .and_then(|ops| ops.iter().position(|op| op.qubits.contains(&(row as u32))))
+        {
+            let gate = &state.circuit_state.circuit.steps[col][index];
+            if matches!(gate.id, Gate::Custom | Gate::CX | Gate::CCNOT)
+                && super::modular_inspector::show(ui, state, row, col, messages)
+            {
+                if let Some(matrix) = state.circuit_state.circuit.steps[col][index].matrix.as_deref()
+                {
+                    ui.collapsing("Matrix coefficients", |ui| render_matrix_panel(ui, matrix));
+                    return;
+                }
+                expanded_modular_gate = true;
+            }
+            op = Some(Cow::Borrowed(
+                &state.circuit_state.circuit.steps[col][index],
+            ));
+        }
     } else if let Some(gate_id) = state.ui_state.palette_gate_for_editing.clone() {
         let gate_meta = state.circuit_state.circuit.registry.get_meta(&gate_id);
         if let Some(gate_meta) = gate_meta {
@@ -212,90 +228,97 @@ pub fn gate_editor_panel(state: &mut AppState, ui: &mut egui::Ui, messages: &mut
             .get_meta(&op.id)
             .cloned();
         if let Some(gate_meta) = gate_meta {
-            ui.heading(gate_meta.id.to_string());
-            ui.label(&gate_meta.description);
-            ui.separator();
-            let evaluated_matrix = op.matrix.as_deref().map(Cow::Borrowed).or_else(|| {
-                state.circuit_state.circuit.registry.eval(&op.id, &op.params, &op.qubits)
-                    .map(Cow::Owned)
-            });
+            let mut draw_gate = |ui: &mut egui::Ui| {
+                ui.heading(gate_meta.id.to_string());
+                ui.label(&gate_meta.description);
+                ui.separator();
+                let evaluated_matrix = op.matrix.as_deref().map(Cow::Borrowed).or_else(|| {
+                    state.circuit_state.circuit.registry.eval(&op.id, &op.params, &op.qubits)
+                        .map(Cow::Owned)
+                });
 
-            ui.columns(2, |columns| {
-                columns[0].vertical(|ui| {
-                    if state.ui_state.selected_gate_for_editing.is_some() {
-                        if let Some((controls, target, _)) = op.controlled_action() {
-                            for wire in controls {
-                                ui.label(format!("Control  q{wire}"));
+                ui.columns(2, |columns| {
+                    columns[0].vertical(|ui| {
+                        if state.ui_state.selected_gate_for_editing.is_some() {
+                            if let Some((controls, target, _)) = op.controlled_action() {
+                                for wire in controls {
+                                    ui.label(format!("Control  q{wire}"));
+                                }
+                                ui.label(format!("Target  q{target}"));
+                                if controls.len() == 1 && ui.button("Swap control and target").clicked() {
+                                    messages.push(Message::SwapControlAndTarget);
+                                }
+                            } else {
+                                ui.label(RichText::new(format!("Applied to qubits: {:?}", op.qubits)).italics());
                             }
-                            ui.label(format!("Target  q{target}"));
-                            if controls.len() == 1 && ui.button("Swap control and target").clicked() {
-                                messages.push(Message::SwapControlAndTarget);
-                            }
-                        } else {
-                            ui.label(RichText::new(format!("Applied to qubits: {:?}", op.qubits)).italics());
+                            ui.add_space(6.0);
                         }
-                        ui.add_space(6.0);
-                    }
 
-                    if gate_meta.is_parametric && op.matrix.is_none() {
-                        Frame::group(ui.style())
-                            .fill(ui.visuals().faint_bg_color)
-                            .inner_margin(8.0)
-                            .show(ui, |ui| {
-                                ui.label(RichText::new("Parameters").strong());
-                                ui.add_space(4.0);
-                                let placed = state.ui_state.selected_gate_for_editing.is_some();
-                                ui.add_enabled_ui(placed, |ui| {
-                                    parametric_gate_editor(ui, &op, messages);
+                        if gate_meta.is_parametric && op.matrix.is_none() {
+                            Frame::group(ui.style())
+                                .fill(ui.visuals().faint_bg_color)
+                                .inner_margin(8.0)
+                                .show(ui, |ui| {
+                                    ui.label(RichText::new("Parameters").strong());
+                                    ui.add_space(4.0);
+                                    let placed = state.ui_state.selected_gate_for_editing.is_some();
+                                    ui.add_enabled_ui(placed, |ui| {
+                                        parametric_gate_editor(ui, &op, messages);
+                                    });
                                 });
-                            });
-                        ui.add_space(8.0);
-                    }
-
-                    if gate_meta.arity == quantsim_core::core::types::Arity::OneQ {
-                        if let Some(single_qubit) = evaluated_matrix.as_deref().filter(|m| match m {
-                            GateMatrix::BigEndian(m) => m.shape() == (2, 2),
-                            GateMatrix::LittleEndian(m) => (m.nrows(), m.ncols()) == (2, 2),
-                        }) {
-                            let matrix_d = single_qubit.to_dmatrix();
-                            let matrix = nalgebra::Matrix2::new(
-                                matrix_d[(0, 0)],
-                                matrix_d[(0, 1)],
-                                matrix_d[(1, 0)],
-                                matrix_d[(1, 1)],
-                            );
-                            let matrix_f64 =
-                                matrix.map(|c| nalgebra::Complex::new(c.re as f64, c.im as f64));
-                            let (reference_label, reference_density) =
-                                reference_preview_state(&gate_meta.id);
-                            ui.label(RichText::new("Bloch Sphere").strong());
-                            ui.small(format!(
-                                "Preview shown from the reference input state {}.",
-                                reference_label
-                            ));
-                            state.ui_state.bloch_sphere.draw(
-                                ui,
-                                &matrix_f64,
-                                state.ui_state.bloch_sphere_animation_time,
-                                reference_density,
-                            );
-                            ui.ctx().request_repaint();
-                        }
-                    }
-                });
-
-                columns[1].vertical(|ui| {
-                    ScrollArea::vertical()
-                        .id_salt("gate_editor_right")
-                        .show(ui, |ui| {
-                            render_semantics_panel(ui, &gate_meta.id);
                             ui.add_space(8.0);
-                            if let Some(matrix) = evaluated_matrix.as_deref() {
-                                render_matrix_panel(ui, matrix);
+                        }
+
+                        if gate_meta.arity == quantsim_core::core::types::Arity::OneQ {
+                            if let Some(single_qubit) = evaluated_matrix.as_deref().filter(|m| match m {
+                                GateMatrix::BigEndian(m) => m.shape() == (2, 2),
+                                GateMatrix::LittleEndian(m) => (m.nrows(), m.ncols()) == (2, 2),
+                            }) {
+                                let matrix_d = single_qubit.to_dmatrix();
+                                let matrix = nalgebra::Matrix2::new(
+                                    matrix_d[(0, 0)],
+                                    matrix_d[(0, 1)],
+                                    matrix_d[(1, 0)],
+                                    matrix_d[(1, 1)],
+                                );
+                                let matrix_f64 =
+                                    matrix.map(|c| nalgebra::Complex::new(c.re as f64, c.im as f64));
+                                let (reference_label, reference_density) =
+                                    reference_preview_state(&gate_meta.id);
+                                ui.label(RichText::new("Bloch Sphere").strong());
+                                ui.small(format!(
+                                    "Preview shown from the reference input state {}.",
+                                    reference_label
+                                ));
+                                state.ui_state.bloch_sphere.draw(
+                                    ui,
+                                    &matrix_f64,
+                                    state.ui_state.bloch_sphere_animation_time,
+                                    reference_density,
+                                );
+                                ui.ctx().request_repaint();
                             }
-                        });
+                        }
+                    });
+
+                    columns[1].vertical(|ui| {
+                        ScrollArea::vertical()
+                            .id_salt("gate_editor_right")
+                            .show(ui, |ui| {
+                                render_semantics_panel(ui, &gate_meta.id);
+                                ui.add_space(8.0);
+                                if let Some(matrix) = evaluated_matrix.as_deref() {
+                                    render_matrix_panel(ui, matrix);
+                                }
+                            });
+                    });
                 });
-            });
+            };
+            if expanded_modular_gate {
+                ui.collapsing("Gate details and editing", draw_gate);
+            } else {
+                draw_gate(ui);
+            }
         }
     } else {
         ui.label("No gate selected or found.");

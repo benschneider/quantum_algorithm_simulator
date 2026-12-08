@@ -105,7 +105,9 @@ pub(super) fn show(
         };
         let name = format!("q{q}");
         let font_size = (59.0 / name.len() as f32).min(14.0) * scale;
-        let value = if ancilla {
+        let value = if readout.depends_on_skip(q) {
+            Some("?".to_owned())
+        } else if ancilla {
             p.map(|p| match p {
                 p if p <= 1e-6 => "0".to_owned(),
                 p if p >= 1.0 - 1e-6 => "1".to_owned(),
@@ -155,9 +157,7 @@ pub(super) fn show(
         )
         .on_hover_ui(|ui| {
             ui.strong(name);
-            if let Some(p) = p {
-                ui.label(format!("P(1) = {:.2}%", p * 100.0));
-            }
+            readout.show_probability(ui, q);
             if let Some(op) = active.filter(|_| active_here) {
                 ui.label(op.id.to_string());
             }

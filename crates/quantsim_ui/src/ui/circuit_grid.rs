@@ -14,8 +14,9 @@ pub struct CircuitGrid {
     pub(crate) header_corner: Rect,
     /// The number of qubit rows in the grid.
     pub num_qubits: usize,
-    /// The number of time-step columns in the grid.
+    /// Number of authored time steps, including steps hidden in a fold.
     pub num_steps: usize,
+    columns: DisplayColumns,
     /// A flattened vector of all cells in the grid. The cells are stored
     /// in row-major order, but also contain their own `Rect` for flexible
     /// rendering. The interactive view retains only visible cells.
@@ -27,10 +28,83 @@ impl CircuitGrid {
         if row >= self.num_qubits || col >= self.num_steps {
             return None;
         }
-        let width = self.grid_rect.width() / self.num_steps as f32;
+        let display = self.columns.display_for(col);
+        let (first, end) = self.columns.span(display);
+        if end - first > 1 {
+            return None;
+        }
+        let width = self.grid_rect.width() / self.columns.len as f32;
         let height = self.grid_rect.height() / (self.num_qubits as f32 + 1.0);
-        let corner = self.grid_rect.min + egui::vec2(col as f32 * width, (row + 1) as f32 * height);
+        let corner =
+            self.grid_rect.min + egui::vec2(display as f32 * width, (row + 1) as f32 * height);
         Some(Rect::from_min_size(corner, egui::vec2(width, height)).shrink(2.0))
+    }
+}
+
+/// Map authored steps to display columns without materializing every timestep.
+struct DisplayColumns {
+    len: usize,
+    folds: Vec<DisplayFold>,
+}
+
+struct DisplayFold {
+    first: usize,
+    past_last: usize,
+    display: usize,
+}
+
+impl DisplayColumns {
+    fn new(steps: usize, ranges: &[(usize, usize)]) -> Self {
+        let mut hidden = 0;
+        let mut previous_end = 0;
+        let mut folds = Vec::with_capacity(ranges.len());
+        for &(start, end) in ranges {
+            if start <= previous_end || start >= end || end > steps {
+                continue;
+            }
+            folds.push(DisplayFold {
+                first: start - 1,
+                past_last: end,
+                display: start - 1 - hidden,
+            });
+            previous_end = end;
+            hidden += end - start;
+        }
+        Self {
+            len: steps - hidden,
+            folds,
+        }
+    }
+
+    /// Zero-based authored column, or the boundary one past the circuit.
+    fn display_for(&self, col: usize) -> usize {
+        let count = self.folds.partition_point(|fold| fold.first <= col);
+        match self.folds[..count].last() {
+            None => col,
+            Some(fold) if col < fold.past_last => fold.display,
+            Some(fold) => fold.display + 1 + (col - fold.past_last),
+        }
+    }
+
+    /// Half-open range of authored columns represented by this display column.
+    fn span(&self, display: usize) -> (usize, usize) {
+        let count = self.folds.partition_point(|fold| fold.display <= display);
+        let first = match self.folds[..count].last() {
+            None => display,
+            Some(fold) if fold.display == display => return (fold.first, fold.past_last),
+            Some(fold) => fold.past_last + (display - fold.display - 1),
+        };
+        (first, first + 1)
+    }
+
+    /// Fractional positions retain section boundaries and playback progress inside a fold.
+    fn boundary(&self, step: usize) -> f32 {
+        let display = self.display_for(step);
+        if display == self.len {
+            return display as f32;
+        }
+        let (first, end) = self.span(display);
+        display as f32 + (step - first) as f32 / (end - first) as f32
     }
 }
 
@@ -45,6 +119,12 @@ pub enum GridCell {
     Section { rect: Rect, index: usize },
     /// Numbered column for inspecting the state after this step.
     Timestep { rect: Rect, step: usize },
+    /// One column representing an inclusive, one-based range of authored steps.
+    Folded {
+        rect: Rect,
+        start: usize,
+        end: usize,
+    },
     /// A quantum gate.
     Gate(GateCell),
     /// An empty cell, representing a point where a gate could be placed.
@@ -58,7 +138,9 @@ impl GridCell {
         match self {
             Self::Section { index, .. } => *index as u64,
             Self::QubitLabel { row, .. } => sections + *row as u64,
-            Self::Timestep { step, .. } => sections + qubits + *step as u64 - 1,
+            Self::Timestep { step, .. } | Self::Folded { start: step, .. } => {
+                sections + qubits + *step as u64 - 1
+            }
             Self::Gate(GateCell { row, col, .. }) | Self::Empty { row, col, .. } => {
                 sections + qubits + steps + *row as u64 * steps + *col as u64
             }
@@ -174,11 +256,23 @@ pub(crate) fn generate_grid_in_view(
     current_timestep: usize,
     viewport: Rect,
 ) -> CircuitGrid {
+    calculate_grid_layout_with_folds(circuit, ui, num_timesteps, current_timestep, viewport, &[])
+}
+
+pub(crate) fn calculate_grid_layout_with_folds(
+    circuit: &Circuit,
+    ui: &mut egui::Ui,
+    num_timesteps: usize,
+    current_timestep: usize,
+    viewport: Rect,
+    folds: &[(usize, usize)],
+) -> CircuitGrid {
     let num_qubits = circuit.num_qubits;
     let num_steps = num_timesteps;
+    let display_columns = DisplayColumns::new(num_steps, folds);
 
     let label_width = 108.0;
-    let cell_width = ((ui.available_width() - label_width) / num_steps.max(1) as f32)
+    let cell_width = ((ui.available_width() - label_width) / display_columns.len.max(1) as f32)
         .floor()
         .clamp(48.0, 60.0);
     let cell_height = 30.0;
@@ -187,7 +281,7 @@ pub(crate) fn generate_grid_in_view(
     } else {
         26.0
     };
-    let required_width = label_width + cell_width * num_steps as f32;
+    let required_width = label_width + cell_width * display_columns.len as f32;
     let required_height = section_height + cell_height * (num_qubits as f32 + 1.0);
 
     let (response, _painter) = ui.allocate_painter(
@@ -209,7 +303,7 @@ pub(crate) fn generate_grid_in_view(
         viewport.right(),
         grid_rect.left(),
         cell_width,
-        num_steps,
+        display_columns.len,
     );
     let rows = visible_indices(
         header_corner.bottom(),
@@ -223,20 +317,19 @@ pub(crate) fn generate_grid_in_view(
     for (index, section) in circuit.sections.iter().enumerate() {
         let rect = Rect::from_min_max(
             egui::pos2(
-                grid_rect.left() + (section.start - 1) as f32 * cell_width,
+                grid_rect.left() + display_columns.boundary(section.start - 1) * cell_width,
                 header_corner.top(),
             ),
             egui::pos2(
-                grid_rect.left() + section.end as f32 * cell_width,
+                grid_rect.left() + display_columns.boundary(section.end) * cell_width,
                 header_corner.top() + section_height,
             ),
         );
-        let rect = rect.intersect(viewport.with_min_x(header_corner.right()));
+        let rect = rect
+            .intersect(viewport.with_min_x(header_corner.right()))
+            .shrink(2.0);
         if rect.is_positive() {
-            cells.push(GridCell::Section {
-                rect: rect.shrink(2.0),
-                index,
-            });
+            cells.push(GridCell::Section { rect, index });
         }
     }
 
@@ -255,11 +348,35 @@ pub(crate) fn generate_grid_in_view(
     }
 
     let mut column_maps = Vec::new();
-    for col in columns.clone() {
+    for display in columns.clone() {
+        let (col, end) = display_columns.span(display);
         let rect = Rect::from_min_size(
-            egui::pos2(grid_rect.left() + col as f32 * cell_width, header_corner.top() + section_height),
+            egui::pos2(
+                grid_rect.left() + display as f32 * cell_width,
+                header_corner.top() + section_height,
+            ),
             egui::vec2(cell_width, cell_height),
         );
+        if end - col > 1 {
+            cells.push(GridCell::Folded {
+                rect: rect.shrink(2.0),
+                start: col + 1,
+                end,
+            });
+            let band = Rect::from_min_max(
+                egui::pos2(rect.left(), header_corner.bottom()),
+                egui::pos2(rect.right(), grid_rect.bottom()),
+            );
+            let clip = viewport
+                .with_min_x(header_corner.right())
+                .with_min_y(header_corner.bottom());
+            ui.painter_at(clip).rect_filled(
+                band,
+                0.0,
+                ui.visuals().selection.bg_fill.gamma_multiply(0.2),
+            );
+            continue;
+        }
         if viewport.intersects(rect) {
             cells.push(GridCell::Timestep {
                 rect: rect.shrink(2.0),
@@ -276,13 +393,14 @@ pub(crate) fn generate_grid_in_view(
                 multi_gate_counter += 1;
             }
         }
-        column_maps.push((multi_gate_map, multi_gate_counter));
+        column_maps.push((display, col, multi_gate_map, multi_gate_counter));
     }
 
     for row in rows.clone() {
-        for (col, (column_map, group_count)) in columns.clone().zip(&column_maps) {
+        for &(display, col, ref column_map, group_count) in &column_maps {
             let gate_rect = egui::Rect::from_min_size(
-                grid_rect.min + egui::vec2(col as f32 * cell_width, (row + 1) as f32 * cell_height),
+                grid_rect.min
+                    + egui::vec2(display as f32 * cell_width, (row + 1) as f32 * cell_height),
                 egui::vec2(cell_width, cell_height),
             )
             .shrink(2.0);
@@ -314,10 +432,25 @@ pub(crate) fn generate_grid_in_view(
                         description.push_str(&format!("\nControl wire q{row}"));
                         "Ctrl".to_owned()
                     }
+                } else if op.id == Gate::Custom {
+                    // A short authored symbol (e.g. ×16) identifies a custom block
+                    // without decoding its matrix in every visible grid cell.
+                    op.name
+                        .as_deref()
+                        .and_then(|name| name.split_whitespace().next())
+                        .filter(|word| {
+                            word.strip_prefix('×').is_some_and(|n| {
+                                !n.is_empty()
+                                    && n.len() <= 5
+                                    && n.bytes().all(|b| b.is_ascii_digit())
+                            })
+                        })
+                        .unwrap_or("Custom")
+                        .to_owned()
                 } else {
                     op.id.to_string()
                 };
-                if let Some(group) = gate_group.filter(|_| *group_count > 1) {
+                if let Some(group) = gate_group.filter(|_| group_count > 1) {
                     label.push_str(&format!("·{}", group + 1));
                 }
                 cells.push(GridCell::Gate(GateCell {
@@ -348,8 +481,11 @@ pub(crate) fn generate_grid_in_view(
         }
     }
 
-    let painter = ui.painter_at(viewport.with_min_x(header_corner.right())
-        .with_min_y(header_corner.top() + section_height));
+    let painter = ui.painter_at(
+        viewport
+            .with_min_x(header_corner.right())
+            .with_min_y(header_corner.top() + section_height),
+    );
 
     // Draw lines for qubit lanes
     for row in rows.start..=rows.end.saturating_add(1).min(num_qubits) {
@@ -376,13 +512,10 @@ pub(crate) fn generate_grid_in_view(
     if current_timestep < num_steps {
         let gray_out_rect = egui::Rect::from_min_max(
             egui::pos2(
-                grid_rect.min.x + current_timestep as f32 * cell_width,
+                grid_rect.min.x + display_columns.boundary(current_timestep) * cell_width,
                 grid_rect.min.y,
             ),
-            egui::pos2(
-                grid_rect.min.x + num_steps as f32 * cell_width,
-                grid_rect.max.y,
-            ),
+            egui::pos2(grid_rect.max.x, grid_rect.max.y),
         );
         painter.rect_filled(
             gray_out_rect,
@@ -396,6 +529,7 @@ pub(crate) fn generate_grid_in_view(
         grid_rect,
         num_qubits,
         num_steps,
+        columns: display_columns,
         cells,
     }
 }
@@ -441,6 +575,69 @@ mod tests {
     }
 
     #[test]
+    fn folded_grid_projects_real_steps_and_has_no_hidden_edit_targets() {
+        use quantsim_core::circuit::CircuitSection;
+        let mut circuit = Circuit::new(2);
+        circuit.steps.resize_with(10, Vec::new);
+        for col in [1, 4, 5] {
+            circuit.steps[col].push(Operation::new(Gate::X, vec![1], vec![]));
+        }
+        // This fold crosses a section boundary. Both headers must keep independent hit boxes.
+        for (start, end) in [(1, 3), (4, 10)] {
+            circuit.sections.push(CircuitSection {
+                automatic: false,
+                start,
+                end,
+                label: format!("Steps {start}–{end}"),
+                description: String::new(),
+            });
+        }
+        let _ = egui::Context::default().run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let grid = calculate_grid_layout_with_folds(
+                    &circuit,
+                    ui,
+                    10,
+                    3,
+                    Rect::EVERYTHING,
+                    &[(2, 5), (7, 9)],
+                );
+                assert_eq!(grid.columns.len, 5);
+                assert_eq!(grid.num_steps, 10);
+                assert_eq!(grid.columns.boundary(3), 1.5);
+                let mut headers = Vec::new();
+                let mut sections = Vec::new();
+                let mut last_id = None;
+                for cell in &grid.cells {
+                    let id = cell.widget_index(2, 2, 10);
+                    assert!(last_id.is_none_or(|last| id > last));
+                    last_id = Some(id);
+                    match cell {
+                        GridCell::Section { rect, .. } => sections.push(*rect),
+                        GridCell::Folded { start, end, .. } => headers.push((*start, *end)),
+                        GridCell::Timestep { step, .. } => headers.push((*step, *step)),
+                        GridCell::Empty { row, col, rect } => {
+                            assert!(matches!(*col, 0 | 5 | 9));
+                            assert_eq!(grid.qubit_cell_rect(*row, *col), Some(*rect));
+                        }
+                        GridCell::Gate(gate) => {
+                            assert_eq!((gate.row, gate.col), (1, 5));
+                            assert_eq!(grid.qubit_cell_rect(1, 5), Some(gate.rect));
+                        }
+                        _ => {}
+                    }
+                }
+                assert_eq!(headers, [(1, 1), (2, 5), (6, 6), (7, 9), (10, 10)]);
+                assert_eq!(sections.len(), 2);
+                assert!(sections[0].right() < sections[1].left());
+                for col in [1, 2, 3, 4, 6, 7, 8] {
+                    assert!(grid.qubit_cell_rect(0, col).is_none());
+                }
+            });
+        });
+    }
+
+    #[test]
     fn virtual_cells_keep_distinct_ids_beyond_four_billion_positions() {
         let index = |row, col| {
             GridCell::Empty {
@@ -452,6 +649,50 @@ mod tests {
         };
         assert_eq!(index(4_999_998, 999), 5_004_999_999);
         assert_eq!(index(4_999_999, 0), 5_005_000_000);
+    }
+
+    #[test]
+    fn scrolling_past_a_long_fold_keeps_the_last_gate_at_its_original_address() {
+        let mut circuit = Circuit::new(128);
+        circuit.steps.resize_with(1000, Vec::new);
+        circuit.steps[999].push(Operation::new(Gate::Z, vec![127], vec![]));
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800., 600.),
+            )),
+            ..Default::default()
+        };
+        let output = egui::Context::default().run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let origin = ui.next_widget_position();
+                // 21 visual columns. Scroll right and down to the last one.
+                let viewport = Rect::from_min_max(
+                    origin + egui::vec2(20. * 48., 127. * 30.),
+                    origin + egui::vec2(108. + 21. * 48., 129. * 30.),
+                );
+                let grid = calculate_grid_layout_with_folds(
+                    &circuit,
+                    ui,
+                    1000,
+                    1000,
+                    viewport,
+                    &[(2, 981)],
+                );
+                assert_eq!(grid.cells.len(), 3);
+                assert!(matches!(
+                    grid.cells[1],
+                    GridCell::Timestep { step: 1000, .. }
+                ));
+                let GridCell::Gate(gate) = &grid.cells[2] else {
+                    panic!("last gate missing");
+                };
+                assert_eq!((gate.row, gate.col), (127, 999));
+                assert_eq!(grid.qubit_cell_rect(127, 999), Some(gate.rect));
+                assert!(grid.qubit_cell_rect(0, 980).is_none());
+            });
+        });
+        assert!(output.shapes.len() < 20);
     }
 
     #[test]

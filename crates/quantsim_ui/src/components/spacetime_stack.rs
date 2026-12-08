@@ -391,6 +391,8 @@ pub(super) fn draw_stack(
                     probability_color(p, visuals.dark_mode),
                     Stroke::new(width, color),
                 )
+            } else if readout.depends_on_skip(site.wire) {
+                (surface, Stroke::new(1.0_f32, color))
             } else if crowded && site.op.is_none() && !chosen {
                 (surface.lerp_to_gamma(role_color, 0.56), Stroke::NONE)
             } else {
@@ -453,7 +455,10 @@ pub(super) fn draw_stack(
         if selected != Some(site.wire) && (crowded || (count > 8 && site.op.is_none())) {
             continue;
         }
-        let name = site_name(circuit, site.wire);
+        let mut name = site_name(circuit, site.wire);
+        if readout.depends_on_skip(site.wire) {
+            name.push('?');
+        }
         let label = match site.op {
             Some(op) => format!("{name} · {}", op.id),
             None => name,
@@ -499,9 +504,7 @@ pub(super) fn draw_stack(
         response.on_hover_ui_at_pointer(|ui| {
             ui.strong(format!("q{} · Step {}", site.wire, site.step));
             if site.step == active {
-                if let Some(p) = readout.probability(site.wire) {
-                    ui.label(format!("P(1) = {:.2}%", 100.0 * p));
-                }
+                readout.show_probability(ui, site.wire);
             }
             if let Some(section) = circuit.section_at(site.step) {
                 ui.label(&section.label);

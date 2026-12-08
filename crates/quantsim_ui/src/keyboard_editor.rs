@@ -225,6 +225,14 @@ fn read(app: &mut QCSimApp, action: Message, wire: &str, limit: &str) -> Result<
     }
     let state = &app.state.simulation_state;
     let depth = app.state.ui_state.current_timestep;
+    if let Some(walkthrough) = &state.walkthrough {
+        let value = match walkthrough.wire_one.get(q) {
+            Some(Some(p)) => percent(*p),
+            Some(None) => "? (depends on skipped work)".to_owned(),
+            None => return Err("No wire readout available.".into()),
+        };
+        return Ok(format!("Step {depth}. Wire {q}, probability of one: {value}."));
+    }
     let probability = state
         .wire_one_probabilities
         .get(q)

@@ -9,6 +9,8 @@ pub enum Message {
     RunSimulation,
     /// Maximum live grouped dense-factor buffers in MiB for subsequent runs.
     SetGroupedBufferLimit(Option<u64>),
+    /// Maximum modeled state-vector workspace per component during a marginal walkthrough.
+    SetWalkthroughBudgetKiB(Option<u64>),
     TogglePlayback(f64),
 
     // Circuit Control Messages
@@ -31,6 +33,11 @@ pub enum Message {
     OpenGateEditor(Gate),
 
     // Circuit Grid Messages
+    /// Toggle a display-only range of inclusive, one-based steps.
+    ToggleCircuitFold { start: usize, end: usize },
+    ExpandModularBlock {
+        column: usize,
+    },
     InsertQft {
         after_step: usize,
         first_wire: usize,

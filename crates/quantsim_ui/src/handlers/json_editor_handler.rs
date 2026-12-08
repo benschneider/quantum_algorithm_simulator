@@ -36,6 +36,7 @@ pub(super) fn load_circuit_json(state: &mut AppState, json: String) {
         state.ui_state.error_message = Some(error);
         return;
     }
+    circuit_state.clear_folds();
     circuit_state.num_qubits = circuit_state.circuit.num_qubits;
     circuit_state.num_timesteps = circuit_state.circuit.steps.len();
     state.initial_state_editor_state =

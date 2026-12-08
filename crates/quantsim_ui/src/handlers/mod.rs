@@ -25,14 +25,17 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
         message,
         Message::RunSimulation
             | Message::SetGroupedBufferLimit(_)
+            | Message::SetWalkthroughBudgetKiB(_)
             | Message::SelectTimestep(_)
             | Message::ReadInspectorStep(_)
             | Message::InspectLayoutSite { .. }
             | Message::SimulationResultsPageChanged(_)
             | Message::TogglePlayback(_)
+            | Message::ToggleCircuitFold { .. }
     ) {
         state.circuit_state.wide_buffer_estimate = None;
         state.circuit_state.inferred_check_regions = None;
+        state.circuit_state.modular_block_cache = None;
     }
     if matches!(
         message,
@@ -40,10 +43,12 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
             | Message::SelectTimestep(_)
             | Message::ReadInspectorStep(_)
             | Message::InspectLayoutSite { .. }
+            | Message::SetWalkthroughBudgetKiB(_)
             | Message::LoadTemplate(_)
             | Message::ChangeQubits(_)
             | Message::ChangeTimesteps(_)
             | Message::CircuitDimensionsChanged { .. }
+            | Message::ExpandModularBlock { .. }
             | Message::InsertQft { .. }
             | Message::PlaceGate(..)
             | Message::PlaceMultiQubitGate(..)
@@ -60,6 +65,14 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
         state.ui_state.next_playback_step_at = None;
     }
     match message {
+        Message::ToggleCircuitFold { start, end } => state.circuit_state.toggle_fold(start, end),
+        Message::SetWalkthroughBudgetKiB(kib) => {
+            if state.ui_state.walkthrough_budget_kib != kib {
+                state.ui_state.walkthrough_budget_kib = kib;
+                state.simulation_state = Default::default();
+                state.ui_state.error_message = None;
+            }
+        }
         Message::SetGroupedBufferLimit(mib) => {
             let limit = mib.map(|n| n.min(u64::MAX >> 20));
             if limit != state.ui_state.grouped_buffer_limit_mib {
@@ -101,7 +114,8 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
         | Message::CloseCustomGateEditor => {
             gate_palette_handler::handle_gate_palette_message(state, message, messages)
         }
-        Message::InsertQft { .. }
+        Message::ExpandModularBlock { .. }
+        | Message::InsertQft { .. }
         | Message::PlaceGate(_, _, _)
         | Message::PlaceMultiQubitGate(_, _, _)
         | Message::MoveGate(_, _, _, _)

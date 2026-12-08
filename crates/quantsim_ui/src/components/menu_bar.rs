@@ -76,7 +76,8 @@ const SCALE_EXPERIMENTS: &str = "Scale experiments";
 fn template_category(file: &str) -> &'static str {
     match file.trim_end_matches(".json") {
         "bell" | "bell_test_complex" | "ghz" | "quantum_teleportation" => "Entanglement",
-        "deutsch_algorithm" | "grover" | "grover_algorithm" => "Algorithms",
+        "deutsch_algorithm" | "grover" | "grover_algorithm" | "period_finding_15"
+        | "period_finding_221" => "Algorithms",
         "fourier_wave_50" | "qft" | "qft4" | "qft_50" => "Fourier transforms",
         "plaquette_z_check" => "Error correction",
         name if name.starts_with("error_correction_") => "Error correction",
@@ -108,6 +109,8 @@ fn template_picker(ui: &mut egui::Ui, state: &mut AppState, messages: &mut Vec<M
             ui.collapsing(category, |ui| {
                 for file in files {
                     let label = match file.as_str() {
+                        "period_finding_15.json" => "Period finding (modulo 15)".into(),
+                        "period_finding_221.json" => "Period finding (modulo 221)".into(),
                         "error_correction_lattice_surgery.json" => {
                             "Lattice surgery (two logical qubits)".into()
                         }

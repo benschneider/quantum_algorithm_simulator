@@ -213,3 +213,79 @@ fn directional_gates_label_their_actual_wires_and_parallel_pairs() {
         });
     });
 }
+
+#[test]
+fn section_disclosure_and_folded_column_reopen_the_original_gates() {
+    use egui::{Event, PointerButton, Pos2, RawInput, Rect, Shape};
+    use quantsim_ui::{components::circuit_grid::circuit_grid, messages::Message, QCSimApp};
+
+    let ctx = egui::Context::default();
+    let mut app = QCSimApp::default();
+    app.handle_message(Message::LoadTemplate("period_finding_15.json".into()));
+    app.handle_message(Message::ExpandModularBlock { column: 1 });
+    app.handle_message(Message::ToggleCircuitFold { start: 2, end: 10 });
+    let frame = |app: &mut QCSimApp, events| {
+        let out = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1250., 710.))),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let step = app.state.ui_state.current_timestep;
+                    circuit_grid(&mut app.state, ui, &mut app.messages, step);
+                });
+            },
+        );
+        for msg in app.drain_messages() {
+            app.handle_message(msg);
+        }
+        out.shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                Shape::Text(t) => Some((
+                    t.galley.text().to_owned(),
+                    t.visual_bounding_rect().center(),
+                )),
+                Shape::Path(path) if path.points.len() == 3 => Some((
+                    "disclosure".to_string(),
+                    path.visual_bounding_rect().center(),
+                )),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let start_step = app.state.ui_state.current_timestep;
+    // The first multi-step section is the parent of the ×2 group.
+    for (label, outer, inner) in [
+        ("disclosure", true, true),
+        ("2–11", false, true),
+        ("×2", false, false),
+    ] {
+        let labels = frame(&mut app, vec![]);
+        let pos = labels
+            .iter()
+            .find(|(s, _)| s == label)
+            .unwrap_or_else(|| panic!("missing {label}: {labels:?}"))
+            .1;
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+        }
+        assert_eq!(app.state.circuit_state.is_folded(2, 11), outer);
+        assert_eq!(app.state.circuit_state.is_folded(2, 10), inner);
+        assert_eq!(app.state.ui_state.current_timestep, start_step);
+    }
+    assert!(frame(&mut app, vec![]).iter().any(|(s, _)| s == "Ctrl"));
+}

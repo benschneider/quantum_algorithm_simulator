@@ -68,10 +68,27 @@ impl CompactSamples {
     }
 }
 
+/// Exact single-wire marginals available inside the walkthrough's workspace limit.
+#[derive(Debug, Default)]
+pub(crate) struct WalkthroughReadout {
+    pub wire_one: Vec<Option<f64>>,
+    pub first_skipped_step: Option<usize>,
+}
+
+/// Joint probability of each count and its mapped residue at this one-based step.
+#[derive(Debug)]
+pub(crate) struct ModularReadout {
+    pub step: usize,
+    pub pair_probabilities: Option<Vec<f64>>,
+}
+
 /// Represents the state of the simulation.
 #[derive(Debug)]
 pub struct SimulationState {
     pub quantum_state: Option<QuantumState>,
+    pub(crate) walkthrough: Option<WalkthroughReadout>,
+    pub(crate) modular: Option<ModularReadout>,
+    pub(crate) ancilla_register: Option<(Vec<usize>, Vec<f64>)>,
     pub(crate) cut: Option<cut::CutInspection>,
     pub(crate) compact_samples: Option<CompactSamples>,
     compact_amplitudes: Option<CompactAmplitudes>,
@@ -95,6 +112,9 @@ impl Default for SimulationState {
     fn default() -> Self {
         Self {
             quantum_state: Default::default(),
+            walkthrough: None,
+            modular: None,
+            ancilla_register: None,
             cut: None,
             compact_samples: None,
             compact_amplitudes: None,
@@ -113,6 +133,10 @@ impl Default for SimulationState {
 }
 
 impl SimulationState {
+    pub(crate) fn from_walkthrough(readout: WalkthroughReadout) -> Self {
+        Self { walkthrough: Some(readout), ..Self::default() }
+    }
+
     pub(crate) fn solver_label(&self) -> Option<&'static str> {
         Some(match self.compact_amplitudes.as_ref() {
             Some(CompactAmplitudes::Stabilizer(_)) => "Stabilizer tableau",
@@ -134,7 +158,7 @@ impl SimulationState {
     }
 
     pub(crate) fn probability_bins(&self) -> &[f64] {
-        if !self.has_readout() {
+        if self.quantum_state.is_none() && self.compact_samples.is_none() {
             return &[];
         }
         let prefix_bits = self
@@ -174,7 +198,7 @@ impl SimulationState {
     }
 
     pub(crate) fn has_readout(&self) -> bool {
-        self.quantum_state.is_some() || self.compact_samples.is_some()
+        self.quantum_state.is_some() || self.compact_samples.is_some() || self.walkthrough.is_some()
     }
 
     pub(crate) fn from_stabilizer(state: StabilizerState, wires: usize) -> Self {
@@ -297,6 +321,9 @@ impl SimulationState {
         probabilities: &[f32],
         reset_page: bool,
     ) {
+        self.walkthrough = None;
+        self.modular = None;
+        self.ancilla_register = None;
         self.cut = None;
         self.planned_method = None;
         self.compact_samples = None;

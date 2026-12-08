@@ -67,6 +67,24 @@ pub(super) fn show(ctx: &egui::Context, state: &mut AppState, messages: &mut Vec
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
             ui.horizontal(|ui| {
+                let (start, end) = (draft.section.start, draft.section.end);
+                let action = if state.circuit_state.is_folded(start, end) {
+                    "Expand steps"
+                } else {
+                    "Collapse steps"
+                };
+                if ui
+                    .add_enabled(
+                        start >= 1 && start < end && end <= last_step,
+                        egui::Button::new(action),
+                    )
+                    .on_hover_text(
+                        "Change the grid view for this range. The section label is optional.",
+                    )
+                    .clicked()
+                {
+                    messages.push(Message::ToggleCircuitFold { start, end });
+                }
                 if ui.button("Save").clicked() {
                     messages.push(Message::SaveSection);
                 }

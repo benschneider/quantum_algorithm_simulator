@@ -9,6 +9,7 @@ use quantsim_core::{
 #[derive(Clone, Copy)]
 pub(super) enum SiteReadout<'a> {
     Measured(&'a [f64]),
+    Walkthrough(&'a [Option<f64>]),
     Input(&'a [Option<QubitPrep>]),
     Unavailable,
 }
@@ -19,7 +20,9 @@ impl<'a> SiteReadout<'a> {
         step: usize,
         readout: &'a SimulationState,
     ) -> Self {
-        if readout.wire_one_probabilities.len() == circuit.num_qubits {
+        if let Some(walkthrough) = &readout.walkthrough {
+            Self::Walkthrough(&walkthrough.wire_one)
+        } else if readout.wire_one_probabilities.len() == circuit.num_qubits {
             Self::Measured(&readout.wire_one_probabilities)
         } else if step == 0 && circuit.initial_state.is_none() {
             Self::Input(&circuit.initial_preps)
@@ -28,9 +31,26 @@ impl<'a> SiteReadout<'a> {
         }
     }
 
+    pub(super) fn depends_on_skip(self, wire: usize) -> bool {
+        matches!(self, Self::Walkthrough(values) if matches!(values.get(wire), Some(None)))
+    }
+
+    pub(super) fn show_probability(self, ui: &mut Ui, wire: usize) {
+        if let Some(p) = self.probability(wire) {
+            ui.label(format!("P(1) = {:.2}%", 100.0 * p));
+        } else if self.depends_on_skip(wire) {
+            ui.label("P(1) = ? · Depends on skipped work");
+        }
+    }
+
     pub(super) fn probability(self, wire: usize) -> Option<f64> {
         match self {
             Self::Measured(values) => values.get(wire).copied().map(|p| p.clamp(0.0, 1.0)),
+            Self::Walkthrough(values) => values
+                .get(wire)
+                .copied()
+                .flatten()
+                .map(|p| p.clamp(0.0, 1.0)),
             Self::Input(preps) => Some(match preps.get(wire).copied().flatten() {
                 None | Some(QubitPrep::Zero) => 0.0,
                 Some(QubitPrep::One) => 1.0,
@@ -94,6 +114,7 @@ pub(super) fn show_ancillas(ui: &mut Ui, circuit: &Circuit, readout: SiteReadout
             ui.horizontal_wrapped(|ui| {
                 for (wire, _) in ancillas {
                     let value = match readout.probability(wire) {
+                        None if readout.depends_on_skip(wire) => "?".to_owned(),
                         None => "—".to_owned(),
                         Some(p) if p <= 1e-6 => "0".to_owned(),
                         Some(p) if p >= 1.0 - 1e-6 => "1".to_owned(),

@@ -208,7 +208,7 @@ pub(super) fn draw_map(
                 ui.painter().text(
                     center,
                     Align2::CENTER_CENTER,
-                    &name,
+                    if readout.depends_on_skip(wire) { format!("{name}?") } else { name },
                     FontId::monospace((14.0 * zoom).max(1.0)),
                     label_color,
                 );
@@ -238,9 +238,7 @@ pub(super) fn draw_map(
                 }
                 hit.on_hover_ui(|ui| {
                     ui.strong(description);
-                    if let Some(p) = probability {
-                        ui.label(format!("P(1) = {:.2}%", 100.0 * p));
-                    }
+                    readout.show_probability(ui, wire);
                     let [x, y] = layout.positions[wire];
                     ui.label(format!("Position ({x}, {y})"));
                     if let Some(op) = operation {

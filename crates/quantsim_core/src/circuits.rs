@@ -15,6 +15,8 @@
 //!   template by its filename.
 
 use include_dir::{include_dir, Dir};
+mod period_finding;
+pub use period_finding::inspect::{inspect_modular_block, ModularBlock};
 
 static CIRCUITS_DIR: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/circuits");
 // The benchmark and editor share the same exported gate schedule.
@@ -34,6 +36,7 @@ pub fn get_circuit_names() -> Vec<String> {
         .filter_map(|f| f.path().file_name())
         .filter_map(|s| s.to_str())
         .chain(std::iter::once(SYCAMORE_PATCH.0))
+        .chain(period_finding::NAMES)
         .map(|s| s.to_string())
         .collect()
 }
@@ -50,6 +53,9 @@ pub fn get_circuit_names() -> Vec<String> {
 pub fn get_circuit(name: &str) -> Option<String> {
     if name == SYCAMORE_PATCH.0 {
         return Some(SYCAMORE_PATCH.1.to_owned());
+    }
+    if let Some(json) = period_finding::json(name) {
+        return Some(json);
     }
     CIRCUITS_DIR
         .get_file(name)

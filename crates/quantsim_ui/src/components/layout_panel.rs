@@ -105,6 +105,9 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState, messages: &mut Vec<M
         if let Some(section) = circuit.section_at(step).filter(|s| !s.description.is_empty()) {
             ui.add(egui::Label::new(&section.description).wrap());
         }
+        if let Some(first) = state.simulation_state.walkthrough.as_ref().and_then(|w| w.first_skipped_step) {
+            ui.small(format!("? · Depends on skipped work from step {first}."));
+        }
         site_readout::show_ancillas(ui, circuit, readout);
     }
     ui.separator();

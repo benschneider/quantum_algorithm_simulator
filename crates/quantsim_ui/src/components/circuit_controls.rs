@@ -130,13 +130,18 @@ fn show_memory_estimate(ui: &mut egui::Ui, state: &mut AppState, messages: &mut 
     let mut warning_mib = ui
         .data_mut(|data| data.get_persisted(id))
         .unwrap_or(DEFAULT_WARNING_MIB);
-    let (mut label, above) = ram_label(
-        crate::state::memory_estimate::displayed_peak_bytes(state),
-        warning_mib,
-    );
-    if let Some(mib) = state.ui_state.grouped_buffer_limit_mib {
-        label.push_str(&format!(" · grouped limit {mib} MiB"));
-    }
+    let (label, above) = if let Some(kib) = state.ui_state.walkthrough_budget_kib {
+        (format!("Walkthrough · {kib} KiB per group"), false)
+    } else {
+        let (mut label, above) = ram_label(
+            crate::state::memory_estimate::displayed_peak_bytes(state),
+            warning_mib,
+        );
+        if let Some(mib) = state.ui_state.grouped_buffer_limit_mib {
+            label.push_str(&format!(" · grouped limit {mib} MiB"));
+        }
+        (label, above)
+    };
     let mut text = egui::RichText::new(label);
     if above {
         text = text.color(ui.visuals().warn_fg_color).strong();
@@ -147,6 +152,25 @@ fn show_memory_estimate(ui: &mut egui::Ui, state: &mut AppState, messages: &mut 
         .show_ui(ui, |ui| {
             ui.set_width((ui.ctx().screen_rect().width() - 40.0).clamp(1.0, 300.0));
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            let mut budget = state.ui_state.walkthrough_budget_kib;
+            let mut walkthrough = budget.is_some();
+            if ui.checkbox(&mut walkthrough, "Budgeted walkthrough").changed() {
+                budget = walkthrough.then_some(1);
+            }
+            if let Some(kib) = &mut budget {
+                ui.horizontal(|ui| {
+                    ui.label("Workspace per group");
+                    ui.add(DragValue::new(kib).range(1..=u64::MAX / 1024).suffix(" KiB"));
+                });
+                ui.label("Run or step to see P(1) for each wire. A group that exceeds the workspace limit and later gates that depend on it show ?. The limit covers estimated state-vector work per connected group.");
+            }
+            if budget != state.ui_state.walkthrough_budget_kib {
+                messages.push(Message::SetWalkthroughBudgetKiB(budget));
+            }
+            if budget.is_some() {
+                return;
+            }
+            ui.separator();
             ui.horizontal(|ui| {
                 ui.label("Warn above");
                 if ui
@@ -161,6 +185,7 @@ fn show_memory_estimate(ui: &mut egui::Ui, state: &mut AppState, messages: &mut 
                 }
             });
             ui.label("This warning estimates major simulation buffers. Peak process memory also includes the app, allocator and runtime. You can run above this level.");
+            ui.separator();
             let mut limit = state.ui_state.grouped_buffer_limit_mib;
             let mut enabled = limit.is_some();
             if ui.checkbox(&mut enabled, "Limit grouped buffers").changed() {

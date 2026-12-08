@@ -2,6 +2,22 @@
 
 Open **File > Load Template** and expand a category. In the circuit grid, click a numbered column to read all wires after that step, or click a section heading to read its last step. Hover over a gate to see what it does in the example. In **Results**, q0 is the rightmost bit of each joint state. The probability beside a wire describes that wire alone.
 
+Use the triangle beside a section name to collapse its steps into one column. Click the compressed column to reveal the gates. For a range of your choice, set **First step** and **Last step** under **Sections** and click **Collapse steps**. Folding changes the view only. Playback still visits every numbered step.
+
+## Find a repeating pattern with a quantum circuit
+
+Open **Algorithms → Period finding (modulo 15)**. Keep doubling a number, starting at 1, and take the remainder after dividing by 15. The sequence starts 1, 2, 4, 8, 1. It repeats every four doublings. At step 1 the circuit prepares all 16 counting values at once. At step 3 each count is paired with the residue of 2 raised to that count. Each labeled multiplication gate permutes the entire work register, including residues the lesson never visits.
+
+At step 11 the inverse Fourier transform turns that repetition into four peaks. Open **Results → Ancilla register probabilities** to read q0–q3 together, with q0 as the low bit. Counting outcomes 0, 4, 8 and 12 each occur 25% of the time. Dividing the 16 possible bins by their spacing gives the period, 4.
+
+Try **Algorithms → Period finding (modulo 221)**. This time 2 returns to 1 after 24 doublings. At step 19 the six counting wires q0–q5 give 64 frequency bins. The spacing is 64/24, about 2.67 bins. Peaks between two bins spread into their neighbors. The extra wire q14 is an independent reference. It has a 25% chance of reading 1 from step 1 and a 75% chance after its last X gate. The modulo-15 circuit uses q8 for the same comparison.
+
+Click a **×** gate and choose **Read this step**. Follow a count through that multiplication, then compare it with other counts in the same remainder row. Just before the inverse QFT, remainder 1 belongs to counts 0, 4, 8 and 12 modulo 15, or to 0, 24 and 48 modulo 221. The count lists come from the gates. The probability beside each list comes from simulation at the selected step.
+
+In the modulo-15 lesson, open **×2** and choose **Expand into 9 gates**. Follow count 1 and use **Next gate** to watch the four work bits change. Their decimal value starts at 1, briefly reaches 3, and finishes at 2. The ×4 block expands into six gates. Use **Collapse 9 gates in grid** to tuck the expanded multiplication back into one column. Clicking **×2** in that column reveals the same nine gates again. Each group of three (CNOT, Toffoli, CNOT) swaps two work bits when its counting wire is 1. These reversible operations act on the whole superposition. Only the completed block gives the modular product. Reload the template to restore the compact circuit.
+
+Open the RAM estimate menu, enable **Budgeted walkthrough**, set **Workspace per group** to **1 KiB** and run either lesson again. A question mark means that the displayed result depends on work the editor skipped. Compare the independent reference with your full run. Its last X can still be followed even when a modular multiplication was skipped.
+
 ## Follow a ring or a tree
 
 Under **Qubit layouts**, open **Ring interferometer (8 qubits)** and step through the 2D map. At step 4 the excitation is equally likely to be at q0 or q1. Three pairs of SWAPs carry those amplitudes around opposite sides of the ring. At step 11 they recombine and q4 reads 1 with certainty. To send the excitation to q5 instead, open **Circuit**, right-click the Z on q4 in step 8 to remove it, and press **Run**.

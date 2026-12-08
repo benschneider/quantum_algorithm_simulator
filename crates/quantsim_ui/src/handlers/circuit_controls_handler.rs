@@ -21,7 +21,16 @@ pub fn handle_circuit_controls_message(
         }
         Message::SetQubitRole { row, role } => {
             if let Some(wire) = state.circuit_state.circuit.qubit_roles.get_mut(row) {
-                *wire = role;
+                if *wire != role {
+                    *wire = role;
+                    state.simulation_state.modular = None;
+                    state.circuit_state.clear_folds();
+                }
+                state.simulation_state.ancilla_register =
+                    crate::components::results_panel::ancilla_register(
+                        &state.circuit_state.circuit,
+                        state.simulation_state.quantum_state.as_ref(),
+                    );
             }
         }
         Message::ChangeTimesteps(new_timesteps) => {
@@ -43,7 +52,10 @@ pub fn handle_circuit_controls_message(
                     .circuit
                     .set_section(draft.original_start, section)
                 {
-                    Ok(()) => state.ui_state.section_editor = None,
+                    Ok(()) => {
+                        state.circuit_state.clear_folds();
+                        state.ui_state.section_editor = None;
+                    }
                     Err(error) => draft.error = Some(error),
                 }
             }
@@ -56,6 +68,7 @@ pub fn handle_circuit_controls_message(
                 .and_then(|draft| draft.original_start)
             {
                 state.circuit_state.circuit.remove_section(start);
+                state.circuit_state.clear_folds();
             }
         }
         Message::CircuitDimensionsChanged {
@@ -74,6 +87,9 @@ pub fn handle_circuit_controls_message(
 }
 
 fn resize_steps(state: &mut AppState, count: usize) {
+    if count != state.circuit_state.num_timesteps {
+        state.circuit_state.clear_folds();
+    }
     if count < state.circuit_state.num_timesteps {
         state.ui_state.section_editor = None;
     }
@@ -107,6 +123,7 @@ fn resize_wires(state: &mut AppState, count: usize) -> bool {
             state.ui_state.error_message = Some(error);
             return false;
         }
+        state.circuit_state.clear_folds();
         state.simulation_state = Default::default();
         state.ui_state.clear_experiment_context();
         state.ui_state.current_timestep = 0;

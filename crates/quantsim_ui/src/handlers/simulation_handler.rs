@@ -1,3 +1,5 @@
+mod budget_walkthrough;
+
 use crate::{
     messages::Message,
     state::{AppState, CircuitState, SimulationState},
@@ -6,6 +8,7 @@ use quantsim_core::core::circuit::{Circuit, ValidationError};
 use quantsim_core::core::engine::QuantumState;
 
 pub(super) fn invalidate_edited_gate(state: &mut AppState, column: usize) {
+    state.circuit_state.refresh_fold_labels(column + 1);
     if column < state.ui_state.current_timestep {
         state.simulation_state = Default::default();
         if state.ui_state.experiment.is_some() {
@@ -63,17 +66,44 @@ pub fn handle_simulation_message(
         return;
     }
     state.ui_state.current_timestep = step_count;
-    match simulate(
-        circuit,
-        step_count,
-        &mut state.simulation_state,
-        timestep.is_none(),
-        state
-            .ui_state
-            .grouped_buffer_limit_mib
-            .map(|mib| mib.saturating_mul(1 << 20)),
-    ) {
-        Ok(()) => {
+    let (circuit, block) = state
+        .circuit_state
+        .circuit_and_block(step_count.checked_sub(1));
+    let result = if let Some(kib) = state.ui_state.walkthrough_budget_kib {
+        budget_walkthrough::run(circuit, step_count, kib.saturating_mul(1024), block).map(
+            |(readout, pairs)| {
+                state.simulation_state = SimulationState::from_walkthrough(readout);
+                pairs
+            },
+        )
+    } else {
+        simulate(
+            circuit,
+            step_count,
+            &mut state.simulation_state,
+            timestep.is_none(),
+            state
+                .ui_state
+                .grouped_buffer_limit_mib
+                .map(|mib| mib.saturating_mul(1 << 20)),
+        )
+        .map(|()| {
+            let quantum = state.simulation_state.quantum_state.as_ref()?;
+            Some(modular_pairs(quantum, block?))
+        })
+    };
+    match result {
+        Ok(pair_probabilities) => {
+            state.simulation_state.modular =
+                block.map(|_| crate::state::simulation_state::ModularReadout {
+                    step: step_count,
+                    pair_probabilities,
+                });
+            state.simulation_state.ancilla_register =
+                crate::components::results_panel::ancilla_register(
+                    circuit,
+                    state.simulation_state.quantum_state.as_ref(),
+                );
             state.ui_state.error_message = None;
             if timestep.is_none() {
                 state.circuit_state.circuit.refresh_automatic_sections();
@@ -84,6 +114,28 @@ pub fn handle_simulation_message(
             state.ui_state.error_message = Some(format!("Simulation failed: {error}"));
         }
     }
+}
+
+/// Marginalize all spectator wires in the evolved state.
+fn modular_pairs(state: &QuantumState, block: &quantsim_core::circuits::ModularBlock) -> Vec<f64> {
+    let register = |address: usize, wires: &[usize]| {
+        wires
+            .iter()
+            .enumerate()
+            .fold(0, |bits, (i, &wire)| bits | (((address >> wire) & 1) << i))
+    };
+    let mut pairs = vec![0.; block.remainders.len()];
+    for (address, amplitude) in state.state_vector.iter().enumerate() {
+        let mass = amplitude.norm_sqr();
+        if mass == 0. {
+            continue;
+        }
+        let count = register(address, &block.count_wires);
+        if register(address, &block.work_wires) == block.remainders[count] {
+            pairs[count] += f64::from(mass);
+        }
+    }
+    pairs
 }
 
 fn simulate(
@@ -229,6 +281,8 @@ fn compact_readout(
 
 #[cfg(test)]
 mod grouped_tests;
+#[cfg(test)]
+mod period_walkthrough_tests;
 
 #[cfg(test)]
 mod tests {

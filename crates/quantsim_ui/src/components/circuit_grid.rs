@@ -5,6 +5,13 @@ use crate::ui::circuit_grid::{self, GridCell};
 use egui::{Color32, RichText};
 use quantsim_core::circuit::QubitRole;
 
+// Match egui's disclosure icon even when the active font has no triangle glyph.
+fn paint_disclosure(ui: &mut egui::Ui, response: &egui::Response, center: egui::Pos2, open: bool) {
+    let mut icon = response.clone();
+    icon.rect = egui::Rect::from_center_size(center, egui::vec2(12., 12.));
+    egui::collapsing_header::paint_default_icon(ui, if open { 1. } else { 0. }, &icon);
+}
+
 fn role_name(role: Option<QubitRole>) -> &'static str {
     match role {
         Some(QubitRole::Data) => "Data",
@@ -41,12 +48,14 @@ pub fn circuit_grid(
     current_timestep: usize,
 ) {
     let circuit = &state.circuit_state.circuit;
-    let grid = circuit_grid::generate_grid_in_view(
+    let folds = state.circuit_state.visible_folds();
+    let grid = circuit_grid::calculate_grid_layout_with_folds(
         circuit,
         ui,
         state.circuit_state.num_timesteps,
         current_timestep,
         ui.clip_rect(),
+        &folds,
     );
 
     let response = ui.interact(grid.rect, ui.id(), egui::Sense::click());
@@ -95,7 +104,7 @@ pub fn circuit_grid(
         next_widget = index + 1;
         // Clip both painting and hit testing where a partial cell meets a pinned header.
         ui.set_clip_rect(match cell {
-            GridCell::Section { .. } | GridCell::Timestep { .. } => columns.with_max_y(corner.bottom()),
+            GridCell::Section { .. } | GridCell::Timestep { .. } | GridCell::Folded { .. } => columns.with_max_y(corner.bottom()),
             GridCell::QubitLabel { .. } => rows.with_max_x(corner.right()),
             _ => body,
         });
@@ -128,16 +137,52 @@ pub fn circuit_grid(
             GridCell::Section { rect, index } => {
                 let section = &circuit.sections[*index];
                 let active = (section.start..=section.end).contains(&current_timestep);
-                let button = egui::Button::new(&section.label)
-                    .selected(active)
-                    .truncate();
-                let response = ui.place(*rect, button).on_hover_ui(|ui| {
-                    ui.label(format!("{} · steps {}–{}", section.label, section.start, section.end));
-                    if !section.description.is_empty() { ui.label(&section.description); }
-                    ui.label(format!("Inspect all wires after step {}", section.end));
+                // Keep the whole section in one parent ID slot as its controls change.
+                ui.place(*rect, |ui: &mut egui::Ui| {
+                    let mut title_rect = *rect;
+                    if section.end > section.start && rect.width() >= 36. {
+                        let folded = state.circuit_state.is_folded(section.start, section.end);
+                        let action = if folded { "Expand" } else { "Collapse" };
+                        let hint = format!("{action} {} (steps {}–{})", section.label, section.start, section.end);
+                        let toggle_rect = rect.with_max_x(rect.left() + 19.);
+                        let response = ui.place(toggle_rect, egui::Button::new("").frame(false))
+                            .on_hover_text(&hint);
+                        paint_disclosure(ui, &response, toggle_rect.center(), !folded);
+                        ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(hint));
+                        if response.clicked() {
+                            messages.push(Message::ToggleCircuitFold { start: section.start, end: section.end });
+                        }
+                        title_rect.min.x = toggle_rect.right();
+                    }
+                    let response = ui.place(title_rect, egui::Button::new(&section.label).selected(active).truncate())
+                        .on_hover_ui(|ui| {
+                            ui.label(format!("{} · steps {}–{}", section.label, section.start, section.end));
+                            if !section.description.is_empty() { ui.label(&section.description); }
+                            ui.label(format!("Inspect all wires after step {}", section.end));
+                        });
+                    if response.clicked() {
+                        messages.push(Message::SelectTimestep(section.end));
+                    }
+                    response
                 });
+            }
+            GridCell::Folded { rect, start, end } => {
+                let active = (*start..=*end).contains(&current_timestep);
+                let name = state.circuit_state.fold_label(*start, *end);
+                let range = format!("{start}–{end}");
+                let hint = match name {
+                    Some(name) => format!("Expand {name} · steps {range}"),
+                    None => format!("Expand steps {range}"),
+                };
+                let label = name.filter(|name| name.starts_with('×')).unwrap_or(&range);
+                let response = ui.place(*rect, egui::Button::new(label).selected(active).truncate())
+                    .on_hover_text(&hint);
+                if label.chars().count() <= 4 && rect.width() >= 45. {
+                    paint_disclosure(ui, &response, egui::pos2(rect.left() + 7., rect.center().y), false);
+                }
+                ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(hint));
                 if response.clicked() {
-                    messages.push(Message::SelectTimestep(section.end));
+                    messages.push(Message::ToggleCircuitFold { start: *start, end: *end });
                 }
             }
             GridCell::Timestep { rect, step } => {
@@ -277,11 +322,9 @@ pub fn circuit_grid(
     if ui.input(|i| i.pointer.any_released()) {
         if let Some(payload) = egui::DragAndDrop::payload::<DraggedItem>(ui.ctx()) {
             if let DraggedItem::GridGate(row, col) = payload.as_ref() {
-                if !grid
-                    .grid_rect
-                    .intersect(body)
-                    .contains(ui.input(|i| i.pointer.hover_pos().unwrap_or_default()))
-                {
+                let pos = ui.input(|i| i.pointer.hover_pos().unwrap_or_default());
+                let on_fold = grid.cells.iter().any(|cell| matches!(cell, GridCell::Folded { rect, .. } if rect.contains(pos)));
+                if !on_fold && !grid.grid_rect.intersect(body).contains(pos) {
                     messages.push(Message::DeleteGate(*row, *col));
                 }
             }

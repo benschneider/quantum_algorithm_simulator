@@ -3,10 +3,16 @@ use crate::state::simulation_state::{CompactSamples, COMPACT_SHOTS};
 use crate::state::ui_state::ResultsView;
 use crate::state::AppState;
 use egui_plot::{Bar, BarChart, GridMark, Plot};
-use quantsim_core::{circuit::QubitRole, core::engine::QuantumState, BasisIndex};
+use quantsim_core::{
+    circuit::{Circuit, QubitRole},
+    core::engine::QuantumState,
+    BasisIndex,
+};
 
 mod cut;
 mod overview;
+mod register;
+pub(crate) use register::ancilla_register;
 mod waveform;
 
 pub fn results_panel(ui: &mut egui::Ui, state: &mut AppState) -> Option<Message> {
@@ -25,6 +31,27 @@ pub fn results_panel(ui: &mut egui::Ui, state: &mut AppState) -> Option<Message>
         ui.heading(format!("After step {step}"));
     }
 
+    if let Some(walkthrough) = &simulation.walkthrough {
+        ui.strong("Budgeted walkthrough");
+        if let Some(first) = walkthrough.first_skipped_step {
+            ui.label(format!(
+                "First skipped step: {first}. A ? marks a readout that depends on skipped work."
+            ));
+            ui.label("Joint state: ?");
+        } else {
+            ui.label("All wire probabilities computed within the budget.");
+        }
+        wire_table(
+            ui,
+            circuit,
+            state.ui_state.selected_layout_wire,
+            walkthrough.wire_one.iter().copied(),
+        );
+        return None;
+    }
+    if let Some((wires, probabilities)) = &simulation.ancilla_register {
+        register::show(ui, wires, probabilities, circuit.section_at(step));
+    }
     if let Some(solver) = simulation.solver_label() {
         ui.small(solver);
     }
@@ -63,37 +90,12 @@ pub fn results_panel(ui: &mut egui::Ui, state: &mut AppState) -> Option<Message>
         ui.separator();
     }
 
-    ui.strong("Wire readout");
-    ui.small("P(1) is the exact probability of measuring 1 in the computational basis.");
-    egui::Grid::new("wire_readout")
-        .striped(true)
-        .show(ui, |ui| {
-            for title in ["Wire", "Role", "P(1)"] {
-                ui.strong(title);
-            }
-            ui.end_row();
-            for (wire, probability) in simulation.wire_one_probabilities.iter().enumerate() {
-                let role = match circuit.qubit_roles.get(wire).copied().flatten() {
-                    Some(QubitRole::Data) => "Data",
-                    Some(QubitRole::Ancilla) => "Ancilla",
-                    None => "Unlabeled",
-                };
-                let label = egui::RichText::new(format!("q{wire}")).monospace();
-                if state.ui_state.selected_layout_wire == Some(wire) {
-                    ui.label(
-                        label
-                            .strong()
-                            .background_color(ui.visuals().selection.bg_fill),
-                    )
-                    .on_hover_text("Selected wire in the layout view");
-                } else {
-                    ui.label(label);
-                }
-                ui.label(role);
-                ui.monospace(format!("{:.2}%", probability * 100.0));
-                ui.end_row();
-            }
-        });
+    wire_table(
+        ui,
+        circuit,
+        state.ui_state.selected_layout_wire,
+        simulation.wire_one_probabilities.iter().copied().map(Some),
+    );
 
     let quantum_state = simulation.quantum_state.as_ref()?;
     ui.separator();
@@ -128,6 +130,50 @@ pub fn results_panel(ui: &mut egui::Ui, state: &mut AppState) -> Option<Message>
     ui.small("Bar color shows phase. Hover over a state for its amplitude and phase.");
     probability_plot(ui, quantum_state, page);
     message
+}
+
+fn wire_table(
+    ui: &mut egui::Ui,
+    circuit: &Circuit,
+    selected: Option<usize>,
+    values: impl Iterator<Item = Option<f64>>,
+) {
+    ui.strong("Wire readout");
+    ui.small("P(1) is the exact probability of measuring 1 in the computational basis.");
+    egui::Grid::new("wire_readout")
+        .striped(true)
+        .show(ui, |ui| {
+            for title in ["Wire", "Role", "P(1)"] {
+                ui.strong(title);
+            }
+            ui.end_row();
+            for (wire, probability) in values.enumerate() {
+                let role = match circuit.qubit_roles.get(wire).copied().flatten() {
+                    Some(QubitRole::Data) => "Data",
+                    Some(QubitRole::Ancilla) => "Ancilla",
+                    None => "Unlabeled",
+                };
+                let label = egui::RichText::new(format!("q{wire}")).monospace();
+                if selected == Some(wire) {
+                    ui.label(
+                        label
+                            .strong()
+                            .background_color(ui.visuals().selection.bg_fill),
+                    )
+                    .on_hover_text("Selected wire in the layout view");
+                } else {
+                    ui.label(label);
+                }
+                ui.label(role);
+                match probability {
+                    Some(p) => ui.monospace(format!("{:.2}%", p * 100.0)),
+                    None => ui
+                        .monospace("?")
+                        .on_hover_text("This wire depends on skipped work."),
+                };
+                ui.end_row();
+            }
+        });
 }
 
 fn show_joint_samples(ui: &mut egui::Ui, samples: &CompactSamples, width: usize) {
@@ -267,6 +313,49 @@ mod tests {
     use super::*;
     use crate::app::QCSimApp;
     use quantsim_core::core::types::Gate;
+
+    #[test]
+    fn budgeted_results_show_unknowns_and_independent_marginals_in_every_view() {
+        use crate::state::simulation_state::WalkthroughReadout;
+        let mut app = QCSimApp::default();
+        app.handle_message(Message::SelectTimestep(1));
+        let ctx = egui::Context::default();
+        // Even if a previous frame showed a full run, the partial result is authoritative.
+        app.state.simulation_state.walkthrough = Some(WalkthroughReadout {
+            first_skipped_step: Some(1),
+            wire_one: vec![None, Some(0.5)],
+        });
+        for view in [
+            ResultsView::Waveform,
+            ResultsView::Overview,
+            ResultsView::EntanglementCut,
+        ] {
+            app.state.ui_state.results_view = view;
+            let frame = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| results_panel(ui, &mut app.state));
+            });
+            let labels: Vec<_> = frame
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text()),
+                    _ => None,
+                })
+                .collect();
+            for expected in ["q0", "q1", "?", "50.00%", "Joint state: ?"] {
+                assert!(labels.contains(&expected), "missing {expected}: {labels:?}");
+            }
+            for stale in [
+                "Exact probabilities",
+                "Joint samples",
+                "Joint probabilities",
+                "Amplitude waveform",
+                "0.00%",
+            ] {
+                assert!(!labels.contains(&stale), "unexpected {stale}: {labels:?}");
+            }
+        }
+    }
 
     #[test]
     fn overview_selection_survives_new_readouts_and_resizing() {
