@@ -1,4 +1,7 @@
+mod navigation;
 mod section_axis;
+
+use navigation::Navigation;
 
 use super::qubit_layout::{check_regions, local_coordinates, site_name};
 use super::site_readout::{probability_color, SiteReadout};
@@ -22,7 +25,18 @@ struct Projection {
 }
 
 impl Projection {
+    #[cfg(test)]
     fn new(layout: &QubitLayout, steps: usize, camera: &StackCamera, viewport: Rect) -> Self {
+        Self::project(layout, steps, camera, viewport, &Navigation::default())
+    }
+
+    fn project(
+        layout: &QubitLayout,
+        steps: usize,
+        camera: &StackCamera,
+        viewport: Rect,
+        nav: &Navigation,
+    ) -> Self {
         let coords = local_coordinates(&layout.positions);
         let bounds = Rect::from_points(&coords);
         let unit = bounds.width().max(bounds.height()).max(1.0);
@@ -65,7 +79,9 @@ impl Projection {
         let scale = (space.width() / extents.width().max(0.001))
             .min(space.height() / extents.height().max(0.001))
             .max(1.0);
-        let place = |p: Pos2| space.center() + (p - extents.center()) * scale;
+        let scale = scale * nav.zoom;
+        let center = space.center() + nav.pan;
+        let place = |p: Pos2| center + (p - extents.center()) * scale;
         let base = coords
             .into_iter()
             .map(|p| {
@@ -189,17 +205,18 @@ pub(super) fn draw_stack(
     let active = timestep.min(end);
     let (rect, response) =
         ui.allocate_exact_size(canvas_size(ui, expanded), Sense::click_and_drag());
-    let dragging = response.dragged_by(PointerButton::Primary);
-    if dragging {
-        let delta = response.drag_delta();
-        camera.yaw = (camera.yaw + delta.x * 0.55 + 180.0).rem_euclid(360.0) - 180.0;
-        camera.pitch = (camera.pitch - delta.y * 0.35).clamp(0.0, 75.0);
-    }
     let mut plot = rect;
     if !circuit.sections.is_empty() {
         plot.min.x += (rect.width() * 0.30).min(132.0);
     }
-    let view = Projection::new(layout, end, camera, plot);
+    let nav_id = response
+        .id
+        .with(("stack_navigation", circuit.num_qubits, end));
+    let mut nav = ui
+        .data(|data| data.get_temp::<Navigation>(nav_id))
+        .unwrap_or_default();
+    let dragging = nav.gestures(ui, &response, plot.center(), camera);
+    let view = Projection::project(layout, end, camera, plot, &nav);
     let steps = visible_steps(end, active);
     let painter = ui.painter_at(rect);
     let visuals = ui.visuals();
@@ -452,7 +469,11 @@ pub(super) fn draw_stack(
                 .filter(|s| s.step == active && selected != Some(s.wire)),
         )
     {
-        if selected != Some(site.wire) && (crowded || (count > 8 && site.op.is_none())) {
+        if !rect.contains(site.pos)
+            || (nav.zoom == 1.0
+                && selected != Some(site.wire)
+                && (crowded || (count > 8 && site.op.is_none())))
+        {
             continue;
         }
         let mut name = site_name(circuit, site.wire);
@@ -480,7 +501,7 @@ pub(super) fn draw_stack(
         physical,
         response.hover_pos().filter(|_| !dragging),
     );
-    let picked = if response.clicked_by(PointerButton::Primary) {
+    let picked = if !dragging && response.clicked_by(PointerButton::Primary) {
         response
             .interact_pointer_pos()
             .and_then(|pos| pick_site(&sites, pos, active))
@@ -528,11 +549,17 @@ pub(super) fn draw_stack(
             }
         });
     }
+    let anchor = selected
+        .filter(|&q| q < count)
+        .map(|q| view.site(q, active).0)
+        .filter(|p| rect.contains(*p))
+        .unwrap_or(plot.center());
+    nav.controls(ui, anchor - plot.center());
+    ui.data_mut(|data| data.insert_temp(nav_id, nav));
     ui.horizontal_wrapped(|ui| {
         ui.weak("Time runs upward");
         ui.colored_label(physical, "Dashed · physical link");
         ui.colored_label(gate, "Gold · gate");
-        ui.weak("Drag to orbit");
     });
     if !regions.is_empty() {
         check_regions::legend(ui, layout, regions, active);
@@ -916,6 +943,97 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn zoom_pan_and_fit_keep_the_rendered_sites_clickable() {
+        let ctx = egui::Context::default();
+        let circuit = Circuit::new(3);
+        let layout = QubitLayout::line(3);
+        let mut camera = StackCamera::default();
+        let mut canvas = Rect::NOTHING;
+        let mut frame = |events| {
+            let mut picked = None;
+            let output = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 600.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        canvas =
+                            Rect::from_min_size(ui.next_widget_position(), canvas_size(ui, false));
+                        picked = draw_stack(
+                            ui,
+                            &circuit,
+                            (&layout, &[]),
+                            (0, Some(1)),
+                            &mut camera,
+                            false,
+                            SiteReadout::Unavailable,
+                        );
+                    });
+                },
+            );
+            (picked, output)
+        };
+        let button = |p, pressed| Event::PointerButton {
+            pos: p,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let click = |p| vec![Event::PointerMoved(p), button(p, true), button(p, false)];
+        let label = |out: &egui::FullOutput, name: &str| {
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == name => {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let sites = |out: &egui::FullOutput| {
+            out.shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    Shape::Circle(c) if c.radius == 5.5 => Some(c.center),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let (_, initial) = frame(vec![]);
+        let before = sites(&initial);
+        assert_eq!(before.len(), 3);
+        frame(click(label(&initial, "+")));
+        let (_, zoomed) = frame(vec![]);
+        label(&zoomed, "150%");
+        let after = sites(&zoomed);
+        assert!((after[0].distance(after[1]) / before[0].distance(before[1]) - 1.5).abs() < 1e-4);
+        let anchor = before[1];
+        assert!(after[1].distance(anchor) < 0.1);
+        frame(click(label(&zoomed, "Pan")));
+        let delta = vec2(30.0, 16.0);
+        frame(vec![Event::PointerMoved(anchor), button(anchor, true)]);
+        frame(vec![Event::PointerMoved(anchor + delta)]);
+        assert!(frame(vec![button(anchor + delta, false)]).0.is_none());
+        let (_, panned) = frame(vec![]);
+        assert!(sites(&panned)[1].distance(anchor + delta) < 0.1);
+        assert_eq!(frame(click(anchor + delta)).0, Some((1, 0)));
+        frame(click(label(&panned, "Fit")));
+        assert_eq!(sites(&frame(vec![]).1), before);
+
+        // Pinch and Ctrl-scroll zoom at the pointer instead of the selection.
+        frame(vec![Event::PointerMoved(before[0]), Event::Zoom(2.0)]);
+        let pinched = sites(&frame(vec![]).1);
+        assert!(pinched[0].distance(before[0]) < 0.1);
+        assert!(
+            (pinched[0].distance(pinched[1]) / before[0].distance(before[1]) - 2.0).abs() < 1e-4
+        );
     }
 
     #[test]

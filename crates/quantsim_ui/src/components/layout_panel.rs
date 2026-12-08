@@ -302,7 +302,7 @@ fn camera_controls(ui: &mut egui::Ui, camera: &mut StackCamera) {
                 .suffix("°")
                 .step_by(1.0),
         );
-        if ui.small_button("Reset view").clicked() {
+        if ui.small_button("Reset angles").clicked() {
             *camera = StackCamera::default();
         }
     });
