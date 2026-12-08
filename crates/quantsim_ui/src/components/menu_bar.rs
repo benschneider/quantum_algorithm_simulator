@@ -31,6 +31,7 @@ pub fn menu_bar(state: &mut AppState, ui: &mut egui::Ui) -> Vec<Message> {
     ui.menu_button("View", |ui| {
         ui.checkbox(&mut state.ui_state.show_gate_editor_window, "Gate Editor");
         ui.checkbox(&mut state.ui_state.show_results_window, "Results");
+        ui.checkbox(&mut state.ui_state.inspector_floating, "Floating Inspector");
     });
     ui.menu_button("Settings", |ui| {
         if ui.button("Set Initial State...").clicked() {

@@ -176,6 +176,10 @@ fn site_radius(site: &Site<'_>, active: usize) -> f32 {
 
 fn canvas_size(ui: &Ui, expanded: bool) -> Vec2 {
     let width = ui.available_width().max(1.0);
+    if expanded && ui.layer_id().order == egui::Order::Middle {
+        // The window scroll area's viewport follows the user's resize in both directions.
+        return vec2(width, (ui.clip_rect().height() - 170.0).max(140.0));
+    }
     if expanded {
         // The scroll area's clip height tracks the space above a mobile results drawer.
         let height = (ui.ctx().screen_rect().height() * 0.60)

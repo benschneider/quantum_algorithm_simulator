@@ -18,6 +18,7 @@ use quantsim_core::circuit::{Circuit, QubitLayout};
 pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState, messages: &mut Vec<Message>) {
     let circuit = &state.circuit_state.circuit;
     let view = &mut state.ui_state;
+    let floating = view.inspector_floating;
     let full_layout = view.active_central_tab == CentralPanelTab::Layout;
     let step = view.current_timestep;
     let readout = SiteReadout::for_step(circuit, step, &state.simulation_state);
@@ -61,7 +62,13 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState, messages: &mut Vec<M
                 view.selected_layout_wire.get_or_insert(0);
             }
         }
+        if ui.small_button(if floating { "Dock Inspector" } else { "Float Inspector" })
+            .on_hover_text(if floating { "Return the Inspector to the editor." } else { "Open a movable, resizable Inspector." })
+            .clicked() {
+            view.inspector_floating = !floating;
+        }
         if !full_layout && ui.small_button("Open Layout").clicked() {
+            view.inspector_floating = false;
             view.active_central_tab = CentralPanelTab::Layout;
         }
     });
@@ -72,6 +79,14 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState, messages: &mut Vec<M
             _ => format!("Step {step}"),
         };
         ui.label(caption);
+        if floating {
+            if ui.add_enabled(step > 0, egui::Button::new("Previous step")).clicked() {
+                messages.push(Message::ReadInspectorStep(step - 1));
+            }
+            if ui.add_enabled(step < circuit.steps.len(), egui::Button::new("Next step")).clicked() {
+                messages.push(Message::ReadInspectorStep(step + 1));
+            }
+        }
         if !circuit.sections.is_empty() {
             ui.menu_button("Read section", |ui| {
                 egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
@@ -157,7 +172,7 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState, messages: &mut Vec<M
             (visible, regions),
             (step, view.selected_layout_wire),
             &mut view.stack_camera,
-            full_layout,
+            full_layout || floating,
             readout,
         ) {
             messages.push(Message::InspectLayoutSite { wire, step });

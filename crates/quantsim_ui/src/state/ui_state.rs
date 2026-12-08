@@ -160,6 +160,7 @@ pub struct UIState {
     pub(crate) mps_ladder: crate::components::mps_ladder::LadderWindow,
     pub show_gate_editor_window: bool,
     pub show_results_window: bool,
+    pub inspector_floating: bool,
     pub grouped_buffer_limit_mib: Option<u64>,
     pub walkthrough_budget_kib: Option<u64>,
     /// A lesson can supply its own budget until the editor loads another circuit.
@@ -229,6 +230,7 @@ impl Default for UIState {
             mps_ladder: Default::default(),
             show_gate_editor_window: false,
             show_results_window: false,
+            inspector_floating: false,
             grouped_buffer_limit_mib: None,
             walkthrough_budget_kib: None,
             lesson_walkthrough_budget: None,

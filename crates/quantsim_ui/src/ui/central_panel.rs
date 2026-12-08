@@ -92,20 +92,16 @@ pub fn render(state: &mut AppState, ctx: &egui::Context, messages: &mut Vec<Mess
                             gate_palette::gate_palette(state, ui, messages);
                         });
                         ui.add_space(6.0);
-                        let width = layout_width(ui, state).min(660.0);
-                        detail_panel(ui, "Inspector", width, true, |ui| {
-                            layout_panel::show(ui, state, messages);
-                            if let Some(experiment) = &state.ui_state.experiment {
-                                ui.separator();
-                                ui.strong(experiment.title());
-                                let step = state.ui_state.current_timestep;
-                                let snapshot = state.simulation_state.quantum_state.as_ref();
-                                if experiment.show_context(ui, step, snapshot) {
-                                    messages.push(Message::SelectTimestep(step));
-                                }
-                            }
-                        });
+                        if !state.ui_state.inspector_floating {
+                            let width = layout_width(ui, state).min(660.0);
+                            detail_panel(ui, "Inspector", width, true, |ui| inspector(ui, state, messages));
+                        }
                     });
+            }
+            CentralPanelTab::Layout if state.ui_state.inspector_floating => {
+                if ui.button("Dock Inspector here").clicked() {
+                    state.ui_state.inspector_floating = false;
+                }
             }
             CentralPanelTab::Layout => {
                 egui::ScrollArea::vertical()
@@ -122,7 +118,35 @@ pub fn render(state: &mut AppState, ctx: &egui::Context, messages: &mut Vec<Mess
             }
         }
     });
+    if state.ui_state.inspector_floating {
+        let screen = ctx.screen_rect();
+        let mut open = true;
+        egui::Window::new("Inspector")
+            .id(egui::Id::new("floating_circuit_inspector"))
+            .default_pos(screen.min + egui::vec2(12.0, 125.0))
+            .default_size(screen.size() * egui::vec2(0.78, 0.68))
+            .min_size(egui::vec2(230.0, 160.0).min(screen.size() * 0.85))
+            .resizable(true)
+            .vscroll(true)
+            .open(&mut open)
+            .show(ctx, |ui| inspector(ui, state, messages));
+        if !open {
+            state.ui_state.inspector_floating = false;
+        }
+    }
     gate_palette::show_qft_builder(ctx, state, messages);
+}
+
+fn inspector(ui: &mut egui::Ui, state: &mut AppState, messages: &mut Vec<Message>) {
+    layout_panel::show(ui, state, messages);
+    if let Some(experiment) = &state.ui_state.experiment {
+        ui.separator();
+        ui.strong(experiment.title());
+        let step = state.ui_state.current_timestep;
+        if experiment.show_context(ui, step, state.simulation_state.quantum_state.as_ref()) {
+            messages.push(Message::SelectTimestep(step));
+        }
+    }
 }
 
 fn layout_width(ui: &egui::Ui, state: &AppState) -> f32 {
