@@ -30,6 +30,7 @@ impl CircuitFold {
 #[derive(Debug)]
 pub struct CircuitState {
     pub circuit: Circuit,
+    pub(crate) walkthrough_steps: std::collections::BTreeMap<usize, super::simulation_state::StepAvailability>,
     /// Derived drawing data, shared by both layout views until a circuit edit.
     pub(crate) inferred_check_regions: Option<Vec<CheckRegion>>,
     pub(crate) modular_block_cache: Option<(usize, Option<ModularBlock>)>,
@@ -356,6 +357,7 @@ impl Default for CircuitState {
             num_timesteps,
             palette_custom_matrix: DMatrix::identity(2, 2),
             wide_buffer_estimate: None,
+            walkthrough_steps: Default::default(),
             inferred_check_regions: None,
             modular_block_cache: None,
             folded_ranges: Vec::new(),

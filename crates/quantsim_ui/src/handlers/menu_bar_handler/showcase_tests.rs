@@ -128,3 +128,62 @@ fn grouped_blocks_1024_bridge_changes_correlations_with_equal_wire_marginals() {
         assert!((disagreement - expected).abs() < 1e-6);
     }
 }
+
+#[test]
+fn ising_template_shows_interference_and_respects_the_lesson_budget() {
+    use crate::state::simulation_state::StepAvailability;
+    let mut app = QCSimApp::default();
+    app.state.ui_state.active_central_tab = CentralPanelTab::Molecule;
+    app.handle_message(Message::LoadTemplate("ising_chain_1000.json".into()));
+    assert_eq!(
+        app.state.ui_state.active_central_tab,
+        CentralPanelTab::Circuit
+    );
+    assert!(app.state.ui_state.show_results_window);
+    assert_eq!(app.state.ui_state.current_timestep, 1);
+    assert_eq!(app.state.ui_state.active_walkthrough_budget(), Some(180));
+    assert_eq!(app.state.circuit_state.num_timesteps, 9);
+    let theta = std::f64::consts::FRAC_PI_4;
+    for step in 0..=9 {
+        app.handle_message(Message::SelectTimestep(step));
+        let readout = app.state.simulation_state.walkthrough.as_ref().unwrap();
+        assert_eq!(readout.wire_one.len(), 1000);
+        for (q, p) in readout.wire_one.iter().enumerate() {
+            // Each neighbor contributes cos(theta) to <X>. An odd wire's local
+            // phase contributes cos(pi/2) = 0. The final H reads <X> as <Z>.
+            let expected = match (step, q) {
+                (0, _) => 0.0,
+                (9, 0) => (1.0 - theta.cos()) / 2.0,
+                (9, q) if q % 2 == 0 => (1.0 - theta.cos().powi(2)) / 2.0,
+                _ => 0.5,
+            };
+            assert!((p.unwrap() - expected).abs() < 2e-6, "step {step} wire {q}");
+        }
+    }
+    app.handle_message(Message::DeleteGate(1, 1));
+    app.handle_message(Message::RunSimulation);
+    let readout = app.state.simulation_state.walkthrough.as_ref().unwrap();
+    assert!((readout.wire_one[1].unwrap() - 0.25).abs() < 2e-6);
+
+    app.handle_message(Message::SetWalkthroughBudgetKiB(Some(1)));
+    app.handle_message(Message::ReadInspectorStep(6));
+    let readout = app.state.simulation_state.walkthrough.as_ref().unwrap();
+    assert_eq!(readout.first_skipped_step, Some(6));
+    assert!(readout.wire_one.iter().all(Option::is_none));
+    app.handle_message(Message::ReadInspectorStep(5));
+    let readout = app.state.simulation_state.walkthrough.as_ref().unwrap();
+    assert!(readout
+        .wire_one
+        .iter()
+        .all(|p| p.is_some_and(|p| (p - 0.5).abs() < 2e-6)));
+    app.handle_message(Message::DeleteGate(1, 5));
+    assert_eq!(
+        app.state.circuit_state.walkthrough_steps[&6],
+        StepAvailability::Partial
+    );
+    app.handle_message(Message::ReadInspectorStep(6));
+    let partial = app.state.simulation_state.walkthrough.as_ref().unwrap();
+    assert_eq!(partial.wire_one.iter().flatten().count(), 2);
+    app.handle_message(Message::LoadTemplate("bell.json".into()));
+    assert_eq!(app.state.ui_state.active_walkthrough_budget(), None);
+}

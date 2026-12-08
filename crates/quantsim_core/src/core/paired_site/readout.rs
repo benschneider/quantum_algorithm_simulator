@@ -1,4 +1,4 @@
-use super::{BasisReadout, PairedSiteState};
+use super::{BasisReadout, ColumnMps, PairedSiteState};
 use crate::BasisIndex;
 use nalgebra::DVector;
 use num_complex::Complex64;
@@ -8,6 +8,14 @@ pub struct PairedSiteReadout {
     pub probability_one: Vec<f32>,
     pub window: (BasisIndex, BasisIndex),
     pub reference_phase: Complex64,
+}
+
+/// At the orthogonality center, each physical slice norm is its Born mass.
+pub(super) fn center_masses(state: &mut ColumnMps, site: usize) -> [f64; 4] {
+    state.move_center(site);
+    let tensor = &state.tensors()[site];
+    let left = tensor.nrows() / 4;
+    std::array::from_fn(|p| tensor.rows(p * left, left).norm_squared())
 }
 
 impl PairedSiteState {
@@ -28,11 +36,7 @@ impl PairedSiteState {
         let mut probability_one = vec![0.0; n];
         let mut lowest_varying = None;
         for (site, &wires) in self.sites.iter().enumerate() {
-            state.move_center(site);
-            let tensor = &state.tensors()[site];
-            let left = tensor.nrows() / 4;
-            let mass: [f64; 4] =
-                std::array::from_fn(|p| tensor.rows(p * left, left).norm_squared());
+            let mass = center_masses(&mut state, site);
             let total: f64 = mass.iter().sum();
             for (bit, wire) in wires.into_iter().enumerate() {
                 if wire >= n {

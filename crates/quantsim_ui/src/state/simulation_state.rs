@@ -68,11 +68,22 @@ impl CompactSamples {
     }
 }
 
+/// An evaluated or preflighted column with one or more unavailable wire marginals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StepAvailability {
+    Partial,
+    Unavailable,
+}
+
 /// Exact single-wire marginals available inside the walkthrough's workspace limit.
 #[derive(Debug, Default)]
 pub(crate) struct WalkthroughReadout {
     pub wire_one: Vec<Option<f64>>,
     pub first_skipped_step: Option<usize>,
+    /// Peak budget charge per group, or the workspace needed to proceed after a refusal.
+    pub required_bytes: Option<u64>,
+    pub budget_bytes: u64,
+    pub mps_wires: usize,
 }
 
 /// Joint probability of each count and its mapped residue at this one-based step.

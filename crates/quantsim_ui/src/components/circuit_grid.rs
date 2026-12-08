@@ -1,4 +1,5 @@
 use crate::messages::Message;
+use crate::state::simulation_state::StepAvailability;
 use crate::state::ui_state::{DraggedItem, PlacementMode};
 use crate::state::AppState;
 use crate::ui::circuit_grid::{self, GridCell};
@@ -18,6 +19,36 @@ fn role_name(role: Option<QubitRole>) -> &'static str {
         Some(QubitRole::Ancilla) => "Ancilla",
         None => "Unlabeled",
     }
+}
+
+/// Keep the selection fill for the current step. The border and label encode
+/// budget availability independently, including on a selected header.
+fn budget_header<'a>(
+    ui: &egui::Ui,
+    label: &str,
+    active: bool,
+    availability: Option<StepAvailability>,
+) -> egui::Button<'a> {
+    let (suffix, color) = match availability {
+        Some(StepAvailability::Unavailable) => ("?", ui.visuals().error_fg_color),
+        Some(StepAvailability::Partial) => ("*", ui.visuals().warn_fg_color),
+        None => return egui::Button::selectable(active, label.to_owned()),
+    };
+    egui::Button::selectable(active, format!("{label} {suffix}"))
+        .frame_when_inactive(true)
+        .stroke(egui::Stroke::new(2.0_f32, color))
+}
+
+fn budget_hint(mut hint: String, availability: Option<StepAvailability>, fold: bool) -> String {
+    let detail = match (availability, fold) {
+        (Some(StepAvailability::Unavailable), _) => "All wire readouts exceed the walkthrough budget.",
+        (Some(StepAvailability::Partial), false) => "Some wire readouts exceed the walkthrough budget.",
+        (Some(StepAvailability::Partial), true) => "This group contains steps with unavailable wire readouts.",
+        (None, _) => return hint,
+    };
+    hint.push('\n');
+    hint.push_str(detail);
+    hint
 }
 
 fn placement_preview_colors(ui: &egui::Ui) -> (Color32, Color32) {
@@ -175,8 +206,19 @@ pub fn circuit_grid(
                     None => format!("Expand steps {range}"),
                 };
                 let label = name.filter(|name| name.starts_with('×')).unwrap_or(&range);
-                let response = ui.place(*rect, egui::Button::new(label).selected(active).truncate())
-                    .on_hover_text(&hint);
+                let mut flagged = state.circuit_state.walkthrough_steps.range(*start..=*end).peekable();
+                let availability = flagged.peek().is_some().then(|| {
+                    if flagged.filter(|(_, status)| **status == StepAvailability::Unavailable).count()
+                        == end - start + 1
+                    {
+                        StepAvailability::Unavailable
+                    } else {
+                        StepAvailability::Partial
+                    }
+                });
+                let hint = budget_hint(hint, availability, true);
+                let button = budget_header(ui, label, active, availability).frame_when_inactive(true).truncate();
+                let response = ui.place(*rect, button).on_hover_text(&hint);
                 if label.chars().count() <= 4 && rect.width() >= 45. {
                     paint_disclosure(ui, &response, egui::pos2(rect.left() + 7., rect.center().y), false);
                 }
@@ -186,12 +228,12 @@ pub fn circuit_grid(
                 }
             }
             GridCell::Timestep { rect, step } => {
-                let button = egui::Button::selectable(*step == current_timestep, step.to_string());
-                if ui
-                    .place(*rect, button)
-                    .on_hover_text(format!("Inspect all wires after step {step}"))
-                    .clicked()
-                {
+                let availability = state.circuit_state.walkthrough_steps.get(step).copied();
+                let button = budget_header(ui, &step.to_string(), *step == current_timestep, availability);
+                let hint = budget_hint(format!("Inspect all wires after step {step}"), availability, false);
+                let response = ui.place(*rect, button).on_hover_text(&hint);
+                ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(hint));
+                if response.clicked() {
                     messages.push(Message::SelectTimestep(*step));
                 }
             }
@@ -393,4 +435,40 @@ pub fn circuit_grid(
         }
     }
     ui.set_clip_rect(viewport);
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    fn header_labels(ctx: &egui::Context, state: &mut AppState) -> Vec<String> {
+        let frame = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                circuit_grid(state, ui, &mut Vec::new(), 2);
+            });
+        });
+        frame.shapes.into_iter().filter_map(|s| match s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        }).collect()
+    }
+
+    #[test]
+    fn column_labels_show_unknown_partial_and_unmarked_steps_including_folds() {
+        let ctx = egui::Context::default();
+        let mut state = AppState::default();
+        let grid = &mut state.circuit_state;
+        grid.walkthrough_steps.insert(2, StepAvailability::Unavailable);
+        grid.walkthrough_steps.insert(3, StepAvailability::Partial);
+        let labels = header_labels(&ctx, &mut state);
+        for label in ["1", "2 ?", "3 *", "4"] {
+            assert!(labels.iter().any(|s| s == label), "missing {label}: {labels:?}");
+        }
+        state.circuit_state.toggle_fold(2, 3);
+        assert!(header_labels(&ctx, &mut state).iter().any(|s| s == "2–3 *"));
+        state.circuit_state.walkthrough_steps.insert(3, StepAvailability::Unavailable);
+        assert!(header_labels(&ctx, &mut state).iter().any(|s| s == "2–3 ?"));
+        state.circuit_state.walkthrough_steps.clear();
+        assert!(header_labels(&ctx, &mut state).iter().any(|s| s == "2–3"));
+    }
 }

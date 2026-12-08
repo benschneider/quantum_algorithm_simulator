@@ -179,7 +179,6 @@ pub struct GateCell {
     pub instance_id: Option<usize>,
 }
 use quantsim_core::core::circuit::Circuit;
-use std::collections::HashMap;
 
 fn choose_gate_fill(ui: &egui::Ui, gate_group: Option<usize>) -> Color32 {
     let visuals = ui.visuals();
@@ -383,21 +382,28 @@ pub(crate) fn calculate_grid_layout_with_folds(
                 step: col + 1,
             });
         }
-        let mut multi_gate_map = HashMap::new();
+        // Index the endpoints in view once per column. Parallel layers can have
+        // thousands of operations even when only a few wires are on screen.
+        let mut endpoints = vec![None; rows.len()];
         let mut multi_gate_counter = 0;
-        for op in &circuit.steps[col] {
-            if op.qubits.len() > 1 {
-                for &qubit in &op.qubits {
-                    multi_gate_map.insert(qubit as usize, multi_gate_counter);
-                }
+        for (index, op) in circuit.steps[col].iter().enumerate() {
+            let group = (op.qubits.len() > 1).then(|| {
+                let group = multi_gate_counter;
                 multi_gate_counter += 1;
+                group
+            });
+            for &qubit in &op.qubits {
+                let row = qubit as usize;
+                if rows.contains(&row) {
+                    endpoints[row - rows.start].get_or_insert((index, group));
+                }
             }
         }
-        column_maps.push((display, col, multi_gate_map, multi_gate_counter));
+        column_maps.push((display, col, endpoints, multi_gate_counter));
     }
 
     for row in rows.clone() {
-        for &(display, col, ref column_map, group_count) in &column_maps {
+        for &(display, col, ref endpoints, group_count) in &column_maps {
             let gate_rect = egui::Rect::from_min_size(
                 grid_rect.min
                     + egui::vec2(display as f32 * cell_width, (row + 1) as f32 * cell_height),
@@ -405,13 +411,8 @@ pub(crate) fn calculate_grid_layout_with_folds(
             )
             .shrink(2.0);
 
-            let gate_op = circuit.steps[col]
-                .iter()
-                .enumerate()
-                .find(|(_, op)| op.qubits.contains(&(row as u32)));
-
-            if let Some((operation_index, op)) = gate_op {
-                let gate_group = column_map.get(&row).copied();
+            if let Some((operation_index, gate_group)) = endpoints[row - rows.start] {
+                let op = &circuit.steps[col][operation_index];
                 let color = choose_gate_fill(ui, gate_group);
                 let text_color = choose_text_color(color);
                 let (full_name, mut description) =
@@ -697,9 +698,11 @@ mod tests {
 
     #[test]
     fn scrolled_view_builds_only_visible_cells_with_original_coordinates() {
-        let mut circuit = Circuit::new(128);
-        circuit.steps.resize_with(1000, Vec::new);
-        circuit.steps[999].push(Operation::new(Gate::X, vec![127], vec![]));
+        let mut circuit = Circuit::new(1024);
+        circuit.steps.resize_with(4096, Vec::new);
+        circuit.steps[4095] = (0..1024).step_by(2)
+            .map(|q| Operation::new(Gate::CX, vec![q, q + 1], vec![]))
+            .collect();
         let ctx = egui::Context::default();
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
@@ -712,20 +715,22 @@ mod tests {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let origin = ui.next_widget_position();
                 let viewport = Rect::from_min_max(
-                    origin + egui::vec2(997.0 * 48.0, 125.0 * 30.0),
-                    origin + egui::vec2(108.0 + 1000.0 * 48.0, 129.0 * 30.0),
+                    origin + egui::vec2(4093.0 * 48.0, 1021.0 * 30.0),
+                    origin + egui::vec2(108.0 + 4096.0 * 48.0, 1025.0 * 30.0),
                 );
-                let grid = generate_grid_in_view(&circuit, ui, 1000, 1000, viewport);
+                let grid = generate_grid_in_view(&circuit, ui, 4096, 4096, viewport);
                 assert_eq!(
                     grid.grid_rect.size(),
-                    egui::vec2(1000.0 * 48.0, 129.0 * 30.0)
+                    egui::vec2(4096.0 * 48.0, 1025.0 * 30.0)
                 );
                 assert_eq!(grid.cells.len(), 15);
                 let Some(GridCell::Gate(gate)) = grid.cells.last() else {
                     panic!("Missing final gate");
                 };
-                assert_eq!((gate.row, gate.col, &gate.id), (127, 999, &Gate::X));
-                assert_eq!(grid.qubit_cell_rect(127, 999), Some(gate.rect));
+                assert_eq!((gate.row, gate.col, &gate.id), (1023, 4095, &Gate::CX));
+                assert_eq!(gate.operation_index, 511);
+                assert_eq!(gate.label, "X tgt·512");
+                assert_eq!(grid.qubit_cell_rect(1023, 4095), Some(gate.rect));
             });
         });
         assert!(output.shapes.len() < 50, "only paint visible grid lines");

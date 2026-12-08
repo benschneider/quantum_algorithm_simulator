@@ -15,6 +15,7 @@
 //!   template by its filename.
 
 use include_dir::{include_dir, Dir};
+mod ising;
 mod period_finding;
 pub use period_finding::inspect::{inspect_modular_block, ModularBlock};
 
@@ -37,6 +38,7 @@ pub fn get_circuit_names() -> Vec<String> {
         .filter_map(|s| s.to_str())
         .chain(std::iter::once(SYCAMORE_PATCH.0))
         .chain(period_finding::NAMES)
+        .chain(std::iter::once(ising::NAME))
         .map(|s| s.to_string())
         .collect()
 }
@@ -51,6 +53,9 @@ pub fn get_circuit_names() -> Vec<String> {
 ///
 /// An `Option` containing the JSON string of the circuit if found, otherwise `None`.
 pub fn get_circuit(name: &str) -> Option<String> {
+    if name == ising::NAME {
+        return Some(ising::JSON.clone());
+    }
     if name == SYCAMORE_PATCH.0 {
         return Some(SYCAMORE_PATCH.1.to_owned());
     }

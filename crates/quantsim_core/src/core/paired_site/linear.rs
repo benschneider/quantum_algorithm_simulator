@@ -131,7 +131,7 @@ impl<'a> LinearChain<'a> {
         let growth = crate::core::mps_bound::log2_gate_rank(op) as u8;
         // A crossing gate multiplies the rank bound by its operator Schmidt
         // rank. The same rank is bounded by either neighboring bond times four.
-        let next = (old + growth).min(2 + left.min(right));
+        let next = next_rank_log2(old, left, right, growth);
         if next > MAX_BOND_LOG2 {
             // Geometry still qualifies. From here on track just connectivity;
             // execution can measure the actual rank if a dense group is costly.
@@ -192,8 +192,12 @@ impl<'a> LinearChain<'a> {
     }
 }
 
+pub(super) fn next_rank_log2(old: u8, left: u8, right: u8, growth: u8) -> u8 {
+    (old + growth).min(2 + left.min(right))
+}
+
 // Alternate site orientation so consecutive physical wires naturally share a leg.
-fn leg(wire: usize) -> usize {
+pub(super) fn leg(wire: usize) -> usize {
     (wire % 2) ^ (wire / 2 % 2)
 }
 
@@ -249,19 +253,46 @@ pub(in crate::core) fn execute(
     depth: usize,
     budget: ExecutionBudget,
 ) -> Option<PairedSiteState> {
-    // For odd widths the unused leg is a |0> ancilla with label num_qubits.
-    // It is excluded from circuit operations and logical readout.
-    let columns = circuit.num_qubits.div_ceil(2);
-    let mut entries = 4 * columns;
-    let sites = (0..columns)
+    let sites = (0..circuit.num_qubits.div_ceil(2))
         .map(|i| [2 * i + i % 2, 2 * i + (1 - i % 2)])
         .collect();
+    let mut entries = 4 * circuit.num_qubits.div_ceil(2);
+    let state = evolve(
+        circuit.num_qubits,
+        circuit.initial_preps.iter().copied(),
+        circuit.steps.iter().take(depth).flatten(),
+        &circuit.registry,
+        |q| q as usize,
+        |state, site, leg, gate| budget.apply_leg(state, &mut entries, site, leg, gate),
+    )?;
+    Some(PairedSiteState {
+        state,
+        sites,
+        num_qubits: circuit.num_qubits,
+        basis_readout: super::alternating::AlternatingChain::from_prefix(circuit, depth).map_or(
+            super::BasisReadout::General,
+            super::BasisReadout::Alternating,
+        ),
+    })
+}
+
+// Borrow the authored gates for both the full chain and a selected subsystem.
+// A sorted subsystem preserves the registry's physical operand ordering.
+pub(super) fn evolve<'a>(
+    width: usize,
+    preparations: impl Iterator<Item = Option<QubitPrep>>,
+    ops: impl Iterator<Item = &'a Operation>,
+    registry: &GateRegistry,
+    wire_index: impl Fn(u32) -> usize,
+    mut apply_leg: impl FnMut(&mut ColumnMps, usize, usize, &DMatrix<Complex64>) -> Option<()>,
+) -> Option<ColumnMps> {
+    let columns = width.div_ceil(2);
     let mut state = ColumnMps::new(columns);
     let h = Complex64::from(std::f64::consts::FRAC_1_SQRT_2);
     let hadamard = DMatrix::from_row_slice(2, 2, &[h, h, h, -h]);
     let mut x = DMatrix::identity(2, 2);
     x.swap_rows(0, 1);
-    for (wire, prep) in circuit.initial_preps.iter().enumerate() {
+    for (wire, prep) in preparations.enumerate() {
         let gate = match prep {
             None | Some(QubitPrep::Zero) => continue,
             Some(QubitPrep::One) => &x,
@@ -281,8 +312,8 @@ pub(in crate::core) fn execute(
     reverse.swap_rows(1, 3);
     let mut swap = DMatrix::identity(4, 4);
     swap.swap_rows(1, 2);
-    for op in circuit.steps.iter().take(depth).flatten() {
-        let wire = op.qubits[0] as usize;
+    for op in ops {
+        let wire = wire_index(op.qubits[0]);
         let angle = op
             .params
             .first()
@@ -304,12 +335,12 @@ pub(in crate::core) fn execute(
                     diagonal[(1, 1)] = z_eigenvalue(angle);
                     &diagonal
                 }
-                _ => &gate_matrix(op, &circuit.registry)?,
+                _ => &gate_matrix(op, registry)?,
             };
             state.apply_one(wire / 2, leg(wire), matrix);
             continue;
         }
-        let other = op.qubits[1] as usize;
+        let other = wire_index(op.qubits[1]);
         let first = wire.min(other);
         let last = wire.max(other);
         let same_site = first / 2 == last / 2;
@@ -330,7 +361,7 @@ pub(in crate::core) fn execute(
             }
             Gate::CXPow | Gate::CYPow if angle % 2. == 0. => continue,
             _ => {
-                evaluated = gate_matrix(op, &circuit.registry)?;
+                evaluated = gate_matrix(op, registry)?;
                 if flip_order {
                     evaluated.swap_rows(1, 2);
                     evaluated.swap_columns(1, 2);
@@ -345,21 +376,13 @@ pub(in crate::core) fn execute(
             if other_leg {
                 state.apply_rung(last / 2, &swap);
             }
-            budget.apply_leg(&mut state, &mut entries, first / 2, leg(first), matrix)?;
+            apply_leg(&mut state, first / 2, leg(first), matrix)?;
             if other_leg {
                 state.apply_rung(last / 2, &swap);
             }
         }
     }
-    Some(PairedSiteState {
-        state,
-        sites,
-        num_qubits: circuit.num_qubits,
-        basis_readout: super::alternating::AlternatingChain::from_prefix(circuit, depth).map_or(
-            super::BasisReadout::General,
-            super::BasisReadout::Alternating,
-        ),
-    })
+    Some(state)
 }
 #[cfg(test)]
 mod tests {

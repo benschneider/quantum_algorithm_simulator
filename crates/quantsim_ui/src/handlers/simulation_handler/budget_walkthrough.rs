@@ -1,7 +1,11 @@
 //! A selected prefix factors across the connected components of its gate operands,
 //! for product input and unitary gates. We run affordable components sequentially.
 //! A missing state is never substituted for the input to another gate.
-use crate::state::simulation_state::WalkthroughReadout;
+mod mps;
+use mps::Solver;
+use quantsim_core::core::paired_site::workspace::WireMarginalError;
+
+use crate::state::simulation_state::{StepAvailability, WalkthroughReadout};
 use quantsim_core::{
     circuit::Circuit,
     circuits::ModularBlock,
@@ -12,9 +16,11 @@ use quantsim_core::{
 /// A conservative dense working-set allowance per component (amplitude vector,
 /// output, and gate application scratch). Gate definitions and circuit metadata
 /// are outside this model. This is not a limit on process RSS.
-fn fits(width: usize, max_bytes: u64) -> bool {
-    // Divide first: shifting a byte count left could overflow even with a valid shift.
-    width < usize::BITS as usize && (1_u64 << width) <= max_bytes / 32
+fn dense_bytes(width: usize) -> Option<u64> {
+    if width >= usize::BITS as usize {
+        return None;
+    }
+    1u64.checked_shl(u32::try_from(width).ok()?.checked_add(5)?)
 }
 
 struct Components {
@@ -138,18 +144,24 @@ fn accumulate_joint(
     }
 }
 
-pub(super) fn run(
-    circuit: &Circuit,
-    steps: usize,
-    max_bytes: u64,
-    block: Option<&ModularBlock>,
-) -> Result<(WalkthroughReadout, Option<Vec<f64>>), String> {
+struct Group<'a> {
+    wires: Vec<usize>,
+    ops: Vec<&'a Operation>,
+}
+
+struct Prefix<'a> {
+    groups: Vec<Group<'a>>,
+    untouched: Vec<(usize, f64)>,
+    first_dense_overflow: Option<usize>,
+}
+
+fn plan_prefix(circuit: &Circuit, steps: usize, max_bytes: u64) -> Result<Prefix<'_>, String> {
     let n = circuit.num_qubits;
     if n == 0 || circuit.initial_preps.len() > n {
         return Err("Invalid input register or preparation width.".into());
     }
     let mut components = Components::new(n);
-    let mut first_skipped_step = None;
+    let mut first_dense_overflow = None;
     if let Some(input) = &circuit.initial_state {
         if n >= usize::BITS as usize || input.len() != 1usize << n {
             return Err("Invalid input state vector dimension.".into());
@@ -165,8 +177,8 @@ pub(super) fn run(
         for q in 1..n {
             components.join(0, q);
         }
-        if !fits(n, max_bytes) {
-            first_skipped_step = Some(0);
+        if dense_bytes(n).is_none_or(|bytes| bytes > max_bytes) {
+            first_dense_overflow = Some(0);
         }
     }
     let columns = &circuit.steps[..steps.min(circuit.steps.len())];
@@ -190,37 +202,95 @@ pub(super) fn run(
             for &q in others {
                 root = components.join(root, q as usize);
             }
-            if !fits(components.width[root], max_bytes) {
-                first_skipped_step.get_or_insert(step);
+            if dense_bytes(components.width[root]).is_none_or(|bytes| bytes > max_bytes) {
+                first_dense_overflow.get_or_insert(step);
             }
         }
     }
 
-    let mut wire_one = vec![None; n];
-    let mut wires = vec![Vec::new(); n];
-    let mut gates = vec![Vec::new(); n];
-    for (q, slot) in wire_one.iter_mut().enumerate() {
-        if last_seen[q] == 0 && circuit.initial_state.is_none() {
-            *slot = Some(match circuit.initial_preps.get(q).copied().flatten() {
+    let mut groups: Vec<_> = (0..n)
+        .map(|_| Group {
+            wires: vec![],
+            ops: vec![],
+        })
+        .collect();
+    let mut untouched = Vec::new();
+    for (q, &last) in last_seen.iter().enumerate() {
+        if last == 0 && circuit.initial_state.is_none() {
+            let one = match circuit.initial_preps.get(q).copied().flatten() {
                 None | Some(QubitPrep::Zero) => 0.,
                 Some(QubitPrep::One) => 1.,
                 Some(QubitPrep::Plus | QubitPrep::Minus) => 0.5,
-            });
-            continue;
-        }
-        let root = components.root(q);
-        if fits(components.width[root], max_bytes) {
-            wires[root].push(q);
+            };
+            untouched.push((q, one));
+        } else {
+            groups[components.root(q)].wires.push(q);
         }
     }
-    let available_block = block.filter(|block| {
-        block
-            .count_wires
-            .iter()
-            .chain(&block.work_wires)
-            .all(|&q| wire_one[q].is_some() || !wires[components.root(q)].is_empty())
-    });
-    let mut joint = available_block.map(|block| {
+    for op in columns.iter().flatten() {
+        groups[components.root(op.qubits[0] as usize)].ops.push(op);
+    }
+    groups.retain(|group| !group.wires.is_empty());
+    Ok(Prefix {
+        groups,
+        untouched,
+        first_dense_overflow,
+    })
+}
+
+/// Bound the work of inspecting many prefixes, including scans over empty columns.
+/// Explicit matrices and initial vectors need separate validation on each visit.
+pub(super) fn can_preview(circuit: &Circuit, steps: usize) -> bool {
+    let columns = &circuit.steps[..steps.min(circuit.steps.len())];
+    let mut work = circuit.num_qubits.saturating_mul(columns.len());
+    for (i, ops) in columns.iter().rev().enumerate() {
+        work = work.saturating_add((i + 1).saturating_mul(ops.len().saturating_add(1)));
+        if work > 250_000 || ops.iter().any(|op| op.matrix.is_some()) {
+            return false;
+        }
+    }
+    circuit.initial_state.is_none()
+}
+
+/// Admission check only. No state vectors or MPS tensors are constructed.
+pub(super) fn step_availability(
+    circuit: &Circuit,
+    steps: usize,
+    budget: u64,
+) -> Result<Option<StepAvailability>, String> {
+    let prefix = plan_prefix(circuit, steps, budget)?;
+    let mut skipped = 0;
+    let mut known = prefix.untouched.len();
+    for group in &prefix.groups {
+        match mps::select(circuit, group, budget) {
+            Solver::Skip(_) => skipped += group.wires.len(),
+            Solver::Dense(_) => known += group.wires.len(),
+            // A trial can succeed or exhaust its allowance during evolution.
+            Solver::Mps(_) => {}
+        }
+    }
+    Ok(if skipped == circuit.num_qubits {
+        Some(StepAvailability::Unavailable)
+    } else if skipped > 0 && known > 0 {
+        Some(StepAvailability::Partial)
+    } else {
+        None
+    })
+}
+
+pub(super) fn run(
+    circuit: &Circuit,
+    steps: usize,
+    max_bytes: u64,
+    block: Option<&ModularBlock>,
+) -> Result<(WalkthroughReadout, Option<Vec<f64>>), String> {
+    let steps = steps.min(circuit.steps.len());
+    let prefix = plan_prefix(circuit, steps, max_bytes)?;
+    let mut wire_one = vec![None; circuit.num_qubits];
+    for &(q, p) in &prefix.untouched {
+        wire_one[q] = Some(p);
+    }
+    let mut joint = block.map(|block| {
         let mut joint = vec![1.; block.remainders.len()];
         for &q in block.count_wires.iter().chain(&block.work_wires) {
             if let Some(one) = wire_one[q] {
@@ -230,25 +300,60 @@ pub(super) fn run(
         }
         joint
     });
-    for op in columns.iter().flatten() {
-        let root = components.root(op.qubits[0] as usize);
-        if !wires[root].is_empty() {
-            gates[root].push(op);
+    let mut mps_wires = 0;
+    let mut workspace = None;
+    let mut required_bytes = Some(0_u64);
+    for group in &prefix.groups {
+        let wires = &group.wires;
+        let solver = mps::select(circuit, group, max_bytes);
+        // Single-wire marginals cannot certify joint events on the same component.
+        if joint.is_some()
+            && !matches!(solver, Solver::Dense(_))
+            && block.is_some_and(|b| {
+                b.count_wires
+                    .iter()
+                    .chain(&b.work_wires)
+                    .any(|q| wires.binary_search(q).is_ok())
+            })
+        {
+            joint = None;
         }
-    }
-    for (wires, gates) in wires.iter().zip(gates).filter(|(w, _)| !w.is_empty()) {
-        let mut local = Circuit::new(wires.len());
+        let need = match solver {
+            Solver::Skip(bytes) => bytes,
+            Solver::Mps(ref plan) => match plan.run_budgeted(max_bytes) {
+                Ok((values, peak)) => {
+                    mps_wires += wires.len();
+                    for (&q, value) in wires.iter().zip(values) {
+                        wire_one[q] = Some(value);
+                    }
+                    Some(peak)
+                }
+                Err(WireMarginalError::Budget { required_bytes }) => {
+                    Some(required_bytes.min(dense_bytes(wires.len()).unwrap_or(u64::MAX)))
+                }
+                Err(WireMarginalError::Evolution) => {
+                    return Err("MPS wire evolution failed.".into())
+                }
+            },
+            Solver::Dense(bytes) => Some(bytes),
+        };
+        required_bytes = required_bytes.zip(need).map(|(a, b)| a.max(b));
+        if !matches!(solver, Solver::Dense(_)) {
+            continue;
+        }
+        let local = workspace.get_or_insert_with(|| Circuit::new(wires.len()));
+        local.resize_wires(wires.len())?;
+        local.steps.clear();
         if let Some(input) = &circuit.initial_state {
             local.initial_state = Some(input.clone());
         } else {
-            local.initial_preps = wires
-                .iter()
-                .map(|&q| circuit.initial_preps.get(q).copied().flatten())
-                .collect();
+            for (prep, &q) in local.initial_preps.iter_mut().zip(wires) {
+                *prep = circuit.initial_preps.get(q).copied().flatten();
+            }
         }
         // Global ascending wire order preserves the engine's local endianness.
         // Distinct operations in a column commute, as verified during the scan.
-        for op in gates {
+        for &op in &group.ops {
             let mut op = op.clone();
             for q in &mut op.qubits {
                 *q = wires
@@ -261,7 +366,7 @@ pub(super) fn run(
         if let Some(error) = result.diagnostics.first() {
             return Err(error.message.clone());
         }
-        if let (Some(block), Some(joint)) = (available_block, &mut joint) {
+        if let (Some(block), Some(joint)) = (block, &mut joint) {
             accumulate_joint(joint, block, wires, &result.final_probabilities);
         }
         let mut p1 = vec![0.; wires.len()];
@@ -276,10 +381,23 @@ pub(super) fn run(
             wire_one[q] = Some(p);
         }
     }
+    // Only name the earliest skipped step when it is established. A prefix
+    // that qualifies for an MPS trial can still fail while the bonds grow.
+    let mut first_skipped_step = None;
+    if wire_one.iter().any(Option::is_none) {
+        if let Some(start) = prefix.first_dense_overflow {
+            if start == steps || step_availability(circuit, start, max_bytes)?.is_some() {
+                first_skipped_step = Some(start);
+            }
+        }
+    }
     Ok((
         WalkthroughReadout {
             wire_one,
             first_skipped_step,
+            required_bytes,
+            budget_bytes: max_bytes,
+            mps_wires,
         },
         joint,
     ))
@@ -292,6 +410,66 @@ mod tests {
 
     fn gate(id: Gate, wires: &[u32]) -> Operation {
         Operation::new(id, wires.to_vec(), vec![])
+    }
+
+    #[test]
+    fn independent_components_keep_their_own_preparations_and_gate_lists() {
+        let mut circuit = Circuit::new(1024);
+        circuit.initial_preps[2] = Some(QubitPrep::One);
+        circuit.initial_preps[4] = Some(QubitPrep::One);
+        circuit.steps = vec![vec![
+            gate(Gate::H, &[0]),
+            gate(Gate::CX, &[2, 3]),
+            gate(Gate::X, &[4]),
+            gate(Gate::X, &[1023]),
+        ]];
+        let trace = run(&circuit, 1, 128, None).unwrap().0;
+        assert_eq!(trace.first_skipped_step, None);
+        for (q, value) in trace.wire_one.into_iter().enumerate() {
+            let expected = match q {
+                0 => 0.5,
+                2 | 3 | 1023 => 1.,
+                _ => 0.,
+            };
+            assert!((value.unwrap() - expected).abs() < 1e-6, "q{q}");
+        }
+    }
+
+    #[test]
+    fn exhausted_mps_growth_preserves_only_independent_wires() {
+        // A connected chain of 32 wires and an independent spectator prepared in |1>.
+        let mut circuit = Circuit::new(33);
+        circuit.initial_preps[32] = Some(QubitPrep::One);
+        circuit.steps = vec![
+            (1..32).step_by(2).map(|q| gate(Gate::H, &[q])).collect(),
+            (0..32)
+                .step_by(2)
+                .map(|q| gate(Gate::CX, &[q, q + 1]))
+                .collect(),
+            (1..31)
+                .step_by(2)
+                .map(|q| gate(Gate::CX, &[q, q + 1]))
+                .collect(),
+        ];
+        let wires: Vec<_> = (0..32).collect();
+        let ops: Vec<_> = circuit.steps.iter().flatten().collect();
+        let plan = quantsim_core::core::paired_site::workspace::WireMarginalPlan::new(
+            &circuit, &wires, &ops,
+        )
+        .unwrap();
+        let start = plan.minimum_workspace_bytes();
+        // No readout has failed before the trial actually runs.
+        assert_eq!(step_availability(&circuit, 3, start).unwrap(), None);
+        let partial = run(&circuit, 3, start, None).unwrap().0;
+        assert!(partial.wire_one[..32].iter().all(Option::is_none));
+        assert_eq!(partial.wire_one[32], Some(1.0));
+        assert_eq!(partial.mps_wires, 0);
+        assert_eq!(partial.first_skipped_step, Some(3));
+        assert!(partial.required_bytes.unwrap() > start);
+        let full = run(&circuit, 3, plan.workspace_bytes(), None).unwrap().0;
+        assert_eq!(full.mps_wires, 32);
+        assert!(full.wire_one.iter().all(Option::is_some));
+        assert_eq!(full.first_skipped_step, None);
     }
 
     #[test]

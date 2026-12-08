@@ -15,6 +15,17 @@ pub fn handle_menu_bar_message(state: &mut AppState, message: Message, _messages
                 let ui = &mut state.ui_state;
                 if ui.error_message.is_none() {
                     match template_name.as_str() {
+                        "ising_chain_1000.json" => {
+                            ui.active_central_tab = CentralPanelTab::Circuit;
+                            ui.layout_view = LayoutView::Follow;
+                            ui.lesson_walkthrough_budget =
+                                Some(Some(ui.walkthrough_budget_kib.unwrap_or(180)));
+                            super::simulation_handler::handle_simulation_message(
+                                state,
+                                Message::SelectTimestep(1),
+                                &mut [],
+                            );
+                        }
                         "sycamore_echo_53.json"
                         | "sycamore_patch_16.json"
                         | "ring_interferometer_8.json"

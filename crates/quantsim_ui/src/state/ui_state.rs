@@ -162,6 +162,9 @@ pub struct UIState {
     pub show_results_window: bool,
     pub grouped_buffer_limit_mib: Option<u64>,
     pub walkthrough_budget_kib: Option<u64>,
+    /// A lesson can supply its own budget until the editor loads another circuit.
+    /// Some(None) means the student explicitly disabled it for this circuit.
+    pub(crate) lesson_walkthrough_budget: Option<Option<u64>>,
     pub(crate) results_view: ResultsView,
     pub(crate) cut_order: CutOrder,
     pub(crate) cut_left_sites: Option<usize>,
@@ -184,6 +187,18 @@ pub struct UIState {
 }
 
 impl UIState {
+    pub(crate) fn active_walkthrough_budget(&self) -> Option<u64> {
+        self.lesson_walkthrough_budget
+            .unwrap_or(self.walkthrough_budget_kib)
+    }
+
+    pub(crate) fn set_active_walkthrough_budget(&mut self, value: Option<u64>) {
+        *self
+            .lesson_walkthrough_budget
+            .as_mut()
+            .unwrap_or(&mut self.walkthrough_budget_kib) = value;
+    }
+
     pub(crate) fn clear_experiment_context(&mut self) {
         self.experiment = None;
         if self.layout_view == LayoutView::Orbitals {
@@ -216,6 +231,7 @@ impl Default for UIState {
             show_results_window: false,
             grouped_buffer_limit_mib: None,
             walkthrough_budget_kib: None,
+            lesson_walkthrough_budget: None,
             results_view: ResultsView::Waveform,
             cut_order: CutOrder::WireOrder,
             cut_left_sites: None,

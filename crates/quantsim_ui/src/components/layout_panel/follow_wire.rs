@@ -51,7 +51,8 @@ pub(super) fn show(
                 .range(0..=circuit.num_qubits - 1),
         )
         .on_hover_text("Drag or enter a wire number.");
-        if !window.is_empty() {
+        readout.show_probability(ui, *wire);
+        if window.len() > 1 {
             ui.weak(format!("Steps {}–{}", window.start + 1, window.end));
         }
     });
@@ -137,6 +138,41 @@ fn step_label(t: usize, op: &Operation, wire: usize) -> String {
 mod tests {
     use super::*;
     use quantsim_core::circuits::load_template;
+
+    #[test]
+    fn single_step_section_shows_the_selected_wires_readout_without_hover() {
+        let circuit = load_template("ising_chain_1000").unwrap();
+        let probabilities = [Some(0.14644661), None, Some(0.0)];
+        let ctx = egui::Context::default();
+        for (wire, expected) in [
+            (0, "P(1) = 14.64%"),
+            (1, "P(1) = ? · Depends on skipped work"),
+            (2, "P(1) = 0.00%"),
+        ] {
+            let frame = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show(
+                        ui,
+                        &circuit,
+                        9,
+                        &mut Some(wire),
+                        SiteReadout::Walkthrough(&probabilities),
+                        &mut Vec::new(),
+                    );
+                });
+            });
+            let labels: Vec<_> = frame
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text()),
+                    _ => None,
+                })
+                .collect();
+            assert!(labels.contains(&expected));
+            assert!(!labels.contains(&"Steps 9–9"));
+        }
+    }
 
     #[test]
     fn playback_keeps_the_entire_steane_check_in_view() {

@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod large_benchmark;
 pub mod bloch_sphere_view;
 pub mod circuit_controls;
 pub mod circuit_grid;

@@ -130,7 +130,7 @@ fn show_memory_estimate(ui: &mut egui::Ui, state: &mut AppState, messages: &mut 
     let mut warning_mib = ui
         .data_mut(|data| data.get_persisted(id))
         .unwrap_or(DEFAULT_WARNING_MIB);
-    let (label, above) = if let Some(kib) = state.ui_state.walkthrough_budget_kib {
+    let (label, above) = if let Some(kib) = state.ui_state.active_walkthrough_budget() {
         (format!("Walkthrough · {kib} KiB per group"), false)
     } else {
         let (mut label, above) = ram_label(
@@ -152,7 +152,7 @@ fn show_memory_estimate(ui: &mut egui::Ui, state: &mut AppState, messages: &mut 
         .show_ui(ui, |ui| {
             ui.set_width((ui.ctx().screen_rect().width() - 40.0).clamp(1.0, 300.0));
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-            let mut budget = state.ui_state.walkthrough_budget_kib;
+            let mut budget = state.ui_state.active_walkthrough_budget();
             let mut walkthrough = budget.is_some();
             if ui.checkbox(&mut walkthrough, "Budgeted walkthrough").changed() {
                 budget = walkthrough.then_some(1);
@@ -162,9 +162,9 @@ fn show_memory_estimate(ui: &mut egui::Ui, state: &mut AppState, messages: &mut 
                     ui.label("Workspace per group");
                     ui.add(DragValue::new(kib).range(1..=u64::MAX / 1024).suffix(" KiB"));
                 });
-                ui.label("Run or step to see P(1) for each wire. A group that exceeds the workspace limit and later gates that depend on it show ?. The limit covers estimated state-vector work per connected group.");
+                ui.label("Run or step to see P(1) for each wire. The budget covers estimated numerical workspace per connected group. A red ? marks a step with no available wire readouts. An amber * marks a step with some unavailable readouts.");
             }
-            if budget != state.ui_state.walkthrough_budget_kib {
+            if budget != state.ui_state.active_walkthrough_budget() {
                 messages.push(Message::SetWalkthroughBudgetKiB(budget));
             }
             if budget.is_some() {

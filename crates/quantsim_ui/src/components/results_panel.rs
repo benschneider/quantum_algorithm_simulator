@@ -1,5 +1,5 @@
 use crate::messages::Message;
-use crate::state::simulation_state::{CompactSamples, COMPACT_SHOTS};
+use crate::state::simulation_state::{CompactSamples, WalkthroughReadout, COMPACT_SHOTS};
 use crate::state::ui_state::ResultsView;
 use crate::state::AppState;
 use egui_plot::{Bar, BarChart, GridMark, Plot};
@@ -14,6 +14,7 @@ mod overview;
 mod register;
 pub(crate) use register::ancilla_register;
 mod waveform;
+mod wire_plot;
 
 pub fn results_panel(ui: &mut egui::Ui, state: &mut AppState) -> Option<Message> {
     let circuit = &state.circuit_state.circuit;
@@ -24,7 +25,7 @@ pub fn results_panel(ui: &mut egui::Ui, state: &mut AppState) -> Option<Message>
     } else if let Some(section) = circuit.section_at(step) {
         ui.heading(format!("After step {step} · {}", section.label));
         let description = section.description.trim();
-        if !description.is_empty() {
+        if simulation.walkthrough.is_none() && !description.is_empty() {
             ui.add(egui::Label::new(description).wrap());
         }
     } else {
@@ -32,20 +33,33 @@ pub fn results_panel(ui: &mut egui::Ui, state: &mut AppState) -> Option<Message>
     }
 
     if let Some(walkthrough) = &simulation.walkthrough {
-        ui.strong("Budgeted walkthrough");
-        if let Some(first) = walkthrough.first_skipped_step {
-            ui.label(format!(
-                "First skipped step: {first}. A ? marks a readout that depends on skipped work."
-            ));
-            ui.label("Joint state: ?");
-        } else {
-            ui.label("All wire probabilities computed within the budget.");
+        let total = walkthrough.wire_one.len();
+        let known = walkthrough.wire_one.iter().flatten().count();
+        if known < total {
+            let skipped = walkthrough.first_skipped_step
+                .map(|step| format!(" · first skipped step {step}"))
+                .unwrap_or_default();
+            ui.label(format!("{known}/{total} wires computed{skipped}"));
+            ui.small("? = unavailable · Joint state: ?");
+            walkthrough_workspace(ui, walkthrough);
+        }
+        let description = circuit.section_at(step).map_or("", |s| s.description.trim());
+        if known == total || !description.is_empty() {
+            ui.collapsing("Run details", |ui| {
+                if !description.is_empty() {
+                    ui.label(description);
+                }
+                if known == total {
+                    walkthrough_workspace(ui, walkthrough);
+                }
+            });
         }
         wire_table(
             ui,
             circuit,
             state.ui_state.selected_layout_wire,
             walkthrough.wire_one.iter().copied(),
+            true,
         );
         return None;
     }
@@ -95,6 +109,7 @@ pub fn results_panel(ui: &mut egui::Ui, state: &mut AppState) -> Option<Message>
         circuit,
         state.ui_state.selected_layout_wire,
         simulation.wire_one_probabilities.iter().copied().map(Some),
+        false,
     );
 
     let quantum_state = simulation.quantum_state.as_ref()?;
@@ -132,14 +147,65 @@ pub fn results_panel(ui: &mut egui::Ui, state: &mut AppState) -> Option<Message>
     message
 }
 
+fn workspace_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else {
+        format!("{} KiB", bytes.div_ceil(1024))
+    }
+}
+
+pub(super) fn walkthrough_workspace(ui: &mut egui::Ui, walk: &WalkthroughReadout) {
+    let needed = walk.required_bytes.map(workspace_size)
+        .unwrap_or_else(|| "unavailable".into());
+    let label = if walk.wire_one.iter().any(Option::is_none) {
+        "Workspace needed to proceed"
+    } else {
+        "Peak workspace estimate"
+    };
+    ui.label(format!("{label} {needed} · budget {} per group", workspace_size(walk.budget_bytes)))
+        .on_hover_text("MPS checks each allocation against the budget as its bonds grow. A skipped group shows the workspace needed for its next update. Each group reuses the same budget.");
+    if walk.mps_wires > 0 {
+        ui.label(format!("Wires read with MPS · {}", walk.mps_wires));
+    }
+}
+
 fn wire_table(
     ui: &mut egui::Ui,
     circuit: &Circuit,
     selected: Option<usize>,
-    values: impl Iterator<Item = Option<f64>>,
+    values: impl ExactSizeIterator<Item = Option<f64>> + Clone,
+    show_plot: bool,
 ) {
-    ui.strong("Wire readout");
-    ui.small("P(1) is the exact probability of measuring 1 in the computational basis.");
+    ui.strong(if show_plot { "Probability by wire" } else { "Wire readout" })
+        .on_hover_text("P(1) is the probability of measuring 1 on this wire in the computational basis.");
+    let count = values.len();
+    let (start, rows) = if count > 64 {
+        let pages = count.div_ceil(32);
+        let id = ui.id().with(("wire_readout_page", count));
+        let mut page = ui
+            .data(|d| d.get_temp::<usize>(id))
+            .unwrap_or(1)
+            .clamp(1, pages);
+        ui.horizontal(|ui| {
+            ui.label("Wire page");
+            ui.add(egui::DragValue::new(&mut page).range(1..=pages));
+            ui.label(format!("of {pages}"));
+            if let Some(q) = selected.filter(|q| *q < count) {
+                if ui.small_button(format!("Show q{q}")).clicked() {
+                    page = q / 32 + 1;
+                }
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(id, page));
+        ((page - 1) * 32, 32)
+    } else {
+        (0, count)
+    };
+    let page = values.enumerate().skip(start).take(rows);
+    if show_plot {
+        wire_plot::show(ui, page.clone());
+    }
     egui::Grid::new("wire_readout")
         .striped(true)
         .show(ui, |ui| {
@@ -147,7 +213,7 @@ fn wire_table(
                 ui.strong(title);
             }
             ui.end_row();
-            for (wire, probability) in values.enumerate() {
+            for (wire, probability) in page {
                 let role = match circuit.qubit_roles.get(wire).copied().flatten() {
                     Some(QubitRole::Data) => "Data",
                     Some(QubitRole::Ancilla) => "Ancilla",
@@ -168,7 +234,7 @@ fn wire_table(
                 match probability {
                     Some(p) => ui.monospace(format!("{:.2}%", p * 100.0)),
                     None => ui
-                        .monospace("?")
+                        .label(egui::RichText::new("?").monospace().color(ui.visuals().error_fg_color))
                         .on_hover_text("This wire depends on skipped work."),
                 };
                 ui.end_row();
@@ -324,6 +390,9 @@ mod tests {
         app.state.simulation_state.walkthrough = Some(WalkthroughReadout {
             first_skipped_step: Some(1),
             wire_one: vec![None, Some(0.5)],
+            budget_bytes: 128,
+            required_bytes: Some(4096),
+            mps_wires: 1,
         });
         for view in [
             ResultsView::Waveform,
@@ -342,7 +411,7 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            for expected in ["q0", "q1", "?", "50.00%", "Joint state: ?"] {
+            for expected in ["Probability by wire", "q0", "q1", "?", "50.00%", "1/2 wires computed · first skipped step 1", "? = unavailable · Joint state: ?", "Workspace needed to proceed 4 KiB · budget 128 B per group", "Wires read with MPS · 1"] {
                 assert!(labels.contains(&expected), "missing {expected}: {labels:?}");
             }
             for stale in [

@@ -12,6 +12,7 @@ use std::collections::HashMap;
 
 mod alternating;
 mod batch;
+pub mod workspace;
 #[allow(dead_code)]
 #[path = "../../examples/sycamore_mps/chain.rs"]
 mod chain;

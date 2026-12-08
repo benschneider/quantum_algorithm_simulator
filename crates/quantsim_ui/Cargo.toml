@@ -38,6 +38,7 @@ nalgebra = "0.34.0"
 smallvec = "1.11.0"
 
 [dev-dependencies]
+bitcoin_hashes = "0.14"
 smallvec = { version = "1.11.0", features = ["serde"] }
 env_logger = "0.11.3"
 log = "0.4.21"

@@ -45,6 +45,7 @@ pub(super) fn load_circuit_json(state: &mut AppState, json: String) {
 
     let ui = &mut state.ui_state;
     ui.clear_experiment_context();
+    ui.lesson_walkthrough_budget = None;
     ui.current_timestep = 0;
     ui.cut_order = quantsim_core::mps_ladder::CutOrder::WireOrder;
     ui.cut_left_sites = None;

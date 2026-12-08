@@ -37,6 +37,27 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
         state.circuit_state.inferred_check_regions = None;
         state.circuit_state.modular_block_cache = None;
     }
+    let refresh_walkthrough = matches!(
+        message,
+        Message::NewCircuit
+            | Message::LoadTemplate(_)
+            | Message::EditMoleculeCircuit
+            | Message::EditWaterCircuit
+            | Message::ChangeQubits(_)
+            | Message::ChangeTimesteps(_)
+            | Message::CircuitDimensionsChanged { .. }
+            | Message::ExpandModularBlock { .. }
+            | Message::InsertQft { .. }
+            | Message::PlaceGate(..)
+            | Message::PlaceMultiQubitGate(..)
+            | Message::MoveGate(..)
+            | Message::DeleteGate(..)
+            | Message::UpdateGateAngle(_)
+            | Message::SwapControlAndTarget
+            | Message::UpdateCircuitFromJson(_)
+            | Message::ApplyInitialStateFromEditor(_)
+            | Message::ResetInitialState
+    ) || matches!(message, Message::SetWalkthroughBudgetKiB(kib) if state.ui_state.active_walkthrough_budget() != kib);
     if matches!(
         message,
         Message::RunSimulation
@@ -67,10 +88,14 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
     match message {
         Message::ToggleCircuitFold { start, end } => state.circuit_state.toggle_fold(start, end),
         Message::SetWalkthroughBudgetKiB(kib) => {
-            if state.ui_state.walkthrough_budget_kib != kib {
-                state.ui_state.walkthrough_budget_kib = kib;
+            if state.ui_state.active_walkthrough_budget() != kib {
+                let refresh_step = kib.is_some() && state.simulation_state.has_readout();
+                state.ui_state.set_active_walkthrough_budget(kib);
                 state.simulation_state = Default::default();
                 state.ui_state.error_message = None;
+                if refresh_step {
+                    simulation_handler::read_step_in_place(state, state.ui_state.current_timestep);
+                }
             }
         }
         Message::SetGroupedBufferLimit(mib) => {
@@ -142,5 +167,8 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
                 state, message, messages,
             )
         }
+    }
+    if refresh_walkthrough {
+        simulation_handler::refresh_walkthrough_steps(state);
     }
 }

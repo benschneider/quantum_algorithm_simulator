@@ -18,6 +18,10 @@ In the modulo-15 lesson, open **×2** and choose **Expand into 9 gates**. Follow
 
 Open the RAM estimate menu, enable **Budgeted walkthrough**, set **Workspace per group** to **1 KiB** and run either lesson again. A question mark means that the displayed result depends on work the editor skipped. Compare the independent reference with your full run. Its last X can still be followed even when a modular multiplication was skipped.
 
+## Follow a chain of spins
+
+Choose **File → Load Template → Scale experiments → 1,000-qubit Ising chain**. The editor opens at step 1 with every wire at 50%. Step 2 adds a phase on the odd wires. Steps 3–8 couple nearest neighbors. At step 9, compare an end spin (q0), an odd spin (q1) and an interior even spin (q2). Remove the step 2 rotation on q1 and run again. To explore the memory limit, switch the walkthrough budget from 180 KiB to 1 KiB and compare steps 5 and 6.
+
 ## Follow a ring or a tree
 
 Under **Qubit layouts**, open **Ring interferometer (8 qubits)** and step through the 2D map. At step 4 the excitation is equally likely to be at q0 or q1. Three pairs of SWAPs carry those amplitudes around opposite sides of the ring. At step 11 they recombine and q4 reads 1 with certainty. To send the excitation to q5 instead, open **Circuit**, right-click the Z on q4 in step 8 to remove it, and press **Run**.

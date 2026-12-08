@@ -7,6 +7,56 @@ use crate::{
 use quantsim_core::core::circuit::{Circuit, ValidationError};
 use quantsim_core::core::engine::QuantumState;
 
+/// Preflight short schedules once on load, edit or budget change. Deep circuits
+/// populate their column markers as the student visits them. Matrix validation
+/// may itself be expensive, so those circuits also use on-demand checking.
+pub(super) fn refresh_walkthrough_steps(state: &mut AppState) {
+    let editor = &mut state.circuit_state;
+    editor.walkthrough_steps.clear();
+    let Some(kib) = state.ui_state.active_walkthrough_budget() else {
+        return;
+    };
+    let circuit = &editor.circuit;
+    if budget_walkthrough::can_preview(circuit, circuit.steps.len()) {
+        for step in 1..=circuit.steps.len() {
+            if let Ok(Some(mark)) =
+                budget_walkthrough::step_availability(circuit, step, kib.saturating_mul(1024))
+            {
+                editor.walkthrough_steps.insert(step, mark);
+            }
+        }
+    }
+    // Keep the actual selected-prefix result for schedules outside the preview.
+    if let Some(walk) = &state.simulation_state.walkthrough {
+        update_step_marker(
+            &mut editor.walkthrough_steps,
+            state.ui_state.current_timestep,
+            walk,
+        );
+    }
+}
+
+fn update_step_marker(
+    marks: &mut std::collections::BTreeMap<usize, crate::state::simulation_state::StepAvailability>,
+    step: usize,
+    readout: &crate::state::simulation_state::WalkthroughReadout,
+) {
+    use crate::state::simulation_state::StepAvailability;
+    let unknown = readout.wire_one.iter().filter(|p| p.is_none()).count();
+    if unknown == 0 {
+        marks.remove(&step);
+    } else {
+        marks.insert(
+            step,
+            if unknown == readout.wire_one.len() {
+                StepAvailability::Unavailable
+            } else {
+                StepAvailability::Partial
+            },
+        );
+    }
+}
+
 pub(super) fn invalidate_edited_gate(state: &mut AppState, column: usize) {
     state.circuit_state.refresh_fold_labels(column + 1);
     if column < state.ui_state.current_timestep {
@@ -69,7 +119,7 @@ pub fn handle_simulation_message(
     let (circuit, block) = state
         .circuit_state
         .circuit_and_block(step_count.checked_sub(1));
-    let result = if let Some(kib) = state.ui_state.walkthrough_budget_kib {
+    let result = if let Some(kib) = state.ui_state.active_walkthrough_budget() {
         budget_walkthrough::run(circuit, step_count, kib.saturating_mul(1024), block).map(
             |(readout, pairs)| {
                 state.simulation_state = SimulationState::from_walkthrough(readout);
@@ -104,6 +154,9 @@ pub fn handle_simulation_message(
                     circuit,
                     state.simulation_state.quantum_state.as_ref(),
                 );
+            if let Some(walk) = &state.simulation_state.walkthrough {
+                update_step_marker(&mut state.circuit_state.walkthrough_steps, step_count, walk);
+            }
             state.ui_state.error_message = None;
             if timestep.is_none() {
                 state.circuit_state.circuit.refresh_automatic_sections();
