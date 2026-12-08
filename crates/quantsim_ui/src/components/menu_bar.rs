@@ -87,7 +87,8 @@ fn template_category(file: &str) -> &'static str {
         | "sycamore_patch_16"
         | "ring_interferometer_8"
         | "tree_ghz_7" => "Qubit layouts",
-        "bell_256" | "ghz_50" | "grouped_blocks_1024" | "phase_echo_512" | "ising_chain_1000" => SCALE_EXPERIMENTS,
+        "bell_256" | "ghz_50" | "ghz_workspace_bridge" | "grouped_blocks_1024" | "phase_echo_512"
+        | "ising_chain_1000" => SCALE_EXPERIMENTS,
         _ => "Other circuits",
     }
 }
@@ -110,6 +111,7 @@ fn template_picker(ui: &mut egui::Ui, state: &mut AppState, messages: &mut Vec<M
             ui.collapsing(category, |ui| {
                 for file in files {
                     let label = match file.as_str() {
+                        "ghz_workspace_bridge.json" => "GHZ bridge (workspace limit)".into(),
                         "ising_chain_1000.json" => "1,000-qubit Ising chain".into(),
                         "period_finding_15.json" => "Period finding (modulo 15)".into(),
                         "period_finding_221.json" => "Period finding (modulo 221)".into(),

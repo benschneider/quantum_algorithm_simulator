@@ -22,6 +22,12 @@ Open the RAM estimate menu, enable **Budgeted walkthrough**, set **Workspace per
 
 Choose **File → Load Template → Scale experiments → 1,000-qubit Ising chain**. The editor opens at step 1 with every wire at 50%. Step 2 adds a phase on the odd wires. Steps 3–8 couple nearest neighbors. At step 9, compare an end spin (q0), an odd spin (q1) and an interior even spin (q2). Remove the step 2 rotation on q1 and run again. To explore the memory limit, switch the walkthrough budget from 180 KiB to 1 KiB and compare steps 5 and 6.
 
+## Cross the workspace limit with one gate
+
+Open **Scale experiments → GHZ bridge (workspace limit)** at **1,024 KiB** per group. Step 5 has two independent 14-wire GHZ registers. Each fits in 512 KiB of estimated dense workspace. At step 6 one CZ joins them. The long-range gates prevent the walkthrough's local MPS route, and the dense estimate jumps to 8 GiB. The 28 connected wires show **?**. The independent q28 still reads 0, flips to 1 at step 7, then shows **?** when it joins the group at step 8.
+
+Delete the CZ at step 6 and run again. All 29 wire probabilities fit in the original budget. Reload the template and turn off **Budgeted walkthrough** to compare with Quantsim's exact Clifford simulation. The 8 GiB figure estimates numerical workspace for that group on the walkthrough's dense route. Actual process memory also includes the editor, circuit storage and other overhead.
+
 ## Follow a ring or a tree
 
 Under **Qubit layouts**, open **Ring interferometer (8 qubits)** and step through the 2D map. At step 4 the excitation is equally likely to be at q0 or q1. Three pairs of SWAPs carry those amplitudes around opposite sides of the ring. At step 11 they recombine and q4 reads 1 with certainty. To send the excitation to q5 instead, open **Circuit**, right-click the Z on q4 in step 8 to remove it, and press **Run**.

@@ -1,0 +1,23 @@
+{
+  "num_qubits": 29,
+  "sections": [
+    {"start": 1, "end": 1, "label": "Prepare two roots", "description": "H gives q0 and q14 an equal chance of reading 0 or 1. The independent reference q28 starts at 0."},
+    {"start": 2, "end": 5, "label": "Grow two GHZ trees", "description": "Each CNOT copies a root's bit to another wire. At step 5 each tree contains 14 wires that agree when measured. The two trees still evolve separately."},
+    {"start": 6, "end": 6, "label": "Bridge the trees", "description": "CZ changes the sign only when both roots are 1. The walkthrough now needs to handle one 28-wire group. At the lesson budget only q28 has a readout."},
+    {"start": 7, "end": 7, "label": "Flip the reference", "description": "X changes q28 from 0 to 1. It is still independent, so the walkthrough can show its new value."},
+    {"start": 8, "end": 8, "label": "Connect the reference", "description": "This CNOT makes q28 depend on the second tree. Try deleting the step 6 CZ and run again to see which readouts return."}
+  ],
+  "steps": [
+    [{"id": "H", "qubits": [0]}, {"id": "H", "qubits": [14]}],
+    [{"id": "CX", "qubits": [0, 1]}, {"id": "CX", "qubits": [14, 15]}],
+    [{"id": "CX", "qubits": [0, 2]}, {"id": "CX", "qubits": [1, 3]},
+     {"id": "CX", "qubits": [14, 16]}, {"id": "CX", "qubits": [15, 17]}],
+    [{"id": "CX", "qubits": [0, 4]}, {"id": "CX", "qubits": [1, 5]}, {"id": "CX", "qubits": [2, 6]}, {"id": "CX", "qubits": [3, 7]},
+     {"id": "CX", "qubits": [14, 18]}, {"id": "CX", "qubits": [15, 19]}, {"id": "CX", "qubits": [16, 20]}, {"id": "CX", "qubits": [17, 21]}],
+    [{"id": "CX", "qubits": [0, 8]}, {"id": "CX", "qubits": [1, 9]}, {"id": "CX", "qubits": [2, 10]}, {"id": "CX", "qubits": [3, 11]}, {"id": "CX", "qubits": [4, 12]}, {"id": "CX", "qubits": [5, 13]},
+     {"id": "CX", "qubits": [14, 22]}, {"id": "CX", "qubits": [15, 23]}, {"id": "CX", "qubits": [16, 24]}, {"id": "CX", "qubits": [17, 25]}, {"id": "CX", "qubits": [18, 26]}, {"id": "CX", "qubits": [19, 27]}],
+    [{"id": "CZ", "qubits": [0, 14]}],
+    [{"id": "X", "qubits": [28]}],
+    [{"id": "CX", "qubits": [14, 28]}]
+  ]
+}

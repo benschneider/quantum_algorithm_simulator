@@ -6,6 +6,70 @@ use quantsim_core::types::Gate;
 use quantsim_core::BasisIndex;
 
 #[test]
+fn ghz_bridge_retains_exact_independent_readouts_and_recovers_after_an_edit() {
+    use crate::state::simulation_state::StepAvailability;
+
+    let mut app = QCSimApp::default();
+    app.handle_message(Message::LoadTemplate("ghz_workspace_bridge.json".into()));
+    assert_eq!(app.state.ui_state.active_walkthrough_budget(), Some(1024));
+    let mut exact = QCSimApp::default();
+    exact.handle_message(Message::LoadTemplate("ghz_workspace_bridge.json".into()));
+    exact.handle_message(Message::SetWalkthroughBudgetKiB(None));
+    for step in 0..=8 {
+        app.handle_message(Message::SelectTimestep(step));
+        exact.handle_message(Message::SelectTimestep(step));
+        assert_eq!(app.state.ui_state.error_message, None);
+        assert_eq!(exact.state.ui_state.error_message, None);
+        let trace = app.state.simulation_state.walkthrough.as_ref().unwrap();
+        let reference = &exact.state.simulation_state.wire_one_probabilities;
+        assert_eq!(trace.wire_one.len(), 29);
+        assert_eq!(reference.len(), 29);
+        for (q, (&value, &expected)) in trace.wire_one.iter().zip(reference).enumerate() {
+            assert_eq!(value.is_some(), step < 6 || (q == 28 && step < 8));
+            if let Some(p) = value {
+                assert!((p - expected).abs() < 1e-6, "step {step}, q{q}");
+            }
+        }
+        assert_eq!(trace.first_skipped_step, (step >= 6).then_some(6));
+        match step {
+            5 => assert_eq!(trace.required_bytes, Some(512 << 10)),
+            6 | 7 => {
+                assert_eq!(trace.required_bytes, Some(8 << 30));
+                assert_eq!(trace.wire_one[28], Some(f64::from(step == 7)));
+                assert_eq!(
+                    app.state.circuit_state.walkthrough_steps[&step],
+                    StepAvailability::Partial
+                );
+            }
+            8 => {
+                assert_eq!(trace.required_bytes, Some(16 << 30));
+                assert_eq!(
+                    app.state.circuit_state.walkthrough_steps[&step],
+                    StepAvailability::Unavailable
+                );
+            }
+            _ => {}
+        }
+    }
+
+    app.handle_message(Message::DeleteGate(0, 5));
+    app.handle_message(Message::RunSimulation);
+    let restored = app.state.simulation_state.walkthrough.as_ref().unwrap();
+    assert_eq!(restored.first_skipped_step, None);
+    assert_eq!(restored.required_bytes, Some(1 << 20));
+    assert!(restored
+        .wire_one
+        .iter()
+        .all(|v| v.is_some_and(|p| (p - 0.5).abs() < 1e-6)));
+
+    app.handle_message(Message::PlaceMultiQubitGate(Gate::CZ, vec![0, 14], 5));
+    app.handle_message(Message::RunSimulation);
+    let reconnected = app.state.simulation_state.walkthrough.as_ref().unwrap();
+    assert_eq!(reconnected.first_skipped_step, Some(6));
+    assert!(reconnected.wire_one.iter().all(Option::is_none));
+}
+
+#[test]
 fn sycamore_echo_returns_the_phase_flip_to_q23() {
     let mut app = QCSimApp::default();
     app.handle_message(Message::LoadTemplate("sycamore_echo_53.json".into()));
