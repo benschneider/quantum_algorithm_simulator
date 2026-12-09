@@ -38,6 +38,14 @@ Set **Workspace per group** to **896 B**. At step 6 the roots show **?**, while 
 
 Raise the budget to **936 B** to recover every wire through step 7, or **968 B** to recover the final step as well. Alternatively, delete the CZ at step 6 and run again. All 29 final probabilities fit at 896 B when the two trees are separate.
 
+## Find the first unreadable step in a scrambler
+
+Open **File → Load Template → Scale experiments → 32-qubit butterfly scrambler**. At step 1, even wires read 25% and odd wires read 75%. Fractional controlled-X gates couple wires one, two, four and then eight places apart. Local X- and Y-axis rotations between these layers turn phase differences into visible probability changes.
+
+Set **Workspace per group** to **1 MiB** and select step 7. Four independent eight-wire registers supply all 32 probabilities. Step 8 joins them into two 16-wire registers, and every wire shows **?**. Raise the budget to **2 MiB** to recover all 32 readouts at steps 8 and 9. At step 9, q0 reads about 64.64% and q1 about 70.56%.
+
+Step 10 couples the two halves. Every readout from steps 10–19 is unavailable at either budget. Five different pairings and their intervening rotations spread the gate history of each final wire across all 32 wires. The walkthrough estimates **128 GiB** for its dense route through this group. Return to step 9 at **2 MiB** to see the last complete readout.
+
 ## Watch electrons hop between sites
 
 Open **Scale experiments → Hubbard electron hopping (workspace limit)**. The two rows in the layout show opposite spins on 16 sites. Each two-site dimer starts with both electrons on its left site. At step 5 either electron has a 50% chance of being on either site. Step 6 pulses the on-site repulsion. At step 10 either spin reads 25% on the left and 75% on the right. Set both step 6 phases on the first dimer (q0–q16 and q1–q17) to zero. The second hopping pulse now transfers both electrons to the right site.

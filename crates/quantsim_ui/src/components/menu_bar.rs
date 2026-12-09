@@ -88,7 +88,7 @@ fn template_category(file: &str) -> &'static str {
         | "ring_interferometer_8"
         | "tree_ghz_7" => "Qubit layouts",
         "bell_256" | "ghz_50" | "ghz_workspace_bridge" | "grouped_blocks_1024" | "phase_echo_512"
-        | "ising_chain_1000" | "hubbard_dimer_quench" => SCALE_EXPERIMENTS,
+        | "ising_chain_1000" | "hubbard_dimer_quench" | "butterfly_scrambler_32" => SCALE_EXPERIMENTS,
         _ => "Other circuits",
     }
 }
@@ -111,6 +111,7 @@ fn template_picker(ui: &mut egui::Ui, state: &mut AppState, messages: &mut Vec<M
             ui.collapsing(category, |ui| {
                 for file in files {
                     let label = match file.as_str() {
+                        "butterfly_scrambler_32.json" => "32-qubit butterfly scrambler".into(),
                         "hubbard_dimer_quench.json" => "Hubbard electron hopping (workspace limit)".into(),
                         "ghz_workspace_bridge.json" => "GHZ bridge (workspace limit)".into(),
                         "ising_chain_1000.json" => "1,000-qubit Ising chain".into(),
