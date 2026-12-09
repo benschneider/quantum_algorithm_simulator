@@ -164,3 +164,54 @@ fn high_wire_product_samples_and_amplitudes_preserve_phase() {
     assert!(shots.contains(&first) && shots.contains(&other));
     assert!(shots.iter().all(|v| v == &first || v == &other));
 }
+
+#[test]
+fn radian_controlled_phases_preserve_complex_amplitudes_on_either_operand() {
+    // Quantsim's CRz multiplies |11> by exp(i theta). In particular, two
+    // definite ones acquire a global phase that wire probabilities cannot see.
+    for left in [QubitPrep::Zero, QubitPrep::One, QubitPrep::Plus] {
+        for right in [QubitPrep::Zero, QubitPrep::One, QubitPrep::Plus] {
+            let mut c = Circuit::new(2);
+            c.initial_preps = vec![Some(left), Some(right)];
+            for angle in [0., -0.375, 1e-11] {
+                c.steps = vec![vec![Operation::new(Gate::CRz, vec![0, 1], vec![angle])]];
+                let product = c.run_product_prefix(1);
+                if left == QubitPrep::Plus && right == QubitPrep::Plus && angle != 0. {
+                    let err = product.unwrap_err();
+                    assert_eq!((err.step, err.op_index), (0, 0));
+                    continue;
+                }
+                let product = product.unwrap();
+                let dense = c.run(&Default::default()).final_state_vector.unwrap();
+                for (i, z) in dense.into_iter().enumerate() {
+                    let expected = Complex64::new(z.re.into(), z.im.into());
+                    assert!((product.amplitude(i as u128).unwrap() - expected).norm() < 1e-7);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn fifty_wire_fourier_transform_in_radians_stays_in_product_form() {
+    use quantsim_core::types::Param;
+    let mut qft = load_template("qft_50").unwrap();
+    let reference = qft.run_product_prefix(qft.steps.len()).unwrap();
+    for op in qft
+        .steps
+        .iter_mut()
+        .flatten()
+        .filter(|op| op.id == Gate::CZPow)
+    {
+        op.id = Gate::CRz;
+        let Param::Scalar(turns) = &mut op.params[0];
+        *turns *= std::f32::consts::PI;
+    }
+    let product = qft.run_product_prefix(qft.steps.len()).unwrap();
+    let magnitude = 2f64.powi(-25);
+    for index in (0..64).chain([1 << 32, 1 << 49, (1 << 50) - 1]) {
+        let actual = product.amplitude(index).unwrap();
+        assert!((actual - reference.amplitude(index).unwrap()).norm() < magnitude * 1e-6);
+    }
+    assert_eq!(product.sample(256, 311), reference.sample(256, 311));
+}

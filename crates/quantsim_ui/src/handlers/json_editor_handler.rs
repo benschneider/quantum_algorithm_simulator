@@ -133,3 +133,87 @@ pub fn handle_json_editor_message(
         _ => {}
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::{messages::Message, QCSimApp};
+
+    #[test]
+    fn pasted_controlled_phase_fourier_circuit_keeps_every_walkthrough_wire() {
+        let json = r#"{"num_qubits":4,"initial_preps":[],"steps":[
+          [{"id":"X","qubits":[0]},{"id":"X","qubits":[1]}],
+          [{"id":"H","qubits":[3]}],
+          [{"id":"CRz","params":[1.57079632679],"qubits":[2,3]}],
+          [{"id":"CRz","params":[0.78539816339],"qubits":[1,3]}],
+          [{"id":"CRz","params":[0.39269908169],"qubits":[0,3]}],
+          [{"id":"H","qubits":[2]}],
+          [{"id":"CRz","params":[1.57079632679],"qubits":[1,2]}],
+          [{"id":"CRz","params":[0.78539816339],"qubits":[0,2]}],
+          [{"id":"H","qubits":[1]}],
+          [{"id":"CRz","params":[1.57079632679],"qubits":[0,1]}],
+          [{"id":"H","qubits":[0]}]]}"#;
+        let mut app = QCSimApp::default();
+        app.handle_message(Message::UpdateCircuitFromJson(json.into()));
+        assert_eq!(app.state.ui_state.error_message, None);
+        assert_eq!(app.state.circuit_state.circuit.initial_preps, vec![None; 4]);
+        for budget in [191, 192] {
+            app.handle_message(Message::SetWalkthroughBudgetBytes(Some(budget)));
+            assert!(app.state.circuit_state.walkthrough_preview.complete);
+            assert_eq!(
+                app.state.circuit_state.walkthrough_steps.is_empty(),
+                budget == 192
+            );
+            for step in 0..=11 {
+                let dense = app
+                    .state
+                    .circuit_state
+                    .circuit
+                    .run_prefix(step, &Default::default());
+                assert!(dense.diagnostics.is_empty());
+                let product = app
+                    .state
+                    .circuit_state
+                    .circuit
+                    .run_product_prefix(step)
+                    .unwrap();
+                for (basis, z) in dense
+                    .final_state_vector
+                    .as_ref()
+                    .unwrap()
+                    .iter()
+                    .enumerate()
+                {
+                    let amplitude = product.amplitude(basis as u128).unwrap();
+                    let expected = nalgebra::Complex::new(f64::from(z.re), f64::from(z.im));
+                    assert!(
+                        (amplitude - expected).norm() < 1e-6,
+                        "step {step}, basis {basis}: {amplitude} vs {z}"
+                    );
+                }
+                app.handle_message(Message::SelectTimestep(step));
+                let walk = app.state.simulation_state.walkthrough.as_ref().unwrap();
+                let known = match (budget, step) {
+                    (191, 5 | 6) => 1,
+                    (191, 7..=11) => 0,
+                    _ => 4,
+                };
+                assert_eq!(walk.wire_one.iter().flatten().count(), known, "step {step}");
+                if step >= 5 {
+                    assert_eq!(walk.required_bytes, Some(192));
+                }
+                for (q, &observed) in walk.wire_one.iter().enumerate() {
+                    if let Some(p) = observed {
+                        let expected: f64 = dense
+                            .final_probabilities
+                            .iter()
+                            .enumerate()
+                            .filter(|(basis, _)| basis & (1 << q) != 0)
+                            .map(|(_, &p)| f64::from(p))
+                            .sum();
+                        assert!((p - expected).abs() < 1e-6, "step {step}, q{q}: {p}");
+                    }
+                }
+            }
+        }
+    }
+}

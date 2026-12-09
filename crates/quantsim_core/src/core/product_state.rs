@@ -5,6 +5,7 @@ pub use component::ProductComponent;
 use super::circuit::{Circuit, ValidationError};
 use super::compact::gate_parameter;
 use super::gates::registry::GateRegistry;
+use super::grouped::PhaseKind;
 use super::types::{Gate, Operation, QubitPrep};
 use crate::{BasisIndex, ScaledAmplitude};
 use num_complex::Complex64;
@@ -157,7 +158,7 @@ pub struct ProductState {
 impl Circuit {
     /// Executes the first `step_count` columns while the state can be certified
     /// as a product of individual wires. Supports standard single-wire gates,
-    /// SWAP, CX, CZ and CZPow. Controlled phases accept a known basis state
+    /// SWAP, CX, CZ, CZPow and CRz. Controlled phases accept a known basis state
     /// on either operand or an identity phase. CX accepts a known basis-state
     /// control or a known X-eigenstate target.
     /// An unrecognized or entangling operation returns its zero-based authored location.
@@ -213,24 +214,26 @@ impl ProductState {
                 op.id, op.qubits
             )
         };
+        if let ([left, right], Some(kind)) = (wires, PhaseKind::of(&op.id)) {
+            let (left, right) = (*left as usize, *right as usize);
+            let active = match (self.wires[left].basis_bit(), self.wires[right].basis_bit()) {
+                (Some(false), _) | (_, Some(false)) => return Ok(()),
+                (Some(true), _) => Some(right),
+                (_, Some(true)) => Some(left),
+                _ => None,
+            };
+            let (weight, clifford) = kind.weight(param);
+            if weight != Complex64::ONE {
+                self.wires[active.ok_or_else(entanglement_error)?]
+                    .multiply_one_phase(weight, clifford);
+            }
+            return Ok(());
+        }
         match (&op.id, wires) {
             (id, &[wire]) if *id != Gate::Custom => {
                 self.wires[wire as usize].apply_single(op, registry, param)?
             }
             (Gate::SWAP, &[left, right]) => self.wires.swap(left as usize, right as usize),
-            (Gate::CZ | Gate::CZPow, &[left, right]) => {
-                let (left, right) = (left as usize, right as usize);
-                let exponent = if op.id == Gate::CZ { 1.0 } else { param };
-                if exponent % 2.0 == 0.0 {
-                    return Ok(());
-                }
-                match (self.wires[left].basis_bit(), self.wires[right].basis_bit()) {
-                    (Some(false), _) | (_, Some(false)) => {}
-                    (Some(true), _) => self.wires[right].z_phase(exponent),
-                    (_, Some(true)) => self.wires[left].z_phase(exponent),
-                    _ => return Err(entanglement_error()),
-                }
-            }
             (Gate::CX, &[control, target]) => {
                 let (control, target) = (control as usize, target as usize);
                 match self.wires[control].basis_bit() {

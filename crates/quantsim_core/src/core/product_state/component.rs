@@ -23,7 +23,13 @@ impl<'a> ProductComponent<'a> {
         for &op in ops {
             let supported = match op.qubits.as_slice() {
                 [_] => op.id != Gate::Custom,
-                [a, b] => a != b && matches!(op.id, Gate::CX | Gate::CZ | Gate::CZPow | Gate::SWAP),
+                [a, b] => {
+                    a != b
+                        && matches!(
+                            op.id,
+                            Gate::CX | Gate::CZ | Gate::CZPow | Gate::CRz | Gate::SWAP
+                        )
+                }
                 _ => false,
             };
             let meta = circuit.registry.get_meta(&op.id)?;

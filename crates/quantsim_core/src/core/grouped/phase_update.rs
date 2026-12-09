@@ -5,14 +5,14 @@ use super::{needs_split_check, z_eigenvalue, FactorState, Gate, GroupedState, Wi
 use num_complex::Complex64;
 use smallvec::SmallVec;
 
-pub(super) enum PhaseKind {
+pub(in crate::core) enum PhaseKind {
     Sign,
     Power,
     Radians,
 }
 
 impl PhaseKind {
-    pub(super) fn of(gate: &Gate) -> Option<Self> {
+    pub(in crate::core) fn of(gate: &Gate) -> Option<Self> {
         match gate {
             Gate::CZ | Gate::CCZ => Some(Self::Sign),
             Gate::ZPow | Gate::CZPow | Gate::CCZPow => Some(Self::Power),
@@ -21,7 +21,7 @@ impl PhaseKind {
         }
     }
 
-    pub(super) fn weight(self, param: f64) -> (Complex64, bool) {
+    pub(in crate::core) fn weight(self, param: f64) -> (Complex64, bool) {
         match self {
             Self::Sign => (z_eigenvalue(1.), true),
             Self::Power => (z_eigenvalue(param), param % 0.5 == 0.0),

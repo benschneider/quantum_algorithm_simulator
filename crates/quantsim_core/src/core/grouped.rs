@@ -31,6 +31,7 @@ pub(in crate::core) mod phase_batch;
 mod phase_layer;
 mod phase_prefix;
 mod phase_update;
+pub(super) use phase_update::PhaseKind;
 mod readout;
 mod real_rows;
 #[cfg(not(target_arch = "wasm32"))]
