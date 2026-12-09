@@ -12,18 +12,17 @@ How can two qubits each have a 50% chance of reading 1, yet agree every time you
 
 ## See it in action
 
-Build a Bell pair with two gates, then click step 2 to see why the two qubits always agree when measured together.
+Watch the 3D Inspector step through a **53-qubit phase echo**. A gate on q33 leaves every wire’s measurement probabilities unchanged at step 9. By step 17, its effect is visible on q23.
 
-<img src="docs/demo.gif" width="640" alt="The editor starts with two empty wires. H is placed on q0, then CX connects q0 to q1. The joint state shows 00 and 11, each with 50% probability.">
+<img src="docs/phase-echo-inspector.gif" width="960" alt="The highlighted layer rises through the 3D circuit as CNOT gates spread from q23 and reverse. With the Z gate on q33, q23 ends at 1 every time. Removing that gate makes q23 end at 0.">
 
-- Follow a single 1 as it moves between neighboring qubits on the Sycamore chip. [Watch the 3D walkthrough (36 seconds)](https://benschneider.github.io/quantum_algorithm_simulator/showcase/sycamore-3d-walkthrough.mp4)
-- See how changing the phase on one qubit affects the final reading on another. [Watch the 53-qubit echo (29 seconds)](https://benschneider.github.io/quantum_algorithm_simulator/showcase/sycamore-echo-53.mp4) · [Looping GIF](https://benschneider.github.io/quantum_algorithm_simulator/showcase/sycamore-echo-53.gif)
+Try it under **File → Load Template → Qubit layouts → sycamore echo 53**. Remove the Z on q33 and run it again. [Watch the echo in 2D (29 seconds)](https://benschneider.github.io/quantum_algorithm_simulator/showcase/sycamore-echo-53.mp4) · [Follow a single 1 across the chip (36 seconds)](https://benschneider.github.io/quantum_algorithm_simulator/showcase/sycamore-3d-walkthrough.mp4)
 
 ## Your first experiment
 
 A **qubit** is a unit of quantum information. When you measure one here, you get a single bit, either 0 or 1. Its state before measurement tells you the chance of each answer. A **gate** is an operation that changes the state. A **circuit** is a sequence of gates.
 
-Open **File → Load Template → Entanglement → bell**. Each horizontal row is one qubit, labeled q0 or q1. Read the numbered columns from left to right. Both qubits start at 0.
+Open **File → Load Template → Entanglement → bell**. Each horizontal row is one qubit, labeled q0 or q1. Read the numbered columns from left to right. Both qubits start at 0. [Watch the two-gate Bell walkthrough](docs/demo.gif)
 
 <img src="docs/bell-circuit.png" width="420" alt="Two rows labeled q0 and q1. In step 1, H acts on q0. In step 2, q0 is the control and q1 is the target of the same gate.">
 
