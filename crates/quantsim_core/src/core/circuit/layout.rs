@@ -168,7 +168,10 @@ impl QubitLayout {
     }
 
     /// Leave newly inserted gates outside any previously authored check.
-    pub(super) fn insert_columns(&mut self, after: usize, count: usize) {
+    pub fn insert_columns(&mut self, after: usize, count: usize) {
+        if count == 0 {
+            return;
+        }
         let mut tails = Vec::new();
         for region in &mut self.check_regions {
             if region.start > after {

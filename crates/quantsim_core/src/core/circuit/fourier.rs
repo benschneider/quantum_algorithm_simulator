@@ -1,4 +1,4 @@
-use super::{sections, Circuit, CircuitSection, Gate, Operation};
+use super::{Circuit, Gate, Operation};
 
 // A CZPow parameter is stored as f32. 2^-149 is its smallest positive
 // value; every smaller power of two rounds to zero (the identity).
@@ -194,54 +194,23 @@ impl Circuit {
             ));
         }
         let steps = forward_qft_steps(first_wire, width)?;
-        let mut annotations = self.sections.clone();
-        annotations.sort_unstable_by_key(|section| section.start);
-        sections::validate_sorted_sections(annotations.iter(), self.steps.len())?;
-
-        let depth = steps.len();
-        self.steps
-            .try_reserve(depth)
-            .map_err(|e| format!("Cannot insert {depth} QFT columns: {e}"))?;
-        let mut insert_at = annotations.partition_point(|section| section.end <= after_step);
-        if let Some(section) = annotations
-            .get_mut(insert_at)
-            .filter(|s| s.start <= after_step)
-        {
-            let mut tail = section.clone();
-            tail.start = after_step + 1;
-            section.end = after_step;
-            insert_at += 1;
-            annotations.insert(insert_at, tail);
-        }
-        for section in &mut annotations[insert_at..] {
-            section.start += depth;
-            section.end += depth;
-        }
-        annotations.insert(
-            insert_at,
-            CircuitSection {
-                automatic: false,
-                start: after_step + 1,
-                end: after_step + depth,
-                label: "QFT".into(),
-                description: format!(
-                    "{width}-qubit forward Fourier transform starting at q{first_wire}."
-                ),
-            },
-        );
-        self.steps.splice(after_step..after_step, steps);
-        if let Some(layout) = &mut self.layout {
-            layout.insert_columns(after_step, depth);
-        }
-        self.sections = annotations;
-        Ok(depth)
+        self.insert_annotated_steps(
+            after_step,
+            steps,
+            "QFT".into(),
+            format!("{width}-qubit forward Fourier transform starting at q{first_wire}."),
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{circuit::CircuitData, circuits::load_template, types::QubitPrep};
+    use crate::{
+        circuit::{CircuitData, CircuitSection},
+        circuits::load_template,
+        types::QubitPrep,
+    };
     use num_complex::{Complex32, Complex64};
 
     #[test]

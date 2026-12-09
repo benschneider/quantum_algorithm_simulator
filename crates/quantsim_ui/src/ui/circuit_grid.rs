@@ -433,6 +433,8 @@ pub(crate) fn calculate_grid_layout_with_folds(
                         description.push_str(&format!("\nControl wire q{row}"));
                         "Ctrl".to_owned()
                     }
+                } else if op.id == Gate::Custom && op.name.as_deref() == Some(quantsim_core::circuits::reversible::BLOCK_NAME) {
+                    "f(x)".into()
                 } else if op.id == Gate::Custom {
                     // A short authored symbol (e.g. ×16) identifies a custom block
                     // without decoding its matrix in every visible grid cell.

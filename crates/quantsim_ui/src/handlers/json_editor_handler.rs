@@ -37,6 +37,7 @@ pub(super) fn load_circuit_json(state: &mut AppState, json: String) {
         return;
     }
     circuit_state.clear_folds();
+    circuit_state.reversible_traces.clear();
     circuit_state.num_qubits = circuit_state.circuit.num_qubits;
     circuit_state.num_timesteps = circuit_state.circuit.steps.len();
     state.initial_state_editor_state =
@@ -57,6 +58,7 @@ pub(super) fn load_circuit_json(state: &mut AppState, json: String) {
         .position(|role| *role == Some(quantsim_core::circuit::QubitRole::Ancilla));
     ui.section_editor = None;
     ui.qft_draft = None;
+    ui.reversible_draft = None;
     ui.selected_gate = None;
     ui.placement_mode = PlacementMode::Idle;
     if ui.selected_gate_for_editing.take().is_some() {

@@ -6,7 +6,9 @@ use quantsim_core::core::types::Gate;
 use std::collections::BTreeMap;
 
 mod qft_builder;
+mod reversible_builder;
 pub(crate) use qft_builder::show as show_qft_builder;
+pub(crate) use reversible_builder::show as show_reversible_builder;
 
 /// The `gate_palette` module is responsible for rendering the gate palette,
 /// which displays a list of available gates that can be added to the circuit.
@@ -37,7 +39,10 @@ pub fn gate_palette(state: &mut AppState, ui: &mut egui::Ui, messages: &mut Vec<
             .push((id.clone(), meta.clone()));
     }
 
-    qft_builder::button(ui, state);
+    ui.horizontal_wrapped(|ui| {
+        qft_builder::button(ui, state);
+        reversible_builder::button(ui, state);
+    });
 
     for (category, gates) in categories {
         ui.collapsing(category, |ui| {

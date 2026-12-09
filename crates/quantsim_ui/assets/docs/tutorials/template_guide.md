@@ -18,6 +18,14 @@ In the modulo-15 lesson, open **×2** and choose **Expand into 9 gates**. Follow
 
 Open the RAM estimate menu, enable **Budgeted walkthrough**, set **Workspace per group** to **1 KiB** and run either lesson again. A question mark means that the displayed result depends on work the editor skipped. Compare the independent reference with your full run. Its last X can still be followed even when a modular multiplication was skipped.
 
+## Build a gate from a truth table
+
+Open **Circuit → Gates → Reversible function…**. Choose **In place** and two wires. For inputs `00, 01, 10, 11`, set the outputs to `01, 10, 11, 00`. This adds one and wraps around after three. Each output occurs once, so the mapping can run backwards.
+
+Choose **Insert block**, then **Expand into gates**. With q0 as the low bit, a CNOT flips q1 when q0 is one, then X flips q0. Follow the row for input `01` through both gates to see `01 → 11 → 10`. The **Basis-state trace** shows what the gates do for each possible input. Choose **Check all inputs** to simulate the expanded block separately on every row and compare its output with your table. **Circuit probabilities** come from the circuit you actually prepared. You can fold the gates back into a single column.
+
+For a function such as AND, use a circuit with three wires and choose **XOR into target**. Select three wires and tick just the row for input `11`. The two inputs pass through and the third wire flips when both are one. Starting that target at zero writes the AND result into it.
+
 ## Follow a chain of spins
 
 Choose **File → Load Template → Scale experiments → 1,000-qubit Ising chain**. The editor opens at step 1 with every wire at 50%. Step 2 adds a phase on the odd wires. Steps 3–8 couple nearest neighbors. At step 9, compare an end spin (q0), an odd spin (q1) and an interior even spin (q2). Remove the step 2 rotation on q1 and run again. Switch from 180 KiB to 1 KiB and inspect step 9 again. At 180 KiB, one MPS represents the chain. At 1 KiB, the editor follows each wire’s gates back to at most four spins and simulates that small circuit. Compare the same three probabilities in both runs.

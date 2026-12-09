@@ -2,7 +2,71 @@ use quantsim_core::core::circuit::{CheckRegion, Circuit};
 use smallvec::smallvec;
 use quantsim_core::circuits::{inspect_modular_block, ModularBlock};
 use nalgebra::{Complex, DMatrix};
-use quantsim_core::core::types::{Gate, GateMatrix};
+use quantsim_core::core::types::{Gate, GateMatrix, Operation};
+use quantsim_core::circuits::reversible::ReversibleTable;
+
+/// A basis-input walkthrough of a student-expanded block (independent of the quantum readout).
+#[derive(Debug)]
+pub(crate) struct ReversibleTrace {
+    pub start: usize,
+    pub wires: Vec<u32>,
+    pub table: ReversibleTable,
+    pub gates: Vec<Vec<Operation>>,
+    pub checked_outputs: std::sync::OnceLock<Vec<Option<usize>>>,
+}
+
+impl ReversibleTrace {
+    pub fn values_after(&self, input: usize, gate_count: usize) -> usize {
+        let mut value = input;
+        let bit = |wire| 1usize << self.wires.binary_search(&wire).expect("wire in this block");
+        for op in self.gates.iter().take(gate_count).flatten() {
+            if let Some((controls, target, Gate::X)) = op.controlled_action() {
+                if controls.iter().all(|&q| value & bit(q) != 0) {
+                    value ^= bit(target);
+                }
+            } else {
+                debug_assert_eq!(op.id, Gate::X);
+                value ^= bit(op.qubits[0]);
+            }
+        }
+        value
+    }
+
+    /// Replay just the expanded block on each basis input, independent of the editor state.
+    pub fn check_outputs(&self) -> &[Option<usize>] {
+        self.checked_outputs.get_or_init(|| {
+            let mut block = Circuit::new(self.wires.len());
+            block.steps = self.gates.clone();
+            for op in block.steps.iter_mut().flatten() {
+                for wire in &mut op.qubits {
+                    *wire = self.wires.binary_search(wire).expect("wire in this block") as u32;
+                }
+            }
+            (0..self.table.outputs().len()).map(|input| {
+                for (bit, prep) in block.initial_preps.iter_mut().enumerate() {
+                    *prep = (input & (1 << bit) != 0).then_some(quantsim_core::types::QubitPrep::One);
+                }
+                let readout = block.run_readout_prefix(block.steps.len());
+                let state = readout.final_state_vector?;
+                state.iter().position(|z| *z == Complex::new(1., 0.))
+            }).collect()
+        })
+    }
+
+    fn matches(&self, circuit: &Circuit) -> bool {
+        circuit
+            .steps
+            .get(self.start..self.start + self.gates.len())
+            .is_some_and(|steps| {
+                steps.iter().zip(&self.gates).all(|(actual, expected)| {
+                    actual
+                        .iter()
+                        .filter(|op| op.qubits.iter().any(|q| self.wires.contains(q)))
+                        .eq(expected)
+                })
+            })
+    }
+}
 
 #[derive(Debug)]
 struct CircuitFold {
@@ -43,6 +107,7 @@ pub struct CircuitState {
     pub(crate) modular_block_cache: Option<(usize, Option<ModularBlock>)>,
     // One-based inclusive display ranges, outermost first for a shared start.
     folded_ranges: Vec<CircuitFold>,
+    pub(crate) reversible_traces: Vec<ReversibleTrace>,
     pub num_qubits: usize,
     pub num_timesteps: usize,
     /// Copied into each new Custom operation so its circuit JSON is self-contained.
@@ -53,6 +118,47 @@ pub struct CircuitState {
 }
 
 impl CircuitState {
+    pub(crate) fn reversible_trace_at(
+        &self,
+        row: usize,
+        column: usize,
+    ) -> Option<&ReversibleTrace> {
+        self.reversible_traces.iter().find(|trace| {
+            let Some(gates) = column
+                .checked_sub(trace.start)
+                .and_then(|i| trace.gates.get(i))
+            else {
+                return false;
+            };
+            let selected = if gates.is_empty() {
+                trace.wires.first().is_some_and(|&q| q as usize == row)
+            } else {
+                gates
+                    .iter()
+                    .any(|op| op.qubits.iter().any(|&q| q as usize == row))
+            };
+            selected && trace.matches(&self.circuit)
+        })
+    }
+
+    pub(crate) fn retime_reversible_traces(
+        &mut self,
+        column: usize,
+        removed: usize,
+        inserted: usize,
+    ) {
+        self.reversible_traces.retain_mut(|trace| {
+            if trace.start + trace.gates.len() <= column {
+                return true;
+            }
+            if trace.start >= column + removed {
+                trace.start = trace.start - removed + inserted;
+                return true;
+            }
+            false
+        });
+    }
+
     /// Only the outermost folds occupy columns. Keep nested folds for when the parent opens.
     pub fn visible_folds(&self) -> Vec<(usize, usize)> {
         let mut outer = Vec::new();
@@ -122,17 +228,17 @@ impl CircuitState {
             .sort_unstable_by_key(|f| (f.start, std::cmp::Reverse(f.end)));
     }
 
-    /// Replacing one step by several exposes it and moves later folds with their gates.
-    pub(crate) fn expand_folded_step(&mut self, step: usize, added: usize) {
+    /// Keep disjoint folds with their original columns. Expose an edit inside a fold.
+    pub(crate) fn retime_folds(&mut self, column: usize, removed: usize, inserted: usize) {
         self.folded_ranges.retain_mut(|f| {
-            if f.end < step {
+            if f.end <= column {
                 return true;
             }
-            if f.start <= step {
+            if f.start <= column + removed {
                 return false;
             }
-            f.start += added;
-            f.end += added;
+            f.start = f.start - removed + inserted;
+            f.end = f.end - removed + inserted;
             true
         });
     }
@@ -368,6 +474,7 @@ impl Default for CircuitState {
             inferred_check_regions: None,
             modular_block_cache: None,
             folded_ranges: Vec::new(),
+            reversible_traces: Vec::new(),
         }
     }
 }

@@ -35,6 +35,12 @@ pub enum Message {
     // Circuit Grid Messages
     /// Toggle a display-only range of inclusive, one-based steps.
     ToggleCircuitFold { start: usize, end: usize },
+    InsertReversibleFunction {
+        after_step: usize,
+        wires: Vec<u32>,
+        outputs: Vec<usize>,
+    },
+    ExpandReversibleFunction { row: usize, column: usize },
     ExpandModularBlock {
         column: usize,
     },

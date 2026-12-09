@@ -32,8 +32,7 @@ pub fn render(state: &mut AppState, ctx: &egui::Context, messages: &mut Vec<Mess
                 )
                 .clicked()
             {
-                state.ui_state.next_playback_step_at = None;
-                state.ui_state.show_results_window = false;
+                state.ui_state.open_experiments();
             }
             if ui
                 .selectable_value(
@@ -135,6 +134,7 @@ pub fn render(state: &mut AppState, ctx: &egui::Context, messages: &mut Vec<Mess
         }
     }
     gate_palette::show_qft_builder(ctx, state, messages);
+    gate_palette::show_reversible_builder(ctx, state, messages);
 }
 
 fn inspector(ui: &mut egui::Ui, state: &mut AppState, messages: &mut Vec<Message>) {

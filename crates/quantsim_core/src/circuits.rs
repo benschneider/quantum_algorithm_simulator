@@ -17,6 +17,7 @@
 use include_dir::{include_dir, Dir};
 mod ising;
 mod period_finding;
+pub mod reversible;
 pub use period_finding::inspect::{inspect_modular_block, ModularBlock};
 
 static CIRCUITS_DIR: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/circuits");

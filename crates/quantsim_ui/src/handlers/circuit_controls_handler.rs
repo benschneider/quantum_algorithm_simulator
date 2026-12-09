@@ -91,6 +91,9 @@ fn resize_steps(state: &mut AppState, count: usize) {
         state.circuit_state.clear_folds();
     }
     if count < state.circuit_state.num_timesteps {
+        state.circuit_state.reversible_traces.retain(|trace| {
+            trace.start + trace.gates.len() <= count
+        });
         state.ui_state.section_editor = None;
     }
     state.circuit_state.num_timesteps = count;
@@ -125,6 +128,9 @@ fn resize_wires(state: &mut AppState, count: usize) -> bool {
         }
         state.circuit_state.clear_folds();
         state.simulation_state = Default::default();
+        state.circuit_state.reversible_traces.retain(|trace| {
+            trace.wires.iter().all(|&q| (q as usize) < count)
+        });
         state.ui_state.clear_experiment_context();
         state.ui_state.current_timestep = 0;
         state.ui_state.error_message = None;

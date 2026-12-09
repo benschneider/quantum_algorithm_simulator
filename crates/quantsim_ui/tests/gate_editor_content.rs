@@ -98,40 +98,40 @@ fn clicking_a_modular_block_opens_its_inspector_without_running_the_step() {
     }
 }
 
+use egui::{Event, PointerButton, Pos2, RawInput, Rect, Shape};
+use quantsim_ui::components::gate_editor::gate_editor_panel;
+
+fn frame(ctx: &egui::Context, app: &mut QCSimApp, events: Vec<Event>) -> Vec<(String, Pos2)> {
+    let output = ctx.run(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(840., 720.))),
+            events,
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                gate_editor_panel(&mut app.state, ui, &mut app.messages);
+            });
+        },
+    );
+    for message in app.drain_messages() {
+        app.handle_message(message);
+    }
+    output
+        .shapes
+        .into_iter()
+        .filter_map(|s| match s.shape {
+            Shape::Text(t) => Some((
+                t.galley.text().to_owned(),
+                t.visual_bounding_rect().center(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
 fn expanding_and_stepping_shows_intermediate_work_and_respects_the_budget() {
-    use egui::{Event, PointerButton, Pos2, RawInput, Rect, Shape};
-    use quantsim_ui::components::gate_editor::gate_editor_panel;
-
-    fn frame(ctx: &egui::Context, app: &mut QCSimApp, events: Vec<Event>) -> Vec<(String, Pos2)> {
-        let output = ctx.run(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(840., 720.))),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    gate_editor_panel(&mut app.state, ui, &mut app.messages);
-                });
-            },
-        );
-        for message in app.drain_messages() {
-            app.handle_message(message);
-        }
-        output
-            .shapes
-            .into_iter()
-            .filter_map(|s| match s.shape {
-                Shape::Text(t) => Some((
-                    t.galley.text().to_owned(),
-                    t.visual_bounding_rect().center(),
-                )),
-                _ => None,
-            })
-            .collect()
-    }
-
     for budget in [None, Some(0)] {
         let ctx = egui::Context::default();
         let mut app = QCSimApp::default();
@@ -183,6 +183,68 @@ fn expanding_and_stepping_shows_intermediate_work_and_respects_the_budget() {
                 assert!(view.iter().any(|(s, _)| s.contains("work 1 → 3")));
             }
             assert_eq!(view.iter().any(|(s, _)| s == "?"), budget.is_some());
+        }
+    }
+}
+
+#[test]
+fn reversible_function_inspector_steps_the_authored_table_with_or_without_a_budget() {
+    for budget in [None, Some(0)] {
+        let ctx = egui::Context::default();
+        let mut app = QCSimApp::default();
+        app.handle_message(Message::SetWalkthroughBudgetKiB(budget));
+        app.handle_message(Message::InsertReversibleFunction {
+            after_step: 0,
+            wires: vec![0, 1],
+            outputs: vec![1, 2, 3, 0],
+        });
+        for (button, expected_step, gate) in [
+            ("Expand into gates", 1, "CNOT"),
+            ("Check all inputs", 1, "CNOT"),
+            ("Next gate", 2, "X flips"),
+            ("Previous gate", 1, "CNOT"),
+        ] {
+            let pos = frame(&ctx, &mut app, vec![])
+                .into_iter()
+                .find(|(s, _)| s == button)
+                .unwrap_or_else(|| panic!("missing {button}"))
+                .1;
+            for pressed in [true, false] {
+                frame(
+                    &ctx,
+                    &mut app,
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                );
+            }
+            let view = frame(&ctx, &mut app, vec![]);
+            assert_eq!(app.state.ui_state.current_timestep, expected_step);
+            assert!(view
+                .iter()
+                .any(|(s, _)| s.starts_with("Gate ") && s.contains(gate)));
+            assert!(view.iter().any(|(s, _)| s == "Basis-state trace"));
+            if button != "Expand into gates" {
+                assert!(view.iter().any(|(s, _)| s.starts_with("4/4 inputs match")));
+                assert!(view.iter().any(|(s, _)| s == "Simulated"));
+            }
+            let value = if budget.is_some() {
+                "?"
+            } else if expected_step == 2 {
+                "100.00%"
+            } else {
+                "0.00%"
+            };
+            assert!(
+                view.iter().any(|(s, _)| s == &format!("P(q0 = 1) {value}")),
+                "{view:?}"
+            );
         }
     }
 }

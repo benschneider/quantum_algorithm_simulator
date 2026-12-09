@@ -264,7 +264,11 @@ pub fn circuit_grid(
                     Some(name) => format!("Expand {name} · steps {range}"),
                     None => format!("Expand steps {range}"),
                 };
-                let label = name.filter(|name| name.starts_with('×')).unwrap_or(&range);
+                let label = match name {
+                    Some(quantsim_core::circuits::reversible::BLOCK_NAME) => "f(x)",
+                    Some(name) if name.starts_with('×') => name,
+                    _ => &range,
+                };
                 let marker = folded_marker(&state.circuit_state.walkthrough_steps, *start, *end);
                 let hint = budget_hint(hint, marker, budget_bytes, true);
                 let response = step_header(ui, *rect, label, active, marker, true).on_hover_text(&hint);
@@ -380,6 +384,9 @@ pub fn circuit_grid(
                         if let Some(mode) = new_placement_mode {
                             state.ui_state.placement_mode = mode;
                         }
+                    } else if state.circuit_state.reversible_trace_at(*row, *col).is_some() {
+                        // Identity expands to an empty step that can still be inspected.
+                        messages.push(Message::SelectGateForEditing(*row, *col));
                     }
                 }
 

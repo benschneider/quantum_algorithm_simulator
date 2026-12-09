@@ -177,9 +177,11 @@ fn reference_preview_state(gate: &Gate) -> (&'static str, Matrix2<Complex<f64>>)
 /// * `messages` - A vector of messages to be sent to the application.
 pub fn gate_editor_panel(state: &mut AppState, ui: &mut egui::Ui, messages: &mut Vec<Message>) {
     let mut op = None;
-    let mut expanded_modular_gate = false;
+    let mut expanded_gate = false;
 
     if let Some((row, col)) = state.ui_state.selected_gate_for_editing {
+        expanded_gate = super::reversible_inspector::show_expanded(ui, state, row, col, messages);
+
         if let Some(index) = state
             .circuit_state
             .circuit
@@ -188,7 +190,10 @@ pub fn gate_editor_panel(state: &mut AppState, ui: &mut egui::Ui, messages: &mut
             .and_then(|ops| ops.iter().position(|op| op.qubits.contains(&(row as u32))))
         {
             let gate = &state.circuit_state.circuit.steps[col][index];
-            if matches!(gate.id, Gate::Custom | Gate::CX | Gate::CCNOT)
+            if super::reversible_inspector::show_block(ui, state, row, col, gate, messages) {
+                return;
+            }
+            if !expanded_gate && matches!(gate.id, Gate::Custom | Gate::CX | Gate::CCNOT)
                 && super::modular_inspector::show(ui, state, row, col, messages)
             {
                 if let Some(matrix) = state.circuit_state.circuit.steps[col][index].matrix.as_deref()
@@ -196,7 +201,7 @@ pub fn gate_editor_panel(state: &mut AppState, ui: &mut egui::Ui, messages: &mut
                     ui.collapsing("Matrix coefficients", |ui| render_matrix_panel(ui, matrix));
                     return;
                 }
-                expanded_modular_gate = true;
+                expanded_gate = true;
             }
             op = Some(Cow::Borrowed(
                 &state.circuit_state.circuit.steps[col][index],
@@ -314,13 +319,13 @@ pub fn gate_editor_panel(state: &mut AppState, ui: &mut egui::Ui, messages: &mut
                     });
                 });
             };
-            if expanded_modular_gate {
+            if expanded_gate {
                 ui.collapsing("Gate details and editing", draw_gate);
             } else {
                 draw_gate(ui);
             }
         }
-    } else {
+    } else if !expanded_gate {
         ui.label("No gate selected or found.");
     }
 }

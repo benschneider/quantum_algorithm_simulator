@@ -19,6 +19,15 @@ pub(crate) struct QftDraft {
 }
 
 #[derive(Debug)]
+pub(crate) struct ReversibleDraft {
+    pub first_wire: usize,
+    pub width: usize,
+    pub after_step: usize,
+    pub xor_target: bool,
+    pub rows: Vec<usize>,
+}
+
+#[derive(Debug)]
 pub struct SectionDraft {
     pub original_start: Option<usize>,
     pub section: CircuitSection,
@@ -181,6 +190,7 @@ pub struct UIState {
     pub layout_draft: Option<QubitLayout>,
     pub section_editor: Option<SectionDraft>,
     pub(crate) qft_draft: Option<QftDraft>,
+    pub(crate) reversible_draft: Option<ReversibleDraft>,
     pub gate_editor_matrix: DMatrix<Complex<f32>>,
     pub is_unitary: bool,
     pub unitarity_error: f32,
@@ -188,6 +198,12 @@ pub struct UIState {
 }
 
 impl UIState {
+    pub(crate) fn open_experiments(&mut self) {
+        self.active_central_tab = CentralPanelTab::Molecule;
+        self.next_playback_step_at = None;
+        self.show_results_window = false;
+    }
+
     pub(crate) fn active_walkthrough_budget(&self) -> Option<u64> {
         self.lesson_walkthrough_budget
             .unwrap_or(self.walkthrough_budget_kib)
@@ -249,6 +265,7 @@ impl Default for UIState {
             layout_draft: None,
             section_editor: None,
             qft_draft: None,
+            reversible_draft: None,
             gate_editor_matrix: DMatrix::from_element(0, 0, Complex::new(0.0, 0.0)),
             is_unitary: true,
             unitarity_error: 0.0,

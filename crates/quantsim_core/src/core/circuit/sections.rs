@@ -1,4 +1,4 @@
-use super::{Circuit, CircuitData};
+use super::{Circuit, CircuitData, Operation};
 use serde::{Deserialize, Serialize};
 
 /// A simulation-neutral annotation spanning inclusive, one-based gate columns.
@@ -118,6 +118,76 @@ impl<'a> ColumnKind<'a> {
 }
 
 impl Circuit {
+    /// Insert one authored section after the given number of columns (zero prepends).
+    /// Split existing annotations around it and retime the layout's check regions.
+    pub fn insert_annotated_steps(
+        &mut self,
+        after_step: usize,
+        steps: Vec<Vec<Operation>>,
+        label: String,
+        description: String,
+    ) -> Result<usize, String> {
+        if after_step > self.steps.len() {
+            return Err(format!(
+                "Choose a step from 0 through {}.",
+                self.steps.len()
+            ));
+        }
+        let depth = steps.len();
+        if depth == 0 || label.trim().is_empty() {
+            return Err("A section needs a label and at least one column.".into());
+        }
+        if steps
+            .iter()
+            .flatten()
+            .flat_map(|op| &op.qubits)
+            .any(|&q| q as usize >= self.num_qubits)
+        {
+            return Err(format!(
+                "The selected gates must fit within the circuit's {} wires.",
+                self.num_qubits
+            ));
+        }
+        let mut annotations = self.sections.clone();
+        annotations.sort_unstable_by_key(|section| section.start);
+        validate_sorted_sections(annotations.iter(), self.steps.len())?;
+
+        self.steps
+            .try_reserve(depth)
+            .map_err(|e| format!("Cannot insert {depth} columns: {e}"))?;
+        let mut insert_at = annotations.partition_point(|section| section.end <= after_step);
+        if let Some(section) = annotations
+            .get_mut(insert_at)
+            .filter(|s| s.start <= after_step)
+        {
+            let mut tail = section.clone();
+            tail.start = after_step + 1;
+            section.end = after_step;
+            insert_at += 1;
+            annotations.insert(insert_at, tail);
+        }
+        for section in &mut annotations[insert_at..] {
+            section.start += depth;
+            section.end += depth;
+        }
+        annotations.insert(
+            insert_at,
+            CircuitSection {
+                automatic: false,
+                start: after_step + 1,
+                end: after_step + depth,
+                label,
+                description,
+            },
+        );
+        self.steps.splice(after_step..after_step, steps);
+        if let Some(layout) = &mut self.layout {
+            layout.insert_columns(after_step, depth);
+        }
+        self.sections = annotations;
+        Ok(depth)
+    }
+
     /// Refreshes only inferred annotations. Authored sections take precedence,
     /// including across empty columns. All ranges use inclusive one-based steps.
     pub fn refresh_automatic_sections(&mut self) {

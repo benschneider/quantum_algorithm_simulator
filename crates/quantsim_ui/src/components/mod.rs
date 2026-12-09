@@ -11,6 +11,7 @@ pub mod json_editor_panel;
 pub(crate) mod layout_panel;
 pub mod menu_bar;
 mod modular_inspector;
+mod reversible_inspector;
 pub(crate) mod mps_ladder;
 mod qubit_layout;
 pub mod results_panel;

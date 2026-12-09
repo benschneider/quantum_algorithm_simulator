@@ -46,6 +46,8 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
             | Message::ChangeQubits(_)
             | Message::ChangeTimesteps(_)
             | Message::CircuitDimensionsChanged { .. }
+            | Message::InsertReversibleFunction { .. }
+            | Message::ExpandReversibleFunction { .. }
             | Message::ExpandModularBlock { .. }
             | Message::InsertQft { .. }
             | Message::PlaceGate(..)
@@ -69,6 +71,8 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
             | Message::ChangeQubits(_)
             | Message::ChangeTimesteps(_)
             | Message::CircuitDimensionsChanged { .. }
+            | Message::InsertReversibleFunction { .. }
+            | Message::ExpandReversibleFunction { .. }
             | Message::ExpandModularBlock { .. }
             | Message::InsertQft { .. }
             | Message::PlaceGate(..)
@@ -139,7 +143,9 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
         | Message::CloseCustomGateEditor => {
             gate_palette_handler::handle_gate_palette_message(state, message, messages)
         }
-        Message::ExpandModularBlock { .. }
+        Message::InsertReversibleFunction { .. }
+        | Message::ExpandReversibleFunction { .. }
+        | Message::ExpandModularBlock { .. }
         | Message::InsertQft { .. }
         | Message::PlaceGate(_, _, _)
         | Message::PlaceMultiQubitGate(_, _, _)

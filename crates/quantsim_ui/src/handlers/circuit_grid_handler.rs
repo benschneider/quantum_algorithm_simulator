@@ -1,4 +1,11 @@
-use crate::{messages::Message, state::AppState};
+use crate::{
+    messages::Message,
+    state::{circuit_state::ReversibleTrace, AppState},
+};
+use quantsim_core::{
+    circuits::reversible::{ReversibleTable, BLOCK_NAME},
+    types::Operation,
+};
 
 pub fn handle_circuit_grid_message(
     state: &mut AppState,
@@ -6,6 +13,18 @@ pub fn handle_circuit_grid_message(
     _messages: &mut Vec<Message>,
 ) {
     match message {
+        Message::InsertReversibleFunction {
+            after_step,
+            wires,
+            outputs,
+        } => {
+            if let Err(error) = insert_reversible_block(state, after_step, wires, outputs) {
+                state.ui_state.error_message = Some(error);
+            }
+        }
+        Message::ExpandReversibleFunction { row, column } => {
+            expand_reversible_block(state, row, column)
+        }
         Message::ExpandModularBlock { column } => expand_modular_block(state, column),
         Message::InsertQft {
             after_step,
@@ -25,6 +44,7 @@ pub fn handle_circuit_grid_message(
             };
             state.circuit_state.num_timesteps = state.circuit_state.circuit.steps.len();
             state.circuit_state.clear_folds();
+            state.circuit_state.retime_reversible_traces(after_step, 0, added);
             super::simulation_handler::invalidate_edited_gate(state, after_step);
             let ui = &mut state.ui_state;
             if let (Some(draft), Some(layout)) =
@@ -83,20 +103,94 @@ pub fn handle_circuit_grid_message(
     }
 }
 
-fn expand_modular_block(state: &mut AppState, column: usize) {
+fn insert_reversible_block(
+    state: &mut AppState,
+    after_step: usize,
+    wires: Vec<u32>,
+    outputs: Vec<usize>,
+) -> Result<(), String> {
+    let table = ReversibleTable::new(outputs)?;
+    let op = table.operation(&wires)?;
     let circuit = &mut state.circuit_state.circuit;
+    if wires.iter().any(|&q| q as usize >= circuit.num_qubits) {
+        return Err("Choose wires within this circuit.".into());
+    }
+    circuit.insert_annotated_steps(after_step, vec![vec![op]], BLOCK_NAME.into(), String::new())?;
+    if let Some(draft) = &mut state.ui_state.layout_draft {
+        draft.insert_columns(after_step, 1);
+    }
+    state.circuit_state.num_timesteps = circuit.steps.len();
+    state
+        .circuit_state
+        .retime_reversible_traces(after_step, 0, 1);
+    state.circuit_state.retime_folds(after_step, 0, 1);
+    inspect_inserted_gate(state, after_step, wires[0] as usize);
+    Ok(())
+}
+
+fn expand_reversible_block(state: &mut AppState, row: usize, column: usize) {
+    let Some(step) = state.circuit_state.circuit.steps.get(column) else {
+        return;
+    };
+    let Some((index, op)) = step
+        .iter()
+        .enumerate()
+        .find(|(_, op)| op.qubits.iter().any(|&q| q as usize == row))
+    else {
+        return;
+    };
+    let Some(table) = ReversibleTable::from_operation(op) else {
+        return;
+    };
+    let wires = op.qubits.to_vec();
+    let Ok(gates) = table.expand(&wires) else {
+        return;
+    };
+    let first_wire = gates[0].first().map_or(wires[0], |op| op.qubits[0]) as usize;
+    let trace = ReversibleTrace {
+        start: column,
+        wires,
+        table,
+        gates: gates.clone(),
+        checked_outputs: Default::default(),
+    };
+    replace_with_gates(state, column, index, gates, first_wire);
+    state.circuit_state.reversible_traces.push(trace);
+}
+
+fn expand_modular_block(state: &mut AppState, column: usize) {
+    let circuit = &state.circuit_state.circuit;
     let Some(block) = quantsim_core::circuits::inspect_modular_block(circuit, column) else {
         return;
     };
-    let Some(mut expansion) = block.expansion() else {
+    let Some(expansion) = block.expansion() else {
+        return;
+    };
+    let Some(index) = circuit.steps[column]
+        .iter()
+        .position(|op| op.qubits.contains(&(block.control as u32)))
+    else {
         return;
     };
     let first_wire = expansion[0][0].qubits[0] as usize;
+    replace_with_gates(state, column, index, expansion, first_wire);
+}
+
+fn replace_with_gates(
+    state: &mut AppState,
+    column: usize,
+    index: usize,
+    mut expansion: Vec<Vec<Operation>>,
+    first_wire: usize,
+) {
     let added = expansion.len() - 1;
-    // Only the verified multiplication uses its control in this column.
-    // Keep parallel spectator operations at their original timestep.
+    state
+        .circuit_state
+        .retime_reversible_traces(column, 1, expansion.len());
+    let circuit = &mut state.circuit_state.circuit;
+    // Disjoint spectator operations still execute in their original timestep.
     let ops = &mut circuit.steps[column];
-    ops.retain(|op| !op.qubits.contains(&(block.control as u32)));
+    ops.remove(index);
     expansion[0].append(ops);
     circuit.steps.splice(column..=column, expansion);
     state.circuit_state.num_timesteps = circuit.steps.len();
@@ -120,20 +214,161 @@ fn expand_modular_block(state: &mut AppState, column: usize) {
             expand_range(&mut region.start, &mut region.end);
         }
     }
+    state.circuit_state.retime_folds(column, 1, added + 1);
+    inspect_inserted_gate(state, column, first_wire);
+}
+
+fn inspect_inserted_gate(state: &mut AppState, column: usize, first_wire: usize) {
+    state.circuit_state.refresh_fold_labels(column + 1);
+    let ui = &mut state.ui_state;
     ui.section_editor = None;
     ui.qft_draft = None;
+    ui.reversible_draft = None;
     ui.placement_mode = crate::state::PlacementMode::Idle;
     ui.selected_gate = None;
     ui.selected_gate_for_editing = Some((first_wire, column));
     ui.show_gate_editor_window = true;
-    state.circuit_state.expand_folded_step(step, added);
     state.simulation_state = Default::default();
-    super::simulation_handler::read_step_in_place(state, step);
+    super::simulation_handler::read_step_in_place(state, column + 1);
 }
 
 #[cfg(test)]
 mod tests {
     use crate::{messages::Message, QCSimApp};
+
+    #[test]
+    fn every_three_bit_input_matches_the_inspector_after_each_expanded_gate() {
+        // Add one modulo eight on q1–q3. Keep q0 high to catch wire-order mistakes.
+        let outputs = [1, 2, 3, 4, 5, 6, 7, 0];
+        let address = |value: usize| (value << 1) | 1;
+        for (input, &output) in outputs.iter().enumerate() {
+            let mut app = QCSimApp::default();
+            app.handle_message(Message::ChangeQubits(4));
+            let mut basis = vec![nalgebra::Complex::default(); 16];
+            basis[address(input)].re = 1.;
+            app.handle_message(Message::ApplyInitialStateFromEditor(basis));
+            app.handle_message(Message::InsertReversibleFunction {
+                after_step: 0,
+                wires: vec![1, 2, 3],
+                outputs: outputs.to_vec(),
+            });
+            assert_eq!(
+                app.state.simulation_state.populated_indices,
+                [address(output)]
+            );
+            app.handle_message(Message::ExpandReversibleFunction { row: 1, column: 0 });
+            let trace = &app.state.circuit_state.reversible_traces[0];
+            let depth = trace.gates.len();
+            assert_eq!(depth, 3);
+            assert_eq!(trace.values_after(input, 0), input);
+            assert_eq!(trace.values_after(input, depth), output);
+            for step in 0..=depth {
+                app.handle_message(Message::ReadInspectorStep(step));
+                let expected =
+                    app.state.circuit_state.reversible_traces[0].values_after(input, step);
+                let state = app.state.simulation_state.quantum_state.as_ref().unwrap();
+                for (index, amplitude) in state.state_vector.iter().enumerate() {
+                    let target = nalgebra::Complex::new(f32::from(index == address(expected)), 0.);
+                    assert_eq!(
+                        *amplitude, target,
+                        "input {input}, step {step}, index {index}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reversible_block_tracks_real_native_columns_and_preserves_disjoint_work() {
+        use quantsim_core::types::{Gate, Operation};
+        let mut app = QCSimApp::default();
+        app.handle_message(Message::UpdateCircuitFromJson(
+            r#"{"num_qubits":4,"steps":[[{"id":"H","qubits":[0]}],[{"id":"X","qubits":[3]}]]}"#
+                .into(),
+        ));
+        // A reversible increment on nonadjacent q0 and q2, with q0 the low bit.
+        let outputs = vec![1, 2, 3, 0];
+        app.handle_message(Message::InsertReversibleFunction {
+            after_step: 1,
+            wires: vec![0, 2],
+            outputs: outputs.clone(),
+        });
+        assert_eq!(app.state.ui_state.error_message, None);
+        let spectator = Operation::new(Gate::H, vec![1], vec![]);
+        let circuit = &mut app.state.circuit_state.circuit;
+        circuit.steps[1].insert(0, spectator.clone());
+        let reference = circuit.run_readout_prefix(3).final_state_vector.unwrap();
+        app.handle_message(Message::ExpandReversibleFunction { row: 2, column: 1 });
+        let state = &app.state.circuit_state;
+        let trace = state.reversible_trace_at(0, 1).unwrap();
+        assert!(state.reversible_trace_at(1, 1).is_none());
+        assert_eq!(trace.gates.len(), 2);
+        for (input, &output) in outputs.iter().enumerate() {
+            assert_eq!(trace.values_after(input, 0), input);
+            // Carry into q2 before flipping q0.
+            let after_carry = if input & 1 != 0 { input ^ 2 } else { input };
+            assert_eq!(trace.values_after(input, 1), after_carry);
+            assert_eq!(trace.values_after(input, 2), output);
+        }
+        assert_eq!(state.circuit.steps[1][1], spectator);
+        assert_eq!(state.circuit.sections[0].end, 3);
+        assert_eq!(
+            state
+                .circuit
+                .run_readout_prefix(4)
+                .final_state_vector
+                .unwrap(),
+            reference
+        );
+
+        // Inserting another block before this one retimes its trace.
+        app.handle_message(Message::InsertReversibleFunction {
+            after_step: 0,
+            wires: vec![3],
+            outputs: vec![1, 0],
+        });
+        app.handle_message(Message::ExpandReversibleFunction { row: 3, column: 0 });
+        assert!(app.state.circuit_state.reversible_trace_at(3, 0).is_some());
+        assert!(app.state.circuit_state.reversible_trace_at(0, 2).is_some());
+        app.handle_message(Message::DeleteGate(0, 2));
+        assert!(app.state.circuit_state.reversible_trace_at(0, 3).is_none());
+        assert!(app.state.circuit_state.reversible_trace_at(3, 0).is_some());
+    }
+
+    #[test]
+    fn reversible_identity_keeps_a_selectable_empty_step_and_invalid_tables_leave_it_intact() {
+        let mut app = QCSimApp::default();
+        app.handle_message(Message::SetWalkthroughBudgetKiB(Some(0)));
+        app.handle_message(Message::InsertReversibleFunction {
+            after_step: 0,
+            wires: vec![1],
+            outputs: vec![0, 1],
+        });
+        app.handle_message(Message::ExpandReversibleFunction { row: 1, column: 0 });
+        let state = &app.state.circuit_state;
+        assert!(state.circuit.steps[0].is_empty());
+        assert_eq!(app.state.ui_state.current_timestep, 1);
+        assert_eq!(app.state.ui_state.selected_gate_for_editing, Some((1, 0)));
+        assert_eq!(
+            state.reversible_trace_at(1, 0).unwrap().values_after(1, 1),
+            1
+        );
+        assert!(app.state.simulation_state.walkthrough.is_some());
+        let old = state.circuit.steps.clone();
+        for (after_step, wires, outputs) in [
+            (0, vec![0], vec![0, 0]),
+            (0, vec![2], vec![1, 0]),
+            (12, vec![0], vec![0, 1]),
+        ] {
+            app.handle_message(Message::InsertReversibleFunction {
+                after_step,
+                wires,
+                outputs,
+            });
+            assert!(app.state.ui_state.error_message.is_some());
+            assert_eq!(app.state.circuit_state.circuit.steps, old);
+        }
+    }
 
     #[test]
     fn expanding_a_modulo_15_block_preserves_its_context_and_reads_the_first_native_gate() {
