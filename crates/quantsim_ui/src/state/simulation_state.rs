@@ -1,5 +1,5 @@
 use quantsim_core::core::{
-    compact::{CliffordDiagonalState, CompactMethod},
+    compact::{CliffordDiagonalState, CompactMethod, MonomialReadout},
     engine::QuantumState,
 };
 use quantsim_core::grouped::GroupedState;
@@ -22,6 +22,7 @@ enum CompactAmplitudes {
     ),
     Stabilizer(StabilizerAmplitudes),
     CliffordDiagonal(CliffordDiagonalState),
+    Monomial(MonomialReadout),
 }
 
 pub(crate) const COMPACT_SHOTS: u32 = 1024;
@@ -86,6 +87,7 @@ pub(crate) struct WalkthroughReadout {
     pub mps_wires: usize,
     pub tableau_wires: usize,
     pub cone_wires: usize,
+    pub monomial_wires: usize,
 }
 
 /// Joint probability of each count and its mapped residue at this one-based step.
@@ -99,6 +101,7 @@ pub(crate) struct ModularReadout {
 #[derive(Debug)]
 pub struct SimulationState {
     pub quantum_state: Option<QuantumState>,
+    phase_index: Option<quantsim_core::circuit::PhaseIndex>,
     pub(crate) walkthrough: Option<WalkthroughReadout>,
     pub(crate) modular: Option<ModularReadout>,
     pub(crate) ancilla_register: Option<(Vec<usize>, Vec<f64>)>,
@@ -125,6 +128,7 @@ impl Default for SimulationState {
     fn default() -> Self {
         Self {
             quantum_state: Default::default(),
+            phase_index: None,
             walkthrough: None,
             modular: None,
             ancilla_register: None,
@@ -146,6 +150,79 @@ impl Default for SimulationState {
 }
 
 impl SimulationState {
+    /// Look up a joint-state amplitude in a dense or phase-indexed editor result.
+    /// Returns None for unavailable addresses and readouts without a joint-state table.
+    pub fn basis_amplitude(&self, index: usize) -> Option<nalgebra::Complex<f32>> {
+        if let Some(view) = &self.phase_index {
+            return view.amplitude(index);
+        }
+        self.quantum_state
+            .as_ref()?
+            .state_vector
+            .as_slice()
+            .get(index)
+            .copied()
+    }
+
+    /// Amplitude at an arbitrary-width address in the retained solver's phase convention.
+    pub fn basis_amplitude_wide(&self, index: &BasisIndex) -> Option<nalgebra::Complex<f64>> {
+        match &self.compact_amplitudes {
+            Some(CompactAmplitudes::Stabilizer(s)) => s.amplitude_wide(index),
+            Some(CompactAmplitudes::CliffordDiagonal(s)) => s.amplitude_wide(index),
+            Some(CompactAmplitudes::Product(s)) => s.amplitude_wide(index),
+            Some(CompactAmplitudes::Grouped(s)) => s.amplitude_wide(index),
+            Some(CompactAmplitudes::PairedSite(s, _)) => s.amplitude_wide(index),
+            Some(CompactAmplitudes::Monomial(s)) => s.amplitude_wide(index),
+            None => self
+                .basis_amplitude(usize::try_from(index).ok()?)
+                .map(|value| nalgebra::Complex::new(f64::from(value.re), f64::from(value.im))),
+        }
+    }
+
+    pub(crate) fn has_phase_index(&self) -> bool {
+        self.phase_index.is_some()
+    }
+
+    pub(crate) fn retained_phase_index_bytes(&self) -> usize {
+        self.phase_index
+            .as_ref()
+            .map_or(0, |index| index.retained_bytes())
+    }
+
+    pub(crate) fn joint_address(&self, row: usize) -> Option<usize> {
+        if self.has_phase_index() {
+            return (row < self.pagination.total_entries).then_some(row);
+        }
+        self.populated_indices.get(row).copied()
+    }
+
+    pub(crate) fn set_phase_readout(
+        &mut self,
+        index: quantsim_core::circuit::PhaseIndex,
+        wires: usize,
+        reset_page: bool,
+    ) {
+        let mut pagination = PaginationState::new(1 << wires, self.pagination.entries_per_page);
+        if !reset_page {
+            pagination.set_page(self.pagination.current_page);
+        }
+        let bins = 1 << wires.min(PROBABILITY_PREFIX_BITS);
+        let mut probability_bins = [0.; MAX_PROBABILITY_BINS];
+        // Uniform preparation followed by phases and basis permutations preserves
+        // uniform mass in every wire and every equal-sized address range.
+        probability_bins[..bins].fill(1. / bins as f64);
+        *self = Self {
+            phase_index: Some(index),
+            wire_one_probabilities: vec![0.5; wires],
+            probability_bins,
+            manual_window: self.manual_window.take(),
+            page_input_text: pagination.current_page.to_string(),
+            pagination,
+            ..Self::default()
+        };
+        self.refresh_waveform();
+    }
+
     pub(crate) fn from_walkthrough(readout: WalkthroughReadout) -> Self {
         Self { walkthrough: Some(readout), ..Self::default() }
     }
@@ -158,6 +235,10 @@ impl SimulationState {
             }
             Some(CompactAmplitudes::CliffordDiagonal(_)) => "Clifford prefix with diagonal phases",
             Some(CompactAmplitudes::Product(_)) => "Product state",
+            Some(CompactAmplitudes::Monomial(s)) if s.has_interference() => {
+                "Phase and permutation index with a final basis change"
+            }
+            Some(CompactAmplitudes::Monomial(_)) => "Phase and permutation index",
             Some(CompactAmplitudes::PairedSite(..)) => "Paired-site MPS · uncapped",
             Some(CompactAmplitudes::Grouped(_))
                 if self.planned_method == Some(CompactMethod::PairedSite) =>
@@ -165,13 +246,15 @@ impl SimulationState {
                 "Grouped state · replayed after MPS trial"
             }
             Some(CompactAmplitudes::Grouped(_)) => "Grouped state",
+            None if self.has_phase_index() => "Phase index · amplitudes on demand",
             None if self.quantum_state.is_some() => "Full statevector readout",
             None => return None,
         })
     }
 
     pub(crate) fn probability_bins(&self) -> &[f64] {
-        if self.quantum_state.is_none() && self.compact_samples.is_none() {
+        if self.quantum_state.is_none() && !self.has_phase_index() && self.compact_samples.is_none()
+        {
             return &[];
         }
         let prefix_bits = self
@@ -195,6 +278,13 @@ impl SimulationState {
         }
     }
 
+    pub(crate) fn retained_monomial_bytes(&self) -> Option<u64> {
+        match self.compact_amplitudes.as_ref()? {
+            CompactAmplitudes::Monomial(s) => Some(s.retained_bytes() as u64),
+            _ => None,
+        }
+    }
+
     pub(crate) fn retained_paired_site_bytes(&self) -> Option<usize> {
         match self.compact_amplitudes.as_ref()? {
             CompactAmplitudes::PairedSite(state, _) => Some(state.retained_bytes()),
@@ -211,7 +301,10 @@ impl SimulationState {
     }
 
     pub(crate) fn has_readout(&self) -> bool {
-        self.quantum_state.is_some() || self.compact_samples.is_some() || self.walkthrough.is_some()
+        self.quantum_state.is_some()
+            || self.has_phase_index()
+            || self.compact_samples.is_some()
+            || self.walkthrough.is_some()
     }
 
     pub(crate) fn from_stabilizer(state: StabilizerState, wires: usize) -> Self {
@@ -255,6 +348,20 @@ impl SimulationState {
         .with_amplitudes(CompactAmplitudes::Grouped(state), window)
     }
 
+    pub(crate) fn from_monomial(state: MonomialReadout) -> Self {
+        let window = state.basis_slice_wide();
+        Self::from_samples(
+            state.wire_probabilities().iter().copied().map(Some),
+            |shots, seed| {
+                state.sample_wide(shots, seed).into_iter()
+                    .map(|bits| u128::try_from(bits).expect("sample fits in 128 wires"))
+                    .collect()
+            },
+            |shots, seed| state.sample_wide(shots, seed),
+        )
+        .with_amplitudes(CompactAmplitudes::Monomial(state), window)
+    }
+
     pub(crate) fn from_paired_site(
         state: quantsim_core::core::paired_site::PairedSiteState,
         wires: usize,
@@ -289,13 +396,13 @@ impl SimulationState {
         self
     }
 
-    fn from_samples(
-        probabilities: impl Iterator<Item = Option<f32>>,
+    fn from_samples<T: Into<f64>>(
+        probabilities: impl Iterator<Item = Option<T>>,
         packed_samples: impl FnOnce(u32, u64) -> Vec<u128>,
         wide_samples: impl FnOnce(u32, u64) -> Vec<BasisIndex>,
     ) -> Self {
         let wire_one_probabilities: Vec<_> = probabilities
-            .map(|p| f64::from(p.expect("validated circuit wire")))
+            .map(|p| p.expect("validated circuit wire").into())
             .collect();
         let wires = wire_one_probabilities.len();
         let prefix_start = wires.saturating_sub(PROBABILITY_PREFIX_BITS);
@@ -334,6 +441,7 @@ impl SimulationState {
         probabilities: &[f32],
         reset_page: bool,
     ) {
+        self.phase_index = None;
         self.walkthrough = None;
         self.modular = None;
         self.ancilla_register = None;

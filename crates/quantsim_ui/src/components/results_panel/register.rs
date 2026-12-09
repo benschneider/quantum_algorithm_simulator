@@ -1,26 +1,33 @@
+use crate::state::SimulationState;
 use egui_plot::{Bar, BarChart, Plot};
-use quantsim_core::{
-    circuit::{Circuit, CircuitSection, QubitRole},
-    core::engine::QuantumState,
-};
+use quantsim_core::circuit::{Circuit, CircuitSection, QubitRole};
 
 /// Marginalize over the other wires before displaying a counting-register spectrum.
 /// Keeping at most 256 bars makes individual outcomes inspectable in the editor.
 pub(crate) fn ancilla_register(
     circuit: &Circuit,
-    state: Option<&QuantumState>,
+    readout: &SimulationState,
 ) -> Option<(Vec<usize>, Vec<f64>)> {
-    let state = state?;
+    if readout.quantum_state.is_none() && !readout.has_phase_index() {
+        return None;
+    }
     let wires: Vec<_> = circuit
         .qubit_roles
         .iter()
         .enumerate()
         .filter_map(|(wire, role)| (*role == Some(QubitRole::Ancilla)).then_some(wire))
+        .take(9)
         .collect();
     if !(1..=8).contains(&wires.len()) {
         return None;
     }
-    let mut probabilities = vec![0.0; 1 << wires.len()];
+    let outcomes = 1 << wires.len();
+    if readout.has_phase_index() {
+        // Uniform joint probabilities stay uniform after summing over spectators.
+        return Some((wires, vec![1.0 / outcomes as f64; outcomes]));
+    }
+    let state = readout.quantum_state.as_ref()?;
+    let mut probabilities = vec![0.0; outcomes];
     for (index, amp) in state.state_vector.iter().enumerate() {
         let mass = f64::from(amp.norm_sqr());
         if mass > 0.0 {
@@ -87,8 +94,10 @@ mod tests {
         for index in [2, 7, 8, 13] {
             amps[index].re = 0.5;
         }
-        let state = QuantumState::from_vector(4, &amps).unwrap();
-        let (wires, probabilities) = ancilla_register(&circuit, Some(&state)).unwrap();
+        let state = quantsim_core::core::engine::QuantumState::from_vector(4, &amps).unwrap();
+        let mut readout = SimulationState::default();
+        readout.quantum_state = Some(state);
+        let (wires, probabilities) = ancilla_register(&circuit, &readout).unwrap();
         assert_eq!(wires, [1, 3]);
         assert_eq!(probabilities, [0.0, 0.5, 0.5, 0.0]);
     }

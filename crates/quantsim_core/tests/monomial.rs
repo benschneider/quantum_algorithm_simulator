@@ -240,3 +240,93 @@ fn automatic_constrained_paths_after_interleaved_mixing() {
         assert!((*v - reference.amplitude(a).unwrap()).norm() < 1e-13);
     }
 }
+
+fn check_readout_against_dense(c: &Circuit) {
+    let state = c.monomial_readout_prefix(usize::MAX).unwrap();
+    let dense = c.run(&Default::default()).final_state_vector.unwrap();
+    let mut marginals = vec![0.; c.num_qubits];
+    for (i, value) in dense.iter().enumerate() {
+        let expected = C::new(value.re.into(), value.im.into());
+        let actual = state.amplitude_wide(&B::from(i)).unwrap();
+        assert!((expected - actual).norm() < 4e-7, "address {i}");
+        for (q, p) in marginals.iter_mut().enumerate() {
+            if i >> q & 1 == 1 {
+                *p += expected.norm_sqr();
+            }
+        }
+    }
+    for (&actual, expected) in state.wire_probabilities().iter().zip(marginals) {
+        assert!((actual - expected).abs() < 8e-7);
+    }
+    let (first, _) = state.basis_slice_wide();
+    let a = state.amplitude_wide(&first).unwrap();
+    assert!((a / a.norm() - state.reference_phase()).norm() < 1e-12);
+    assert!(state
+        .amplitude_wide(&(B::from(1u8) << c.num_qubits))
+        .is_none());
+    assert!(state.workspace_bytes() >= state.retained_bytes() as u64);
+    let limit = state.workspace_bytes();
+    assert!(c
+        .monomial_readout_with_budget(usize::MAX, limit - 1)
+        .is_none());
+    assert!(c.monomial_readout_with_budget(usize::MAX, limit).is_some());
+}
+
+#[test]
+fn certified_permutation_distribution_and_unsupported_handoff() {
+    use Gate::*;
+    let mut c = Circuit::new(5);
+    c.initial_preps = vec![
+        Some(QubitPrep::Plus),
+        Some(QubitPrep::Plus),
+        Some(QubitPrep::One),
+    ];
+    add(&mut c, Ry, &[3], &[0.416]);
+    add(&mut c, CZPow, &[0, 1], &[0.31]);
+    // This Toffoli is a genuine permutation: it remains in the amplitude map,
+    // while its fair target certifies the unaltered joint distribution.
+    add(&mut c, CCNOT, &[2, 3, 0], &[]);
+    add(&mut c, CY, &[0, 1], &[]);
+    add(&mut c, SWAP, &[0, 4], &[]);
+    add(&mut c, CX, &[2, 3], &[]);
+    check_readout_against_dense(&c);
+    add(&mut c, H, &[4], &[]);
+    assert!(c.monomial_readout_prefix(usize::MAX).is_none());
+
+    c.steps.pop();
+    add(&mut c, CX, &[4, 0], &[]); // Copying a random bit onto |0> correlates the outputs.
+    assert!(c.monomial_readout_prefix(usize::MAX).is_none());
+}
+
+#[test]
+fn local_handoff_preserves_phases_conditional_shots_and_limits() {
+    use Gate::*;
+    let mut c = Circuit::new(6);
+    c.initial_preps = vec![Some(QubitPrep::Plus); 5];
+    add(&mut c, CZ, &[0, 2], &[]);
+    add(&mut c, CZPow, &[3, 1], &[0.37]); // Spectator phase must survive the H handoff.
+    add(&mut c, CCNOT, &[2, 3, 4], &[]); // This target is still |+>.
+    add(&mut c, CX, &[5, 2], &[]); // This control is still |0>.
+    add(&mut c, H, &[0], &[]);
+    check_readout_against_dense(&c);
+    let state = c.monomial_readout_prefix(usize::MAX).unwrap();
+    assert!(state.has_interference());
+    c.steps.extend([vec![], vec![]]);
+    let padded = c.monomial_readout_prefix(usize::MAX).unwrap();
+    assert!(padded.has_interference());
+    assert_eq!(padded.workspace_bytes(), state.workspace_bytes());
+    assert_eq!(padded.wire_probabilities(), state.wire_probabilities());
+    let samples = state.sample_wide(128, 19);
+    assert_eq!(samples, state.sample_wide(128, 19));
+    assert!(samples.iter().all(|i| i.bit(0) == i.bit(2) && !i.bit(5)));
+    assert!(samples.iter().any(|i| i.bit(0)) && samples.iter().any(|i| !i.bit(0)));
+
+    let mut fan = Circuit::new(10);
+    fan.initial_preps = vec![Some(QubitPrep::Plus); 10];
+    for q in 1..10 {
+        add(&mut fan, CRz, &[q, 0], &[0.1]);
+    }
+    assert!(fan.monomial_readout_prefix(usize::MAX).is_some());
+    add(&mut fan, H, &[0], &[]);
+    assert!(fan.monomial_readout_prefix(usize::MAX).is_none());
+}

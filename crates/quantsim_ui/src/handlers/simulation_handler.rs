@@ -127,10 +127,12 @@ pub fn handle_simulation_message(
         return;
     }
     state.ui_state.current_timestep = step_count;
+    let budget = state.ui_state.active_walkthrough_budget_bytes();
+    let indexed_phase = budget.is_none() && state.indexed_phase_workspace(step_count).is_some();
     let (circuit, block) = state
         .circuit_state
         .circuit_and_block(step_count.checked_sub(1));
-    let result = if let Some(bytes) = state.ui_state.active_walkthrough_budget_bytes() {
+    let result = if let Some(bytes) = budget {
         budget_walkthrough::run(circuit, step_count, bytes, block).map(
             |(readout, pairs)| {
                 state.simulation_state = SimulationState::from_walkthrough(readout);
@@ -143,14 +145,23 @@ pub fn handle_simulation_message(
             step_count,
             &mut state.simulation_state,
             timestep.is_none(),
+            indexed_phase,
             state
                 .ui_state
                 .grouped_buffer_limit_mib
                 .map(|mib| mib.saturating_mul(1 << 20)),
         )
         .map(|()| {
-            let quantum = state.simulation_state.quantum_state.as_ref()?;
-            Some(modular_pairs(quantum, block?))
+            let block = block?;
+            if state.simulation_state.has_phase_index() {
+                // All assignments of the disjoint count and work registers are equiprobable.
+                let bits = block.count_wires.len() + block.work_wires.len();
+                return Some(vec![0.5_f64.powi(bits as i32); block.remainders.len()]);
+            }
+            Some(modular_pairs(
+                state.simulation_state.quantum_state.as_ref()?,
+                block,
+            ))
         })
     };
     match result {
@@ -163,7 +174,7 @@ pub fn handle_simulation_message(
             state.simulation_state.ancilla_register =
                 crate::components::results_panel::ancilla_register(
                     circuit,
-                    state.simulation_state.quantum_state.as_ref(),
+                    &state.simulation_state,
                 );
             if let Some(walk) = &state.simulation_state.walkthrough {
                 update_step_marker(&mut state.circuit_state.walkthrough_steps, step_count, walk);
@@ -207,10 +218,18 @@ fn simulate(
     step_count: usize,
     readout: &mut SimulationState,
     reset_page: bool,
+    indexed_phase: bool,
     grouped_bytes: Option<u64>,
 ) -> Result<(), String> {
     if circuit.num_qubits > CircuitState::MAX_DENSE_QUBITS {
         readout.replace_compact_readout(compact_readout(circuit, step_count, grouped_bytes)?);
+        return Ok(());
+    }
+    if indexed_phase {
+        let (index, end) = quantsim_core::circuit::PhaseIndex::prefix(circuit, step_count)
+            .expect("a complete phase index was planned for this prefix");
+        debug_assert_eq!(end, step_count);
+        readout.set_phase_readout(index, circuit.num_qubits, reset_page);
         return Ok(());
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -335,11 +354,19 @@ fn compact_readout(
     step_count: usize,
     grouped_bytes: Option<u64>,
 ) -> Result<SimulationState, String> {
+    use crate::state::wide_readout::{wide_readout_plan, WideReadoutPlan};
     use quantsim_core::core::compact::CompactState;
     let wires = circuit.num_qubits;
-    let (method, state) = circuit
-        .run_compact_prefix_with_budget(step_count, grouped_bytes)
-        .map_err(|error| authored_gate_error(circuit, error))?;
+    let (method, state) = match wide_readout_plan(circuit, step_count, None) {
+        Ok(WideReadoutPlan::Monomial(plan)) => return Ok(SimulationState::from_monomial(plan)),
+        Ok(WideReadoutPlan::Compact(plan)) => {
+            let method = plan.method();
+            plan.execute_with_budget(grouped_bytes).map(|state| (method, state))
+        }
+        // The core run translates structural failures to their earliest authored gate.
+        Err(_) => circuit.run_compact_prefix_with_budget(step_count, grouped_bytes),
+    }
+    .map_err(|error| authored_gate_error(circuit, error))?;
     let mut readout = match state {
         CompactState::Stabilizer(s) => SimulationState::from_stabilizer(s, wires),
         CompactState::CliffordDiagonal(s) => SimulationState::from_clifford_diagonal(s, wires),
@@ -507,7 +534,15 @@ mod tests {
             )]);
         }
         let mut readout = crate::state::SimulationState::default();
-        super::simulate(&circuit, circuit.steps.len(), &mut readout, true, None).unwrap();
+        super::simulate(
+            &circuit,
+            circuit.steps.len(),
+            &mut readout,
+            true,
+            false,
+            None,
+        )
+        .unwrap();
         assert_eq!(readout.retained_paired_site_bytes(), Some(2816));
         assert_eq!(readout.wire_one_probabilities, vec![0.5; 24]);
         for (bits, _) in &readout.compact_samples.as_ref().unwrap().rows {

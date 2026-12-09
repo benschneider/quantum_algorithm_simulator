@@ -204,7 +204,8 @@ fn show_memory_estimate(ui: &mut egui::Ui, state: &mut AppState, messages: &mut 
                     let known = walk.wire_one.iter().flatten().count();
                     let total = walk.wire_one.len();
                     let estimate = walk.required_bytes.map(workspace_size).unwrap_or_else(|| "unknown".into());
-                    ui.label(format!("Step {} · {known}/{total} wires · estimated workspace {estimate}", state.ui_state.current_timestep));
+                    let label = if known == total { "estimated workspace" } else { "fallback workspace estimate" };
+                    ui.label(format!("Step {} · {known}/{total} wires · {label} {estimate}", state.ui_state.current_timestep));
                 }
 
                 ui.label("This budget covers numerical workspace per group. A red ? means all wire readouts are unavailable. An amber * means some are unavailable. Normal Run can use other compact solvers.");
@@ -229,7 +230,9 @@ fn show_memory_estimate(ui: &mut egui::Ui, state: &mut AppState, messages: &mut 
                     ui.data_mut(|data| data.insert_persisted(id, warning_mib));
                 }
             });
-            if let Some(count) = crate::state::CircuitState::dense_amplitude_count(state.circuit_state.num_qubits) {
+            if state.indexed_phase_workspace(state.circuit_state.circuit.steps.len()).is_some() {
+                ui.label("Full Run keeps the phase index and calculates amplitudes as you page or plot them.");
+            } else if let Some(count) = crate::state::CircuitState::dense_amplitude_count(state.circuit_state.num_qubits) {
                 ui.label(format!("Full Run includes all {count} basis amplitudes and the Results buffers."));
             }
             ui.label("Budgeted walkthrough limits workspace per group and marks steps with missing wire probabilities.");

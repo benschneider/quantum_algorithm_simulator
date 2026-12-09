@@ -130,8 +130,8 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState, messages: &mut Vec<M
                 .map(|step| format!(" · first skipped step {step}"))
                 .unwrap_or_default();
             let marker = if walk.wire_one.iter().all(Option::is_none) { "?" } else { "*" };
-            ui.small(format!("{marker} · Step workspace estimate {estimate}{skipped}"))
-                .on_hover_text("Estimate for the step’s missing readouts. Each group reuses the same workspace.");
+            ui.small(format!("{marker} · Fallback workspace estimate {estimate}{skipped}"))
+                .on_hover_text("Estimated workspace for the selected fallback calculation. Each group reuses the same workspace.");
         }
         site_readout::show_ancillas(ui, circuit, readout);
     }

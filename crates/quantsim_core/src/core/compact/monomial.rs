@@ -12,6 +12,8 @@ use crate::{
 use num_complex::Complex64 as C;
 use std::collections::HashSet;
 
+mod readout;
+pub use readout::MonomialReadout;
 mod tables;
 pub(super) use tables::try_paths;
 

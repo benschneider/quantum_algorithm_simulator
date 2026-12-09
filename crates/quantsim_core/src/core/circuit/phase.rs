@@ -3,12 +3,14 @@ use crate::core::types::{Gate, Operation, Param, QubitPrep};
 use num_complex::{Complex32, Complex64};
 
 /// A uniform-magnitude phase index in final wire coordinates for full editor readout.
+#[derive(Debug)]
 pub struct PhaseIndex {
     groups: Vec<PhaseGroup>,
     phases: [Complex32; 8],
     dimension: usize,
 }
 
+#[derive(Debug)]
 struct PhaseGroup {
     // Each bit is one gate's parity. Each byte of the address contributes an XOR.
     tables: Vec<[u64; 256]>,
@@ -317,6 +319,16 @@ impl PhaseIndex {
             },
             end,
         ))
+    }
+
+    /// Heap storage held by the compiled index, excluding any exported amplitudes.
+    pub fn retained_bytes(&self) -> usize {
+        self.groups.capacity() * size_of::<PhaseGroup>()
+            + self
+                .groups
+                .iter()
+                .map(|g| g.tables.capacity() * size_of::<[u64; 256]>())
+                .sum::<usize>()
     }
 
     /// Export all complex amplitudes in basis order.

@@ -5,7 +5,6 @@ use crate::state::AppState;
 use egui_plot::{Bar, BarChart, GridMark, Plot};
 use quantsim_core::{
     circuit::{Circuit, QubitRole},
-    core::engine::QuantumState,
     BasisIndex,
 };
 
@@ -112,7 +111,9 @@ pub fn results_panel(ui: &mut egui::Ui, state: &mut AppState) -> Option<Message>
         false,
     );
 
-    let quantum_state = simulation.quantum_state.as_ref()?;
+    if simulation.quantum_state.is_none() && !simulation.has_phase_index() {
+        return None;
+    }
     ui.separator();
     ui.strong("Joint state");
     ui.small("Each ket shows q0 at the right. Amplitudes below the display threshold are hidden.");
@@ -127,11 +128,19 @@ pub fn results_panel(ui: &mut egui::Ui, state: &mut AppState) -> Option<Message>
             other => other,
         });
 
-    let page =
-        &simulation.populated_indices[pagination.get_start_index()..pagination.get_end_index()];
-    for &index in page {
-        let amp = quantum_state.state_vector[index];
-        let ket = bitstring(index, quantum_state.num_qubits);
+    let page = (pagination.get_start_index()..pagination.get_end_index())
+        .map(|row| {
+            let index = simulation
+                .joint_address(row)
+                .expect("visible joint-state row");
+            let amp = simulation
+                .basis_amplitude(index)
+                .expect("valid basis address");
+            (index, amp)
+        })
+        .collect::<Vec<_>>();
+    for &(index, amp) in &page {
+        let ket = bitstring(index, circuit.num_qubits);
         ui.monospace(format!(
             "{ket}  {:+.4}{:+.4}i  p={}",
             amp.re,
@@ -143,7 +152,7 @@ pub fn results_panel(ui: &mut egui::Ui, state: &mut AppState) -> Option<Message>
     ui.separator();
     ui.strong("Joint probabilities");
     ui.small("Bar color shows phase. Hover over a state for its amplitude and phase.");
-    probability_plot(ui, quantum_state, page);
+    probability_plot(ui, circuit.num_qubits, &page);
     message
 }
 
@@ -152,12 +161,12 @@ pub(super) fn walkthrough_workspace(ui: &mut egui::Ui, walk: &WalkthroughReadout
     let needed = walk.required_bytes.map(workspace_size)
         .unwrap_or_else(|| "unavailable".into());
     let label = if walk.wire_one.iter().any(Option::is_none) {
-        "Estimated workspace for missing readouts"
+        "Fallback workspace estimate"
     } else {
         "Peak workspace estimate"
     };
     ui.label(format!("{label} {needed} · budget {} per group", super::circuit_controls::budget_size(walk.budget_bytes)))
-        .on_hover_text("Groups and single-wire calculations reuse this workspace. For missing readouts, the estimate covers the next MPS update or an available dense calculation. Total app memory also includes the circuit and display.");
+        .on_hover_text("Each group reuses the same workspace. For missing wires, the estimate describes a fallback calculation the planner found. Total app memory also includes the circuit and display.");
     if walk.cone_wires > 0 {
         ui.label(format!("Wires read from backward light cones · {}", walk.cone_wires))
             .on_hover_text("Each probability uses only earlier gates that can affect that wire.");
@@ -167,6 +176,9 @@ pub(super) fn walkthrough_workspace(ui: &mut egui::Ui, walk: &WalkthroughReadout
     }
     if walk.mps_wires > 0 {
         ui.label(format!("Wires read with MPS · {}", walk.mps_wires));
+    }
+    if walk.monomial_wires > 0 {
+        ui.label(format!("Wires read with phase and permutation index · {}", walk.monomial_wires));
     }
 }
 
@@ -296,18 +308,17 @@ fn grouped_bits(outcome: &BasisIndex, width: usize) -> String {
 
 fn probability_plot(
     ui: &mut egui::Ui,
-    state: &QuantumState,
-    page: &[usize],
+    wires: usize,
+    page: &[(usize, nalgebra::Complex<f32>)],
 ) -> egui_plot::PlotResponse<()> {
     // Each populated state gets one column so widely separated basis indices are legible.
     let bars = page
         .iter()
         .enumerate()
-        .map(|(column, &index)| {
-            let amp = state.state_vector[index];
+        .map(|(column, &(index, amp))| {
             let percent = amp.norm_sqr() * 100.0;
             let phase = amp.arg();
-            let ket = bitstring(index, state.num_qubits);
+            let ket = bitstring(index, wires);
             // Zero phase is blue. Opposite phases lie half a turn apart on the color wheel.
             let hue = (0.58 + phase / std::f32::consts::TAU).rem_euclid(1.0);
             Bar::new(column as f64, f64::from(percent))
@@ -323,7 +334,9 @@ fn probability_plot(
         .element_formatter(Box::new(|bar, _| bar.name.clone()));
 
     // Keep horizontal zoom while inspecting the same basis states, and fit new ones on arrival.
-    let page_id = egui::Id::new((state.num_qubits, page));
+    let page_id = page
+        .iter()
+        .fold(egui::Id::new(wires), |id, (index, _)| id.with(index));
     let last_page_id = ui.make_persistent_id("joint_probability_page");
     let page_changed = ui.data_mut(|data| {
         let previous = data.get_temp_mut_or_insert_with(last_page_id, || page_id);
@@ -336,7 +349,7 @@ fn probability_plot(
         .show_x(false)
         .x_axis_formatter(|mark, _| {
             if mark.value >= 0.0 && mark.value.fract() == 0.0 {
-                if let Some(index) = page.get(mark.value as usize) {
+                if let Some((index, _)) = page.get(mark.value as usize) {
                     return index.to_string();
                 }
             }
@@ -395,6 +408,7 @@ mod tests {
             mps_wires: 1,
             tableau_wires: 0,
             cone_wires: 0,
+            monomial_wires: 0,
         });
         for view in [
             ResultsView::Waveform,
@@ -413,7 +427,7 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            for expected in ["Probability by wire", "q0", "q1", "?", "50.00%", "1/2 wires computed · first skipped step 1", "? = unavailable · Joint state: ?", "Estimated workspace for missing readouts 4 KiB · budget 128 B per group", "Wires read with MPS · 1"] {
+            for expected in ["Probability by wire", "q0", "q1", "?", "50.00%", "1/2 wires computed · first skipped step 1", "? = unavailable · Joint state: ?", "Fallback workspace estimate 4 KiB · budget 128 B per group", "Wires read with MPS · 1"] {
                 assert!(labels.contains(&expected), "missing {expected}: {labels:?}");
             }
             for stale in [
@@ -695,8 +709,84 @@ mod tests {
     }
 
     #[test]
+    fn indexed_readout_renders_last_page_with_phase_and_supports_registers_and_cuts() {
+        let mut app = QCSimApp::default();
+        let gates: Vec<_> = (0..7)
+            .map(|q| serde_json::json!({"id":"H","qubits":[q]}))
+            .collect();
+        app.handle_message(Message::UpdateCircuitFromJson(
+            serde_json::json!({
+                "num_qubits":7, "steps":[gates, [{"id":"ZPow","params":[0.25],"qubits":[0]}],
+                    [{"id":"CX","qubits":[1,0]}]]
+            })
+            .to_string(),
+        ));
+        app.handle_message(Message::RunSimulation);
+        for row in [0, 6] {
+            app.handle_message(Message::SetQubitRole {
+                row,
+                role: Some(QubitRole::Ancilla),
+            });
+        }
+        app.handle_message(Message::SimulationResultsPageChanged(7));
+        assert!(app.state.simulation_state.has_phase_index());
+        assert_eq!(
+            app.state
+                .simulation_state
+                .ancilla_register
+                .as_ref()
+                .unwrap(),
+            &(vec![0, 6], vec![0.25; 4])
+        );
+
+        let ctx = egui::Context::default();
+        let mut render = || {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 2400.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        results_panel(ui, &mut app.state);
+                    });
+                },
+            )
+        };
+        render();
+        let output = render();
+        let labels: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(labels.contains(&"|1111110⟩  +0.0625+0.0625i  p=0.0078"));
+        assert!(labels.contains(&"|1111111⟩  +0.0884+0.0000i  p=0.0078"));
+        assert_eq!(labels.iter().filter(|s| s.starts_with('|')).count(), 8);
+        // The plotted columns must use absolute basis addresses for the last page.
+        assert!(labels.contains(&"122") && labels.contains(&"126"));
+
+        let readout = &mut app.state.simulation_state;
+        let cut = readout.inspect_cut(
+            &app.state.circuit_state.circuit,
+            3,
+            quantsim_core::mps_ladder::CutOrder::WireOrder,
+            1,
+        );
+        assert_eq!(cut.dense.as_ref().unwrap().as_ref().unwrap().rank, 2);
+        assert!(readout.quantum_state.is_none());
+    }
+
+    #[test]
     fn probability_scale_is_fixed_across_steps_pages_and_zoom() {
         let ctx = egui::Context::default();
+        use quantsim_core::core::engine::QuantumState;
         let render = |state: &QuantumState, page: &[usize], events: Vec<egui::Event>| {
             let mut frame = egui::Rect::NOTHING;
             let mut x_bounds = [0.0; 2];
@@ -711,7 +801,9 @@ mod tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        let plot = probability_plot(ui, state, page);
+                        let rows: Vec<_> =
+                            page.iter().map(|&i| (i, state.state_vector[i])).collect();
+                        let plot = probability_plot(ui, state.num_qubits, &rows);
                         let bounds = plot.transform.bounds();
                         assert_eq!((bounds.min()[1], bounds.max()[1]), (0.0, 100.0));
                         x_bounds = [bounds.min()[0], bounds.max()[0]];

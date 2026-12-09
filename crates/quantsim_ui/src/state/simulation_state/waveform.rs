@@ -199,6 +199,54 @@ mod tests {
     }
 
     #[test]
+    fn indexed_waveform_tracks_a_manual_window_through_the_dense_handoff() {
+        use quantsim_core::types::{Gate, Operation};
+        let h_layer: Vec<_> = (0..10)
+            .map(|q| Operation::new(Gate::H, vec![q], vec![]))
+            .collect();
+        let steps = vec![
+            h_layer,
+            vec![Operation::new(Gate::ZPow, vec![3], vec![0.25])],
+            vec![Operation::new(Gate::CX, vec![3, 7], vec![])],
+            vec![Operation::new(Gate::H, vec![3], vec![])],
+        ];
+        let mut app = QCSimApp::default();
+        app.handle_message(Message::UpdateCircuitFromJson(
+            serde_json::json!({"num_qubits":10, "steps":steps}).to_string(),
+        ));
+        app.handle_message(Message::SelectTimestep(3));
+        app.state
+            .simulation_state
+            .set_waveform_window(980u32.into(), 5u8.into());
+        for step in [3, 4, 2] {
+            app.handle_message(Message::SelectTimestep(step));
+            let state = &app.state.simulation_state;
+            assert_eq!(state.has_phase_index(), step != 4);
+            let eager = app
+                .state
+                .circuit_state
+                .circuit
+                .run_readout_prefix(step)
+                .final_state_vector
+                .unwrap();
+            let wave = state.waveform().unwrap();
+            assert_eq!(wave.first, 980u32.into());
+            assert_eq!(wave.stride, 5u8.into());
+            assert_eq!(wave.points.len(), 9);
+            assert_eq!(wave.phase_reference, Some(BasisIndex::ZERO));
+            let reference = Complex::new(f64::from(eager[0].re), f64::from(eager[0].im));
+            let phase = reference.conj() / reference.norm();
+            for (j, &point) in wave.points.iter().enumerate() {
+                let expected = eager[980 + j * 5];
+                assert_eq!(
+                    point,
+                    Complex::new(f64::from(expected.re), f64::from(expected.im)) * phase
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_manual_window_survives_scrubbing_and_handles_the_last_basis_index() {
         for (wires, last_index) in [(64, u128::from(u64::MAX)), (128, u128::MAX)] {
             let mut app = QCSimApp::default();
@@ -273,26 +321,20 @@ impl SimulationState {
                     CompactAmplitudes::PairedSite(_, reference_phase) => reference_phase.conj(),
                     CompactAmplitudes::Product(state) => state.reference_phase().conj(),
                     CompactAmplitudes::Grouped(state) => state.reference_phase().conj(),
+                    CompactAmplitudes::Monomial(state) => state.reference_phase().conj(),
                 };
                 let points = indices
                     .map(|k| {
-                        let amplitude = match view {
-                            CompactAmplitudes::Stabilizer(state) => state.amplitude_wide(&k),
-                            CompactAmplitudes::CliffordDiagonal(state) => state.amplitude_wide(&k),
-                            CompactAmplitudes::Product(state) => state.amplitude_wide(&k),
-                            CompactAmplitudes::Grouped(state) => state.amplitude_wide(&k),
-                            CompactAmplitudes::PairedSite(state, _) => state.amplitude_wide(&k),
-                        };
-                        amplitude.expect("index within register") * phase
+                        self.basis_amplitude_wide(&k).expect("index within register") * phase
                     })
                     .collect();
                 (points, Some(self.auto_window.0.clone()))
             }
             None => {
-                let state = self.quantum_state.as_ref().expect("dense readout state");
                 let reference_index = &self.auto_window.0;
-                let reference = state.state_vector
-                    [usize::try_from(reference_index).expect("dense basis index")];
+                let reference = self
+                    .basis_amplitude(usize::try_from(reference_index).expect("joint-state address"))
+                    .expect("valid reference address");
                 let reference = Complex::new(f64::from(reference.re), f64::from(reference.im));
                 let phase = if reference == Complex::ZERO {
                     Complex::ONE
@@ -301,7 +343,9 @@ impl SimulationState {
                 };
                 let points = indices
                     .map(|k| {
-                        let a = state.state_vector[usize::try_from(&k).expect("dense basis index")];
+                        let a = self
+                            .basis_amplitude(usize::try_from(&k).expect("joint-state address"))
+                            .expect("valid waveform address");
                         Complex::new(f64::from(a.re), f64::from(a.im)) * phase
                     })
                     .collect();

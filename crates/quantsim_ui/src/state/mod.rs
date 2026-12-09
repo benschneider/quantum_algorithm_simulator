@@ -6,6 +6,7 @@ pub(crate) mod memory_estimate;
 pub mod pagination;
 pub mod simulation_state;
 pub mod ui_state;
+pub(crate) mod wide_readout;
 
 pub use app_state::AppState;
 pub use circuit_state::CircuitState;

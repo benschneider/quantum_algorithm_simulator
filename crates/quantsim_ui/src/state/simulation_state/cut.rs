@@ -44,11 +44,25 @@ impl SimulationState {
                     (Err(message), crossing)
                 }
             };
-            let dense = self
-                .quantum_state
-                .as_ref()
-                .filter(|_| wires <= MAX_SCHMIDT_QUBITS)
-                .map(|state| cut_readout(state.state_vector.as_slice(), wires, order, left_sites));
+            let dense = if wires > MAX_SCHMIDT_QUBITS {
+                None
+            } else if let Some(state) = &self.quantum_state {
+                Some(cut_readout(
+                    state.state_vector.as_slice(),
+                    wires,
+                    order,
+                    left_sites,
+                ))
+            } else if self.has_phase_index() {
+                // Only opening this cut needs the complete state. At the Schmidt
+                // limit its temporary amplitude buffer occupies at most 512 KiB.
+                let amplitudes: Vec<_> = (0..1 << wires)
+                    .map(|index| self.basis_amplitude(index).expect("valid basis address"))
+                    .collect();
+                Some(cut_readout(&amplitudes, wires, order, left_sites))
+            } else {
+                None
+            };
             self.cut = Some(CutInspection {
                 step,
                 order,

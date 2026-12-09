@@ -8,6 +8,8 @@ use quantsim_core::core::paired_site::workspace::WireMarginalError;
 use solver::Solver;
 
 use crate::state::simulation_state::{StepAvailability, WalkthroughReadout};
+use crate::state::wide_readout::{wide_readout_plan, WideReadoutPlan};
+use crate::state::CircuitState;
 use quantsim_core::{
     circuit::Circuit,
     circuits::ModularBlock,
@@ -276,13 +278,41 @@ pub(super) struct StepPreview {
     pub peak_bytes: u64,
 }
 
-/// Admission check only. No state vectors or MPS tensors are constructed.
+fn monomial_readout(
+    circuit: &Circuit,
+    steps: usize,
+    budget: u64,
+) -> Option<quantsim_core::core::compact::MonomialReadout> {
+    if circuit.num_qubits <= CircuitState::MAX_DENSE_QUBITS
+        || circuit.initial_preps.len() > circuit.num_qubits
+    {
+        return None;
+    }
+    // With a small budget, keep the component preview cheap. The full planner
+    // only adds a walkthrough route when its index can fit.
+    if circuit.monomial_readout_workspace_bound(steps)? > budget {
+        return None;
+    }
+    match wide_readout_plan(circuit, steps, Some(budget)).ok()? {
+        WideReadoutPlan::Monomial(plan) => Some(plan),
+        _ => None,
+    }
+}
+
+/// Admission check only. No dense state vectors or MPS tensors are constructed.
 pub(super) fn step_availability(
     circuit: &Circuit,
     steps: usize,
     budget: u64,
 ) -> Result<StepPreview, String> {
     let budget = budget.min(usize::MAX as u64);
+    if let Some(plan) = monomial_readout(circuit, steps, budget) {
+        return Ok(StepPreview {
+            marker: None,
+            complete: true,
+            peak_bytes: plan.workspace_bytes(),
+        });
+    }
     let prefix = plan_prefix(circuit, steps, budget)?;
     let mut skipped = 0;
     let mut required = Some(0);
@@ -407,6 +437,25 @@ pub(super) fn run(
     // Report the same cost on desktop and web while enforcing the target address space.
     let max_bytes = requested_bytes.min(usize::MAX as u64);
     let steps = steps.min(circuit.steps.len());
+    if block.is_none() {
+        if let Some(plan) = monomial_readout(circuit, steps, max_bytes) {
+            return Ok((
+                WalkthroughReadout {
+                    wire_one: plan
+                        .wire_probabilities()
+                        .iter()
+                        .copied()
+                        .map(Some)
+                        .collect(),
+                    monomial_wires: circuit.num_qubits,
+                    budget_bytes: requested_bytes,
+                    required_bytes: Some(plan.workspace_bytes()),
+                    ..Default::default()
+                },
+                None,
+            ));
+        }
+    }
     let prefix = plan_prefix(circuit, steps, max_bytes)?;
     let mut wire_one = vec![None; circuit.num_qubits];
     for &(q, p) in &prefix.untouched {
@@ -550,6 +599,7 @@ pub(super) fn run(
             mps_wires,
             tableau_wires,
             cone_wires,
+            monomial_wires: 0,
         },
         joint,
     ))
@@ -581,6 +631,40 @@ mod tests {
             }
         }
         circuit
+    }
+
+    #[test]
+    fn wide_phase_readout_and_preview_agree_across_the_workspace_limit() {
+        let mut circuit = Circuit::new(48);
+        circuit
+            .steps
+            .push((0..48).map(|q| gate(Gate::H, &[q])).collect());
+        for q in 0..23 {
+            circuit
+                .steps
+                .push(vec![Operation::new(Gate::CRz, vec![q, q + 1], vec![0.35])]);
+        }
+        circuit.steps.push(vec![gate(Gate::CCNOT, &[0, 23, 47])]);
+        let depth = circuit.steps.len();
+        let affordable = step_availability(&circuit, depth, 1 << 20).unwrap();
+        let bound = affordable.peak_bytes;
+        let trace = run(&circuit, depth, bound, None).unwrap().0;
+        assert!(affordable.complete && affordable.marker.is_none());
+        assert_eq!(trace.monomial_wires, 48);
+        assert_eq!(trace.required_bytes, Some(bound));
+        assert!(trace
+            .wire_one
+            .iter()
+            .all(|p| (p.unwrap() - 0.5).abs() < 1e-12));
+
+        let too_small = step_availability(&circuit, depth, 64).unwrap();
+        let partial = run(&circuit, depth, 64, None).unwrap().0;
+        assert_eq!(partial.monomial_wires, 0);
+        assert!(partial.wire_one.iter().any(Option::is_none));
+        assert_eq!(
+            too_small.marker,
+            Some((StepAvailability::Partial, partial.required_bytes))
+        );
     }
 
     #[test]

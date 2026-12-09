@@ -30,3 +30,6 @@ pub mod simulation;
 pub mod state;
 pub mod ui;
 pub use app::QCSimApp;
+
+#[cfg(test)]
+mod wide_phase_readout_tests;

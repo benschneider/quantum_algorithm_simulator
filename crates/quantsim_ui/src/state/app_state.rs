@@ -34,6 +34,29 @@ impl AppState {
         super::memory_estimate::estimated_peak_bytes(self)
     }
 
+    /// Keep a complete phase index when the waveform only needs a window and the
+    /// compiled workspace is cheaper than a full editor readout. Experiment
+    /// observables currently consume the explicit state vector.
+    pub(crate) fn indexed_phase_workspace(&self, step_count: usize) -> Option<u64> {
+        let circuit = &self.circuit_state.circuit;
+        let workspace =
+            quantsim_core::circuit::PhaseIndex::full_workspace_bytes(circuit, step_count)?;
+        self.prefers_indexed_phase(workspace).then_some(workspace)
+    }
+
+    pub(crate) fn prefers_indexed_phase(&self, workspace: u64) -> bool {
+        let Some(outcomes) =
+            CircuitState::dense_amplitude_count(self.circuit_state.circuit.num_qubits)
+        else {
+            return false;
+        };
+        let dense_bytes = outcomes
+            * (size_of::<nalgebra::Complex<f32>>() + size_of::<f32>() + size_of::<usize>());
+        outcomes > super::simulation_state::WAVEFORM_POINTS
+            && self.ui_state.experiment.is_none()
+            && workspace < dense_bytes as u64
+    }
+
     pub(crate) fn cut_crosses_gate(&self, step: usize, operation_index: usize) -> bool {
         let ui = &self.ui_state;
         ui.show_results_window

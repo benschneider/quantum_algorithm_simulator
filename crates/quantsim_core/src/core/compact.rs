@@ -1,6 +1,6 @@
 mod amplitude;
 mod monomial;
-pub use monomial::TerminalMonomialRemap;
+pub use monomial::{MonomialReadout, TerminalMonomialRemap};
 mod blocks;
 mod cut_rank;
 mod cut_tree;

@@ -29,7 +29,7 @@ pub fn handle_circuit_controls_message(
                 state.simulation_state.ancilla_register =
                     crate::components::results_panel::ancilla_register(
                         &state.circuit_state.circuit,
-                        state.simulation_state.quantum_state.as_ref(),
+                        &state.simulation_state,
                     );
             }
         }

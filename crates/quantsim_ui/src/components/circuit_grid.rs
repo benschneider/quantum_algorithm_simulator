@@ -140,8 +140,8 @@ fn budget_hint(mut hint: String, marker: Option<StepMarker>, budget_bytes: Optio
         (StepAvailability::Partial, false) => "The walkthrough could resolve only some wires within this budget.",
         (StepAvailability::Partial, true) => "This group contains steps with unavailable wire readouts.",
     };
-    let scope = if fold { "Largest group workspace estimate across marked steps" }
-                else { "Largest group workspace estimate at this step" };
+    let scope = if fold { "Largest fallback workspace estimate across marked steps" }
+                else { "Fallback workspace estimate at this step" };
     let size = marker.required_bytes.map(workspace_size).unwrap_or_else(|| "unknown".into());
     hint.push_str(&format!("\n{detail}\n{scope}: {size}."));
     if let Some(bytes) = marker.required_bytes.filter(|&n| n >= 1024 && n % 1024 != 0) {
@@ -561,10 +561,10 @@ mod budget_tests {
     fn header_hint_names_the_estimate_scope_and_actual_budget() {
         let mark = Some(StepMarker { availability: StepAvailability::Partial, required_bytes: Some(8192) });
         let hint = budget_hint("Inspect all wires after step 3".into(), mark, Some(1024), false);
-        assert!(hint.contains("Largest group workspace estimate at this step: 8 KiB"));
+        assert!(hint.contains("Fallback workspace estimate at this step: 8 KiB"));
         assert!(hint.contains("Budget per connected group: 1 KiB"));
         let fold = budget_hint("Expand steps 2–3".into(), mark, Some(1024), true);
-        assert!(fold.contains("Largest group workspace estimate across marked steps: 8 KiB"));
+        assert!(fold.contains("Largest fallback workspace estimate across marked steps: 8 KiB"));
         assert_eq!(budget_hint("Inspect".into(), None, Some(1024), false), "Inspect");
     }
 

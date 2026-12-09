@@ -1,6 +1,7 @@
 use super::simulation_state::{
     COMPACT_SHOTS, MAX_PROBABILITY_BINS, MAX_SAMPLE_ROWS, WAVEFORM_POINTS,
 };
+use super::wide_readout::{wide_readout_plan, WideReadoutPlan};
 use super::{AppState, CircuitState};
 use nalgebra::Complex;
 use quantsim_core::circuit::{Circuit, PhaseIndex};
@@ -48,6 +49,7 @@ fn estimate(state: &AppState, cached_wide_buffers: Option<WideBufferEstimate>) -
     // Include retained buffers that overlap the next run.
     let mut bytes = readout.populated_indices.capacity() as u128 * INDEX;
     let overview_bytes = size_of::<[f64; MAX_PROBABILITY_BINS]>() as u128;
+    bytes += readout.retained_phase_index_bytes() as u128;
     bytes += overview_bytes; // The existing Results panel retains one overview.
     let wave_point = size_of::<Complex<f64>>() as u128;
     bytes += WAVEFORM_POINTS as u128 * wave_point;
@@ -62,6 +64,8 @@ fn estimate(state: &AppState, cached_wide_buffers: Option<WideBufferEstimate>) -
         // after a gate edit. Use its stored factors rather than the new circuit's links.
         bytes += if let Some(amplitudes) = readout.retained_group_amplitudes() {
             amplitudes as u128 * COMPLEX64 + wires as u128 * 128
+        } else if let Some(retained) = readout.retained_monomial_bytes() {
+            u128::from(retained)
         } else if let Some(phases) = readout.retained_tableau_phase_bytes() {
             stabilizer_readout_bytes(wires, 1) + phases as u128
         } else {
@@ -89,11 +93,17 @@ fn estimate(state: &AppState, cached_wide_buffers: Option<WideBufferEstimate>) -
 
     let outcomes = u128::from(1u64.checked_shl(circuit.num_qubits.try_into().ok()?)?);
     if let Some(workspace) = PhaseIndex::full_workspace_bytes(circuit, circuit.steps.len()) {
-        // This solver materializes a uniform state. The Results panel lists every
-        // address and reuses its previous index allocation whenever it fits.
-        bytes += u128::from(workspace) + outcomes * (AMPLITUDE + size_of::<f32>() as u128);
-        if outcomes > readout.populated_indices.capacity() as u128 {
-            bytes += outcomes * INDEX;
+        bytes += u128::from(workspace);
+        if state.prefers_indexed_phase(workspace) {
+            // The joint table addresses its rows directly. The waveform and wire
+            // probabilities are already counted above.
+            bytes += overview_bytes;
+        } else {
+            // Small registers and experiment readouts may request the full vector.
+            bytes += outcomes * (AMPLITUDE + size_of::<f32>() as u128);
+            if outcomes > readout.populated_indices.capacity() as u128 {
+                bytes += outcomes * INDEX;
+            }
         }
         return Some(bytes.min(SATURATED) as u64);
     }
@@ -158,17 +168,15 @@ fn wide_run_bytes(circuit: &Circuit) -> WideBufferEstimate {
                     .sum::<u128>()
         })
         .sum();
-    let plan = circuit.plan_compact_prefix(circuit.steps.len()).ok();
+    let plan = wide_readout_plan(circuit, circuit.steps.len(), None).ok();
     // Product and grouped sampling use inline outcomes through 128 wires. The
     // per-shot counting allowance includes Vec growth and covers the smaller
     // grouped sampling scratch, which is dropped before counting begins.
     let per_shot = if wires <= u128::BITS as usize
-        && plan.as_ref().is_some_and(|p| {
-            matches!(
-                p.method(),
-                CompactMethod::Product | CompactMethod::ProductOrGrouped | CompactMethod::Grouped
-            )
-        }) {
+        && matches!(&plan, Some(WideReadoutPlan::Compact(p)) if matches!(
+            p.method(),
+            CompactMethod::Product | CompactMethod::ProductOrGrouped | CompactMethod::Grouped
+        )) {
         (size_of::<u128>() + 2 * size_of::<(u128, u32)>()) as u128
     } else {
         packed + 2 * row + 32
@@ -176,7 +184,8 @@ fn wide_run_bytes(circuit: &Circuit) -> WideBufferEstimate {
     let samples = shots * per_shot + MAX_SAMPLE_ROWS as u128 * row;
     let mut replay_factor_limit_mib = None;
     let evolution = match plan {
-        Some(plan)
+        Some(WideReadoutPlan::Monomial(readout)) => u128::from(readout.workspace_bytes()),
+        Some(WideReadoutPlan::Compact(plan))
             if matches!(
                 plan.method(),
                 CompactMethod::Stabilizer | CompactMethod::CliffordDiagonal
@@ -193,7 +202,7 @@ fn wide_run_bytes(circuit: &Circuit) -> WideBufferEstimate {
                 tableau
             }
         }
-        Some(plan) if plan.method() == CompactMethod::PairedSite => {
+        Some(WideReadoutPlan::Compact(plan)) if plan.method() == CompactMethod::PairedSite => {
             let bounds = plan.mps_storage().expect("paired-site layout");
             // Sampling or computing marginals may clone the full tensor chain.
             // Pairing, QR, unpacking and restoring the gauge temporarily hold
@@ -274,7 +283,7 @@ mod tests {
     }
 
     #[test]
-    fn full_phase_readout_counts_dense_outputs_and_reuses_the_results_index() {
+    fn full_phase_readout_counts_the_new_and_retained_indexes() {
         let mut app = QCSimApp::default();
         let mut circuit = Circuit::new(20);
         for (gate, params) in [(Gate::H, vec![]), (Gate::ZPow, vec![0.25])] {
@@ -292,21 +301,38 @@ mod tests {
         app.handle_message(Message::UpdateCircuitFromJson(
             serde_json::json!({"num_qubits":20, "steps":circuit.steps}).to_string(),
         ));
-        let outcomes = 1 << 20;
-        let output_bytes = outcomes * (AMPLITUDE + size_of::<f32>() as u128 + INDEX);
-        for retained_amplitudes in [0, outcomes * AMPLITUDE] {
-            let peak = u128::from(displayed_peak_bytes(&mut app.state).unwrap());
-            assert!(
-                (output_bytes..output_bytes + 128 * 1024).contains(&(peak - retained_amplitudes))
+        let first = displayed_peak_bytes(&mut app.state).unwrap();
+        let circuit = &app.state.circuit_state.circuit;
+        let workspace = PhaseIndex::full_workspace_bytes(circuit, circuit.steps.len()).unwrap();
+        assert!((workspace..workspace + 4 * 1024).contains(&first));
+
+        app.handle_message(Message::RunSimulation);
+        let readout = &app.state.simulation_state;
+        let retained = readout.retained_phase_index_bytes() as u64;
+        assert!(retained > 0 && retained <= workspace);
+        assert!(readout.quantum_state.is_none() && readout.populated_indices.capacity() == 0);
+        assert_eq!(readout.pagination.total_entries, 1 << 20);
+        let rerun = displayed_peak_bytes(&mut app.state).unwrap();
+        assert!((first + retained..first + retained + 4 * 1024).contains(&rerun));
+        app.handle_message(Message::RunSimulation);
+        assert_eq!(displayed_peak_bytes(&mut app.state), Some(rerun));
+
+        let circuit = &app.state.circuit_state.circuit;
+        let dense = circuit.run_readout_prefix(circuit.steps.len());
+        assert!(dense.diagnostics.is_empty());
+        let amplitudes = dense.final_state_vector.unwrap();
+        assert_eq!(amplitudes.len(), 1 << 20);
+        let readout = &app.state.simulation_state;
+        for (index, expected) in amplitudes.iter().enumerate() {
+            let actual = readout.basis_amplitude(index).unwrap();
+            assert_eq!(
+                (actual.re.to_bits(), actual.im.to_bits()),
+                (expected.re.to_bits(), expected.im.to_bits()),
+                "basis index {index}"
             );
-            app.handle_message(Message::RunSimulation);
-            let readout = &app.state.simulation_state;
-            assert_eq!(readout.populated_indices.len() as u128, outcomes);
-            assert!(readout
-                .wire_one_probabilities
-                .iter()
-                .all(|p| (p - 0.5).abs() < 1e-6));
         }
+        assert_eq!(readout.basis_amplitude(amplitudes.len()), None);
+
         app.state
             .circuit_state
             .circuit
@@ -316,10 +342,7 @@ mod tests {
             PhaseIndex::full_workspace_bytes(&app.state.circuit_state.circuit, usize::MAX),
             None
         );
-        assert!(
-            u128::from(displayed_peak_bytes(&mut app.state).unwrap())
-                > output_bytes + outcomes * AMPLITUDE
-        );
+        assert!(displayed_peak_bytes(&mut app.state).unwrap() >= (1 << 20) * AMPLITUDE as u64);
     }
 
     #[test]
