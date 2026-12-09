@@ -1,14 +1,14 @@
-const release = "5c7a32a6762826148fc1";
+const release = "74add1c452d84554eee5";
 const assets = {
   "assets/icon-1024.png": "sha256-WBeTuPxnoJf9N2ehTH46yLkJi6x3b7C6OSeGUuJtCYw=",
   "assets/icon-256.png": "sha256-yLJhxxdRkOZhIjIBx58yDAxs5YvG0jiGt1ADdqtvI84=",
   "assets/icon_ios_touch_192.png": "sha256-mlxZweOXmEpGx0vRh5G+2K9hM0rhGTAp+SIbXLGQHk8=",
   "assets/maskable_icon_x512.png": "sha256-lGLrobb68qx9uH7844jE0/rkR6r+b0OlAWOttveI0Fs=",
   "favicon-cb90114adb4e01ff.ico": "sha256-/rsfNouAIJL350SASJushWrZTH7rf102Rv5EW5ZPDv4=",
-  "index.html": "sha256-CG0YdIsJikjxGFSxbF14fB9sF05QwONbErWof7iFAMw=",
+  "index.html": "sha256-y3urQ3m5ZA8UAuwjEJ5cvmsYV03KRSjnWXwm1oOZJNU=",
   "manifest.json": "sha256-3r9D/QXU8yIfnGNMUWmcyd3/vCDfto0j1lcDfOVG15U=",
-  "quantsim_ui-f05fe1bdf02e4c58.js": "sha256-7DL8unK1B6KEpyrHYvusMfXD8/RV/AtkIAQhaqdupZg=",
-  "quantsim_ui-f05fe1bdf02e4c58_bg.wasm": "sha256-k3PXfV05ItHav0UqBwKlUEpCnC+H8Xft39X3Ko7K+Zo="
+  "quantsim_ui-e0d37161466f4421.js": "sha256-F+wdS/FiVN9MIdK7pB4Cjw7HdMImqoNcr592KJQPq7Y=",
+  "quantsim_ui-e0d37161466f4421_bg.wasm": "sha256-3x+Ym5IccaO2rubSZh8Sg5X9hLr+vHb6uMk1oeqa9Po="
 };
 
 // The Trunk post-build hook supplies the release fingerprint and asset integrity hashes.
