@@ -8,8 +8,43 @@ pub struct WireMarginalPlan<'a> {
     circuit: &'a Circuit,
     wires: &'a [usize],
     ops: &'a [&'a Operation],
+    order: Option<WireOrder>,
     workspace_bytes: u64,
     fixed_bytes: u64,
+}
+
+// Both arrays use indices into the caller's sorted subsystem, not the global register.
+struct WireOrder {
+    logical_at: Vec<usize>,
+    position_of: Vec<usize>,
+}
+
+impl WireOrder {
+    fn from_active(wires: &[usize], active: Vec<u32>) -> Option<Self> {
+        let mut logical_at = Vec::with_capacity(wires.len());
+        let mut position_of = vec![usize::MAX; wires.len()];
+        for wire in active {
+            let logical = wires.binary_search(&(wire as usize)).ok()?;
+            position_of[logical] = logical_at.len();
+            logical_at.push(logical);
+        }
+        // An isolated wire may have only an initial preparation or single-wire gates.
+        for (logical, pos) in position_of.iter_mut().enumerate() {
+            if *pos == usize::MAX {
+                *pos = logical_at.len();
+                logical_at.push(logical);
+            }
+        }
+        Some(Self {
+            logical_at,
+            position_of,
+        })
+    }
+}
+
+enum PlanError {
+    Unsupported,
+    Remote,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,21 +140,51 @@ impl<'a> WireMarginalPlan<'a> {
         {
             return None;
         }
+        match Self::for_order(circuit, wires, ops, None) {
+            Ok(plan) => return Some(plan),
+            Err(PlanError::Unsupported) => return None,
+            Err(PlanError::Remote) => {}
+        }
+        // Only revisit a prefix if the original arrangement could not run it.
+        // Price each proposed layout with the same cut and workspace bounds
+        // that are used for execution. Keep the first candidate on ties.
+        linear::interaction_orders(ops.iter().copied())?
+            .filter_map(|active| {
+                let order = WireOrder::from_active(wires, active)?;
+                Self::for_order(circuit, wires, ops, Some(order)).ok()
+            })
+            .min_by_key(|plan| plan.workspace_bytes)
+    }
+
+    fn for_order(
+        circuit: &'a Circuit,
+        wires: &'a [usize],
+        ops: &'a [&'a Operation],
+        order: Option<WireOrder>,
+    ) -> Result<Self, PlanError> {
         let sites = wires.len().div_ceil(2);
         // Bound each cut by operator Schmidt rank and the adjacent site
         // dimensions, just as the automatic linear-MPS selector does.
         let mut ranks = vec![0_u8; sites + 1];
         for op in ops {
-            let meta = circuit.registry.get_meta(&op.id)?;
+            let meta = circuit
+                .registry
+                .get_meta(&op.id)
+                .ok_or(PlanError::Unsupported)?;
             if op.id == Gate::Custom
                 || op.matrix.is_some()
                 || op.params.len() != meta.parameter_labels().len()
                 || op.params.iter().any(|Param::Scalar(a)| !a.is_finite())
                 || op.qubits.len() != meta.arity.as_usize()
             {
-                return None;
+                return Err(PlanError::Unsupported);
             }
-            let site = |q: u32| wires.binary_search(&(q as usize)).ok().map(|i| i / 2);
+            let site = |q: u32| {
+                let i = wires
+                    .binary_search(&(q as usize))
+                    .map_err(|_| PlanError::Unsupported)?;
+                Ok(order.as_ref().map_or(i, |o| o.position_of[i]) / 2)
+            };
             match op.qubits.as_slice() {
                 [q] => {
                     site(*q)?;
@@ -130,7 +195,7 @@ impl<'a> WireMarginalPlan<'a> {
                         continue;
                     }
                     if a.abs_diff(b) != 1 {
-                        return None;
+                        return Err(PlanError::Remote);
                     }
                     let cut = a.max(b);
                     ranks[cut] = linear::next_rank_log2(
@@ -141,11 +206,11 @@ impl<'a> WireMarginalPlan<'a> {
                     )
                     .min(64); // larger static byte counts already exceed u64
                 }
-                _ => return None,
+                _ => return Err(PlanError::Unsupported),
             }
         }
         let pow2 = |exponent: u8| 1_u64.checked_shl(u32::from(exponent)).unwrap_or(u64::MAX);
-        let max_bond = pow2(*ranks.iter().max()?);
+        let max_bond = pow2(*ranks.iter().max().expect("nonempty cut bounds"));
         let tensor_entries = ranks
             .windows(2)
             .map(|r| pow2(2 + r[0] + r[1]))
@@ -156,15 +221,24 @@ impl<'a> WireMarginalPlan<'a> {
         let metadata = sites as u64
             * (size_of::<DMatrix<Complex64>>() + size_of::<usize>() + 2 * size_of::<f64>()) as u64;
         let output = wires.len() as u64 * size_of::<f64>() as u64;
-        let fixed_bytes = metadata + output + 8192;
+        let order_bytes = order.as_ref().map_or(0, |o| {
+            ((o.logical_at.capacity() + o.position_of.capacity()) * size_of::<usize>()) as u64
+        });
+        let fixed_bytes = metadata + output + order_bytes + 8192;
         let workspace_bytes = workspace(fixed_bytes, tensor_entries, max_bond);
-        Some(Self {
+        Ok(Self {
             circuit,
             wires,
             ops,
+            order,
             workspace_bytes,
             fixed_bytes,
         })
+    }
+
+    /// Whether the trial needed to reorder the subsystem's logical wires.
+    pub fn uses_inferred_order(&self) -> bool {
+        self.order.is_some()
     }
 
     /// Conservative peak numerical workspace estimate in bytes, saturating at u64::MAX.
@@ -196,19 +270,25 @@ impl<'a> WireMarginalPlan<'a> {
             max_bond: 1,
         };
         live.reserve()?;
-        let preps = self
-            .wires
-            .iter()
-            .map(|&w| self.circuit.initial_preps.get(w).copied().flatten());
+        let logical_at = |i| self.order.as_ref().map_or(i, |o| o.logical_at[i]);
+        let preps = (0..self.wires.len()).map(|pos| {
+            self.circuit
+                .initial_preps
+                .get(self.wires[logical_at(pos)])
+                .copied()
+                .flatten()
+        });
         let mut state = linear::evolve(
             self.wires.len(),
             preps,
             self.ops.iter().copied(),
             &self.circuit.registry,
             |q| {
-                self.wires
+                let i = self
+                    .wires
                     .binary_search(&(q as usize))
-                    .expect("planned wire")
+                    .expect("planned wire");
+                self.order.as_ref().map_or(i, |o| o.position_of[i])
             },
             |state, site, bit, gate| live.apply_leg(state, site, bit, gate),
         )
@@ -223,7 +303,7 @@ impl<'a> WireMarginalPlan<'a> {
         })?;
         live.recount(&state);
         live.reserve()?;
-        let mut probabilities = Vec::with_capacity(self.wires.len());
+        let mut probabilities = vec![0.; self.wires.len()];
         // Consume the evolved state instead of holding a second tensor chain.
         for site in 0..state.columns() {
             let mass = readout::center_masses(&mut state, site);
@@ -232,7 +312,7 @@ impl<'a> WireMarginalPlan<'a> {
                 return Err(WireMarginalError::Evolution);
             }
             for q in 2 * site..self.wires.len().min(2 * site + 2) {
-                probabilities.push((mass[1 << linear::leg(q)] + mass[3]) / total);
+                probabilities[logical_at(q)] = (mass[1 << linear::leg(q)] + mass[3]) / total;
             }
         }
         Ok((probabilities, live.peak))
@@ -318,8 +398,110 @@ mod tests {
                 .sum();
             assert!((p - expected).abs() < 2e-6, "q{wire}: {p} vs {expected}");
         }
-        let remote = Operation::new(Gate::CX, vec![0, 7], vec![]);
-        assert!(WireMarginalPlan::new(&circuit, &wires, &[&remote]).is_none());
+        let outside = Operation::new(Gate::CX, vec![0, 6], vec![]);
+        assert!(WireMarginalPlan::new(&circuit, &wires, &[&outside]).is_none());
         assert!(WireMarginalPlan::new(&circuit, &[0, 0, 1], &[]).is_none());
+    }
+
+    #[test]
+    fn inferred_order_preserves_sorted_logical_marginals_after_edits() {
+        let mut circuit = Circuit::new(11);
+        let path = [8, 1, 5, 9, 2, 4, 0];
+        // Two isolated spectators and an odd selected width exercise preparation
+        // and output placement independently of the order among interaction sites.
+        let wires = [0, 1, 2, 4, 5, 6, 8, 9, 10];
+        circuit.initial_preps[8] = Some(QubitPrep::Minus);
+        circuit.initial_preps[10] = Some(QubitPrep::One);
+        circuit.steps = vec![vec![Operation::new(Gate::Ry, vec![1], vec![0.87])]];
+        for (i, pair) in path.windows(2).enumerate() {
+            circuit.steps.push(vec![Operation::new(
+                Gate::CXPow,
+                vec![pair[1], pair[0]],
+                vec![0.36],
+            )]);
+            circuit.steps.push(vec![Operation::new(
+                Gate::Ry,
+                vec![pair[1]],
+                vec![0.23 * i as f32 + 0.1],
+            )]);
+        }
+        for edit in [false, true] {
+            if edit {
+                circuit.steps[3][0] = Operation::new(Gate::FSim, vec![5, 1], vec![0.71, 0.32]);
+            }
+            let ops: Vec<_> = circuit.steps.iter().flatten().collect();
+            let plan = WireMarginalPlan::new(&circuit, &wires, &ops).unwrap();
+            assert!(plan.order.is_some());
+            let minimum = plan.minimum_workspace_bytes();
+            assert_eq!(
+                plan.run_budgeted(minimum - 1),
+                Err(WireMarginalError::Budget {
+                    required_bytes: minimum
+                })
+            );
+            let (actual, peak) = plan.run_budgeted(plan.workspace_bytes()).unwrap();
+            assert!(peak <= plan.workspace_bytes());
+            let dense = circuit.run(&Default::default());
+            assert!(dense.diagnostics.is_empty());
+            for (&wire, &p) in wires.iter().zip(&actual) {
+                let expected: f64 = dense
+                    .final_probabilities
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| i >> wire & 1 == 1)
+                    .map(|(_, p)| f64::from(*p))
+                    .sum();
+                assert!(
+                    (expected - p).abs() < 2e-6,
+                    "edit={edit}, q{wire}: {p} vs {expected}"
+                );
+            }
+        }
+        let depth = circuit.steps.len();
+        // A degree-six hub cannot fit within two neighboring two-wire sites
+        // and the hub's own site. A later edit must leave the earlier prefix usable.
+        for &q in &[0, 1, 2, 4, 6, 8] {
+            circuit
+                .steps
+                .push(vec![Operation::new(Gate::CZ, vec![9, q], vec![])]);
+        }
+        let ops: Vec<_> = circuit.steps.iter().flatten().collect();
+        assert!(WireMarginalPlan::new(&circuit, &wires, &ops).is_none());
+        assert!(WireMarginalPlan::new(&circuit, &wires, &ops[..depth]).is_some());
+    }
+
+    #[test]
+    fn relabeled_thousand_wire_phase_echo_stays_within_the_walkthrough_budget() {
+        let n = 1001;
+        let mut circuit = Circuit::new(n);
+        let path: Vec<u32> = (0..n).map(|i| ((317 + 233 * i) % n) as u32).collect();
+        let theta = 0.73_f32;
+        let cx = |edge: &[u32]| vec![Operation::new(Gate::CX, edge.to_vec(), vec![])];
+        let h = || vec![Operation::new(Gate::H, vec![path[0]], vec![])];
+        circuit.steps.push(h());
+        circuit.steps.extend(path.windows(2).map(cx));
+        circuit.steps.push(vec![Operation::new(
+            Gate::Rz,
+            vec![path[n - 1]],
+            vec![theta],
+        )]);
+        circuit.steps.extend(path.windows(2).rev().map(cx));
+        circuit.steps.push(h());
+
+        let wires: Vec<_> = (0..n).collect();
+        let ops: Vec<_> = circuit.steps.iter().flatten().collect();
+        let plan = WireMarginalPlan::new(&circuit, &wires, &ops).unwrap();
+        assert!(plan.order.is_some());
+        let budget = 256 * 1024;
+        let (marginals, peak) = plan.run_budgeted(budget).unwrap();
+        assert!(peak <= budget && peak <= plan.workspace_bytes());
+        let signal = (f64::from(theta) / 2.).sin().powi(2);
+        for (q, p) in marginals.into_iter().enumerate() {
+            let expected = if q == path[0] as usize { signal } else { 0. };
+            assert!(
+                (p - expected).abs() < 1e-12,
+                "q{q}: expected {expected}, got {p}"
+            );
+        }
     }
 }

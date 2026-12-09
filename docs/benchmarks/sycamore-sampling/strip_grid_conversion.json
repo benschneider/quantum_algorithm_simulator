@@ -1,0 +1,109 @@
+{
+  "runs": [
+    {
+      "qubits": 40,
+      "gates": 120,
+      "cap": 32,
+      "vertical_bridges_per_boundary": 1,
+      "source_rank_bound": 2,
+      "target_rank_bound": 32,
+      "replay_seconds": 0.09295816696248949,
+      "certified_target_bonds": [
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32
+      ],
+      "replay_scaled_max_amplitude_error": 2.8202287277614296e-14,
+      "conversions": [
+        {
+          "method": "wire exchange",
+          "seconds": 0.3729502910282463,
+          "squared_overlap": 1.0000000000000009,
+          "scaled_max_amplitude_error": 5.4951553786262726e-14
+        },
+        {
+          "method": "row-by-row",
+          "seconds": 0.7003949170466512,
+          "squared_overlap": 1.0000000000000009,
+          "scaled_max_amplitude_error": 2.6139092400742396e-14
+        }
+      ],
+      "peak_bytes": 314310656,
+      "wall_seconds_including_worker_startup": 2.7654316248372197
+    },
+    {
+      "qubits": 40,
+      "gates": 128,
+      "cap": 32,
+      "vertical_bridges_per_boundary": 3,
+      "source_rank_bound": 8,
+      "target_rank_bound": 32,
+      "replay_seconds": 0.0911621660925448,
+      "certified_target_bonds": [
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32
+      ],
+      "replay_scaled_max_amplitude_error": 2.8202287277614296e-14,
+      "conversions": [
+        {
+          "method": "wire exchange",
+          "seconds": 1.2341521249618381,
+          "squared_overlap": 0.22985125802334647,
+          "scaled_max_amplitude_error": 3.4669522362642695
+        },
+        {
+          "method": "row-by-row",
+          "seconds": 2.900160124991089,
+          "squared_overlap": 0.19703384503599555,
+          "scaled_max_amplitude_error": 3.8655566607530107
+        }
+      ],
+      "peak_bytes": 845987840,
+      "wall_seconds_including_worker_startup": 5.971914582885802
+    },
+    {
+      "qubits": 40,
+      "gates": 136,
+      "cap": 32,
+      "vertical_bridges_per_boundary": 5,
+      "source_rank_bound": 32,
+      "target_rank_bound": 32,
+      "replay_seconds": 0.09495445806533098,
+      "certified_target_bonds": [
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32
+      ],
+      "replay_scaled_max_amplitude_error": 2.0572705257275154e-14,
+      "conversions": [
+        {
+          "method": "wire exchange",
+          "seconds": 1.30288750003092,
+          "squared_overlap": 0.024114975948747775,
+          "scaled_max_amplitude_error": 12.441510227775485
+        },
+        {
+          "method": "row-by-row",
+          "seconds": 3.500687750056386,
+          "squared_overlap": 0.002152990555443379,
+          "scaled_max_amplitude_error": 11.213842965793988
+        }
+      ],
+      "peak_bytes": 845463552,
+      "wall_seconds_including_worker_startup": 7.4082056251354516
+    }
+  ]
+}

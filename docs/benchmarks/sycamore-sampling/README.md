@@ -26,6 +26,8 @@ python3 docs/benchmarks/sycamore-sampling/depth_reference.py \
 
 ## What the editor can read at 1 MiB
 
+[Run through all 81 steps in the editor](editor-walkthrough.md) to see when the gate history of a wire exceeds the walkthrough budget.
+
 The calibrated fSim and phased-X gates now carry their rotation parameters. For a single-wire probability, the editor can cancel known unitary gates outside that wire’s backward history. This applies to any circuit using those gates. Custom matrices still go through the general validation and evolution paths.
 
 | Editor step | Wire probabilities available | Native readout time |

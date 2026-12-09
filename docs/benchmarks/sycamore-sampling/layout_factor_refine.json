@@ -1,0 +1,98 @@
+[
+  {
+    "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+    "cap": 32,
+    "first_eight_moments": true,
+    "sweeps": [
+      {
+        "sweep": 1,
+        "seconds": 0.41857787501066923,
+        "independent_overlap": {
+          "squared_overlap": 0.016205054258056798,
+          "factor_residual_sum": 1.6495170847735978e-14,
+          "largest_intermediate_bytes": 8388608
+        },
+        "squared_overlap_before": 0.012002882427754397,
+        "squared_overlap_after": 0.01620505425805679,
+        "largest_intermediate_bytes": 8388608,
+        "array_budget_bytes": 1073741824
+      },
+      {
+        "sweep": 2,
+        "seconds": 0.42700916598550975,
+        "independent_overlap": {
+          "squared_overlap": 0.01705222097595195,
+          "factor_residual_sum": 1.6495170847735978e-14,
+          "largest_intermediate_bytes": 8388608
+        },
+        "squared_overlap_before": 0.016205054258056784,
+        "squared_overlap_after": 0.017052220975951944,
+        "largest_intermediate_bytes": 8388608,
+        "array_budget_bytes": 1073741824
+      },
+      {
+        "sweep": 3,
+        "seconds": 0.4134117078501731,
+        "independent_overlap": {
+          "squared_overlap": 0.017415815902258533,
+          "factor_residual_sum": 1.6495170847735978e-14,
+          "largest_intermediate_bytes": 8388608
+        },
+        "squared_overlap_before": 0.017052220975951944,
+        "squared_overlap_after": 0.017415815902258547,
+        "largest_intermediate_bytes": 8388608,
+        "array_budget_bytes": 1073741824
+      },
+      {
+        "sweep": 4,
+        "seconds": 0.42207191698253155,
+        "independent_overlap": {
+          "squared_overlap": 0.01803113102495685,
+          "factor_residual_sum": 1.6495170847735978e-14,
+          "largest_intermediate_bytes": 8388608
+        },
+        "squared_overlap_before": 0.01741581590225854,
+        "squared_overlap_after": 0.018031131024956865,
+        "largest_intermediate_bytes": 8388608,
+        "array_budget_bytes": 1073741824
+      },
+      {
+        "sweep": 5,
+        "seconds": 0.41257491684518754,
+        "independent_overlap": {
+          "squared_overlap": 0.018851857653394796,
+          "factor_residual_sum": 1.6495170847735978e-14,
+          "largest_intermediate_bytes": 8388608
+        },
+        "squared_overlap_before": 0.01803113102495686,
+        "squared_overlap_after": 0.01885185765339479,
+        "largest_intermediate_bytes": 8388608,
+        "array_budget_bytes": 1073741824
+      }
+    ],
+    "peak_rss_bytes": 355041280,
+    "wall_seconds_including_worker_startup": 3.994129416998476
+  },
+  {
+    "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+    "cap": 128,
+    "first_eight_moments": true,
+    "sweeps": [
+      {
+        "sweep": 1,
+        "seconds": 16.628674666862935,
+        "independent_overlap": {
+          "squared_overlap": 0.1073305399117661,
+          "factor_residual_sum": 1.6495170847735978e-14,
+          "largest_intermediate_bytes": 134217728
+        },
+        "squared_overlap_before": 0.09425658868928005,
+        "squared_overlap_after": 0.10733053991176605,
+        "largest_intermediate_bytes": 134217728,
+        "array_budget_bytes": 3221225472
+      }
+    ],
+    "peak_rss_bytes": 2044641280,
+    "wall_seconds_including_worker_startup": 25.88859654101543
+  }
+]

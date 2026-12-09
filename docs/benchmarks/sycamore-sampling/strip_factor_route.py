@@ -39,7 +39,7 @@ def evolve_full(args, groups, moments):
     return state, {"moving_orientation": details}
 
 
-def run_patch(source, width, ideal_path, cap):
+def run_patch(source, width, ideal_path, cap, *, evolve_fn=evolve):
     import cirq
     import numpy as np
 
@@ -49,7 +49,7 @@ def run_patch(source, width, ideal_path, cap):
 
     wires, groups, order, _, moments = geometry(source, width // 4, "columns")
     start = time.perf_counter()
-    state, diagnostics = evolve(groups, moments, cap)
+    state, diagnostics = evolve_fn(groups, moments, cap)
     seconds = time.perf_counter() - start
     evolution_rss = peak_rss()
     final_order = [q for g in state.groups for q in g]

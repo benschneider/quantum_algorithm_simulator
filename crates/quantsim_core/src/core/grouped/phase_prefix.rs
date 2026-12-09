@@ -18,7 +18,7 @@ pub(super) struct PhaseFactor {
 const MIN_WIRES: usize = 17;
 // Largest active factor completed by the legacy grouped 5 GB benchmark.
 // Preserve its component rounding there, and its one-H sampling route.
-pub(super) const DENSE_COMPAT_MAX_WIRES: usize = 27;
+pub(in crate::core) const DENSE_COMPAT_MAX_WIRES: usize = 27;
 
 fn root(parent: &mut [usize], mut i: usize) -> usize {
     while i != parent[i] {

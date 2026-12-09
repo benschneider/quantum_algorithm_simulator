@@ -41,6 +41,20 @@ enum Phase {
 
 impl Phase {
     fn decode(op: &Operation) -> Option<Self> {
+        // With zero exchange an fSim applies exp(-i phi) only to |11>.
+        if let (Gate::FSim, [_, _], [Param::Scalar(0.0), Param::Scalar(phi)]) =
+            (&op.id, op.qubits.as_slice(), op.params.as_slice())
+        {
+            if !phi.is_finite() {
+                return None;
+            }
+            let angle = Angle::Radians(-f64::from(*phi));
+            return Some(Self::All(
+                op.qubits.iter().copied().collect(),
+                angle.unit(),
+                angle,
+            ));
+        }
         let angle = match op.params.as_slice() {
             [] => None,
             [Param::Scalar(x)] if x.is_finite() => Some(f64::from(*x)),
@@ -79,6 +93,8 @@ impl Phase {
 
 pub(in crate::core) struct DiagonalPlan {
     split_step: usize,
+    /// The diagonal suffix, rather than the Clifford prefix, paid for this tableau.
+    pub(in crate::core) priced_suffix_join: bool,
     // Clifford operations after the split that commute past the retained suffix.
     moved: Vec<(usize, usize)>,
     suffix: Vec<Phase>,
@@ -91,7 +107,18 @@ fn plain_clifford(op: &Operation) -> bool {
 }
 
 impl DiagonalPlan {
-    pub(in crate::core) fn candidate(circuit: &Circuit, depth: usize) -> Option<Self> {
+    pub(in crate::core) fn coupler_outside_grouped_phase(op: &Operation) -> bool {
+        crate::core::circuit::phase::controlled_quarters(op).is_none()
+            && Phase::decode(op).is_some()
+    }
+
+    pub(in crate::core) fn candidate(
+        circuit: &Circuit,
+        depth: usize,
+        price_phase_joins: bool,
+    ) -> Option<Self> {
+        use crate::core::grouped::{may_form_large_group, DENSE_COMPAT_MAX_WIRES};
+
         let n = circuit.num_qubits;
         if n < 16 {
             return None;
@@ -100,19 +127,27 @@ impl DiagonalPlan {
         let split_step = Self::split(columns)?;
         let tableau_bytes = 2 * StabilizerState::packed_payload_bytes(n);
         let min_wires = Self::dense_width(tableau_bytes);
-        // Count complete prefix columns only. A join in the mixed split column
-        // can conservatively miss the crossover by one layer. Existing product
-        // preparations followed by phase graphs keep their grouped seed order.
-        if !crate::core::grouped::may_form_large_group(circuit, split_step, min_wires) {
-            return None;
-        }
-        // Compile coefficients only after the prefix itself justifies a tableau.
-        // A very long suffix can raise the required width to the next power of two.
-        let plan = Self::compile(circuit, columns, split_step)?;
+        let (priced_depth, admitted_width) = if may_form_large_group(circuit, split_step, min_wires)
+        {
+            (split_step, min_wires)
+        } else {
+            // A later diagonal join can be the first expensive operation. Keep
+            // legacy grouped sampling on its supported quarter-turn graphs and
+            // on the widths where the dense grouped route is retained.
+            let width = min_wires.max(DENSE_COMPAT_MAX_WIRES as u32 + 1);
+            if !price_phase_joins
+                || n < width as usize
+                || !may_form_large_group(circuit, columns.len(), width)
+            {
+                return None;
+            }
+            (columns.len(), width)
+        };
+        let mut plan = Self::compile(circuit, columns, split_step)?;
+        plan.priced_suffix_join = priced_depth != split_step;
         let with_suffix = Self::dense_width(tableau_bytes + plan.phase_bytes() as u128);
-        (with_suffix == min_wires
-            || crate::core::grouped::may_form_large_group(circuit, split_step, with_suffix))
-        .then_some(plan)
+        (with_suffix <= admitted_width || may_form_large_group(circuit, priced_depth, with_suffix))
+            .then_some(plan)
     }
 
     fn dense_width(bytes: u128) -> u32 {
@@ -201,6 +236,7 @@ impl DiagonalPlan {
         }
         Some(Self {
             split_step,
+            priced_suffix_join: false,
             moved,
             suffix,
             local_working_bytes: local
@@ -623,6 +659,61 @@ mod tests {
         assert!((scaled.log2_probability() + n as f64).abs() < 1e-12);
         let phase = scaled.mantissa() / scaled.mantissa().norm();
         assert!((phase + Complex64::new(FRAC_1_SQRT_2, FRAC_1_SQRT_2)).norm() < 1e-14);
+    }
+
+    #[test]
+    fn edited_phase_couplings_price_the_entire_connected_suffix() {
+        let n = 29;
+        let phi = 0.61_f32;
+        let mut c = Circuit::new(n);
+        c.steps
+            .push((0..n as u32).map(|q| gate(Gate::H, &[q], &[])).collect());
+        c.steps.push(vec![gate(Gate::ZPow, &[0], &[0.25])]);
+        c.steps.push(vec![gate(Gate::FSim, &[0, 1], &[-0.0, phi])]);
+        for q in 2..n as u32 {
+            c.steps.push(vec![gate(Gate::CZ, &[1, q], &[])]);
+        }
+        c.steps.push(vec![gate(Gate::H, &[0], &[])]);
+        let run = |c: &Circuit| {
+            let plan = c.plan_compact_prefix(c.steps.len()).unwrap();
+            assert_eq!(plan.method(), CompactMethod::CliffordDiagonal);
+            let CompactState::CliffordDiagonal(state) =
+                plan.execute_with_budget(Some(8 << 20)).unwrap()
+            else {
+                panic!("expected certified phase evolution")
+            };
+            state
+        };
+        let state = run(&c);
+        c.steps[2][0] = gate(Gate::CRz, &[1, 0], &[-phi]);
+        let equivalent = run(&c);
+        for x in [0u128, 1, 2, 3, 0x123456, (1 << n) - 1] {
+            let neighbor = x & 2 != 0;
+            let sign = if neighbor && (x >> 2).count_ones() % 2 == 1 {
+                -1.
+            } else {
+                1.
+            };
+            let angle = std::f64::consts::FRAC_PI_4 - if neighbor { f64::from(phi) } else { 0. };
+            let mix = Complex64::from_polar(if x & 1 == 0 { 1. } else { -1. }, angle);
+            let scale = 2_f64.powf(-0.5 * (n + 1) as f64);
+            let expected = (Complex64::ONE + mix) * (sign * scale);
+            for candidate in [&state, &equivalent] {
+                assert!((candidate.amplitude(x).unwrap() - expected).norm() < 1e-12 * scale);
+            }
+        }
+        let expected =
+            0.5 - 0.25 * (FRAC_1_SQRT_2 + (std::f64::consts::FRAC_PI_4 - f64::from(phi)).cos());
+        for q in 0..n {
+            let p = if q == 0 { expected } else { 0.5 };
+            assert!((f64::from(state.probability_one(q).unwrap()) - p).abs() < 1e-7);
+        }
+        assert_eq!(state.sample(512, 311), equivalent.sample(512, 311));
+        c.steps[2][0] = gate(Gate::FSim, &[0, 1], &[1e-10, phi]);
+        assert_ne!(
+            c.plan_compact_prefix(c.steps.len()).unwrap().method(),
+            CompactMethod::CliffordDiagonal
+        );
     }
 
     #[test]

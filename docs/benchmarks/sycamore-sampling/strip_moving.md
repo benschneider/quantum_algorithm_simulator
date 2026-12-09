@@ -33,6 +33,8 @@ We isolated the cost of the representation change by directly transposing the *i
 
 A second experiment joined adjacent columns to absorb some crossing gates. On 24 wires it hid 60 of 100 crossings and scored +0.000922 after final conversion, while squared overlap fell to 3.60 × 10⁻⁸. A fixed pairing selected from all source gates reproduced the windowed result within 6 × 10⁻¹⁴ on both patches. At full width pairing all adjacent columns exceeds 4 GiB at saturated bond 32 for stored tensors plus one maximum-sized output. A subset of pairs hides 17 of 43 crossings in a horizontal window for a 1.26 GiB partial array estimate. Workspace and process overhead would need measuring before adopting that layout. [Patch runs](strip_dimer_patch.json) · [Full-width cost estimates](moving_cut_cost.json)
 
+For a direct check of how much state survives the first 53-wire layout change, see the [factor conversion experiments](factor_conversion.md).
+
 ## Unrestricted draws
 
 A separate process accepted only the source circuit and an output path. It used the returned-column candidate, fixed PCG64 seed 20261209 and independent draws from its Born conditionals. It wrote and re-read 1,000,000 full 53-bit outcomes, 54,000,000 bytes in q0-first text order. It took 70.71 s including startup and verification, with 402.4 MiB peak process RSS. The maximum difference between an observed one-wire frequency and its independently contracted generating-state probability was 0.001144 across all 53 wires. The largest standardized difference was 2.29 binomial standard errors. None of the shots matched the published slice. The ideal unrestricted linear XEB remains unmeasured. [Sampling run](strip_moving_shots.json) · [All 53 marginals](strip_moving_shot_validation.json)

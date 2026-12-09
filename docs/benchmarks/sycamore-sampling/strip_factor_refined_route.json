@@ -1,0 +1,778 @@
+{
+  "runs": [
+    {
+      "method": "factor-refined-native",
+      "qubits": 12,
+      "cap": 64,
+      "gates": 797,
+      "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+      "moments": 81,
+      "diagnostics": {
+        "gates": 797,
+        "crossing_gates": 0,
+        "layout_by_window": [
+          "columns",
+          "rows",
+          "rows",
+          "columns",
+          "columns",
+          "rows",
+          "rows",
+          "columns",
+          "columns",
+          "rows",
+          "rows"
+        ],
+        "swap_cap": 64,
+        "conversions": [
+          {
+            "after_moments": 8,
+            "to": "rows",
+            "seconds": 0.007569208042696118,
+            "method": "refined factor projection",
+            "sweep": {
+              "squared_overlap_before": 1.0000000000000013,
+              "squared_overlap_after": 1.0000000000000009,
+              "largest_intermediate_bytes": 32768,
+              "array_budget_bytes": 1073741824
+            },
+            "retained_cut_masses": [
+              1.0,
+              0.9999999999999997,
+              0.9999999999999997
+            ],
+            "cutoff_near_ties": [
+              false,
+              false,
+              false
+            ],
+            "unnormalized_norm_squared": 1.0000000000000004,
+            "factor_svd_tail_norms": [
+              0.0,
+              1.3916792701482385e-16,
+              0.0
+            ],
+            "ranks": [
+              8,
+              32,
+              8
+            ],
+            "state_tensor_bytes": 67584
+          },
+          {
+            "after_moments": 24,
+            "to": "columns",
+            "seconds": 0.00445483298972249,
+            "method": "refined factor projection",
+            "sweep": {
+              "squared_overlap_before": 0.9999999999999987,
+              "squared_overlap_after": 0.9999999999999989,
+              "largest_intermediate_bytes": 65536,
+              "array_budget_bytes": 1073741824
+            },
+            "retained_cut_masses": [
+              0.9999999999999996,
+              0.9999999999999996
+            ],
+            "cutoff_near_ties": [
+              false,
+              false
+            ],
+            "unnormalized_norm_squared": 0.9999999999999989,
+            "factor_svd_tail_norms": [
+              0.0
+            ],
+            "ranks": [
+              16,
+              16
+            ],
+            "state_tensor_bytes": 73728
+          },
+          {
+            "after_moments": 40,
+            "to": "rows",
+            "seconds": 0.007987417047843337,
+            "method": "refined factor projection",
+            "sweep": {
+              "squared_overlap_before": 0.9999999999999991,
+              "squared_overlap_after": 0.9999999999999982,
+              "largest_intermediate_bytes": 65536,
+              "array_budget_bytes": 1073741824
+            },
+            "retained_cut_masses": [
+              1.0000000000000007,
+              1.0000000000000002,
+              1.0
+            ],
+            "cutoff_near_ties": [
+              false,
+              false,
+              false
+            ],
+            "unnormalized_norm_squared": 0.9999999999999987,
+            "factor_svd_tail_norms": [
+              0.0
+            ],
+            "ranks": [
+              8,
+              64,
+              8
+            ],
+            "state_tensor_bytes": 133120
+          },
+          {
+            "after_moments": 56,
+            "to": "columns",
+            "seconds": 0.004380041966214776,
+            "method": "refined factor projection",
+            "sweep": {
+              "squared_overlap_before": 1.0000000000000018,
+              "squared_overlap_after": 1.0000000000000004,
+              "largest_intermediate_bytes": 65536,
+              "array_budget_bytes": 1073741824
+            },
+            "retained_cut_masses": [
+              1.0000000000000009,
+              1.0000000000000007
+            ],
+            "cutoff_near_ties": [
+              false,
+              false
+            ],
+            "unnormalized_norm_squared": 1.0000000000000004,
+            "factor_svd_tail_norms": [
+              0.0
+            ],
+            "ranks": [
+              16,
+              16
+            ],
+            "state_tensor_bytes": 73728
+          },
+          {
+            "after_moments": 72,
+            "to": "rows",
+            "seconds": 0.007910209009423852,
+            "method": "refined factor projection",
+            "sweep": {
+              "squared_overlap_before": 1.0000000000000022,
+              "squared_overlap_after": 1.0000000000000022,
+              "largest_intermediate_bytes": 65536,
+              "array_budget_bytes": 1073741824
+            },
+            "retained_cut_masses": [
+              1.0000000000000002,
+              1.0000000000000009,
+              1.000000000000001
+            ],
+            "cutoff_near_ties": [
+              false,
+              false,
+              false
+            ],
+            "unnormalized_norm_squared": 1.0000000000000013,
+            "factor_svd_tail_norms": [
+              0.0
+            ],
+            "ranks": [
+              8,
+              64,
+              8
+            ],
+            "state_tensor_bytes": 133120
+          }
+        ],
+        "gate_truncations": 0
+      },
+      "origin_wire_order": [
+        14,
+        15,
+        16,
+        23,
+        24,
+        25,
+        33,
+        34,
+        35,
+        41,
+        42,
+        43
+      ],
+      "evolution_seconds": 0.05494116712361574,
+      "evolution_peak_bytes": 236765184,
+      "peak_through_scoring_bytes": 236765184,
+      "reference_sha256": null,
+      "outputs_scored": 4096,
+      "score": {
+        "squared_overlap": 0.9999999999999993,
+        "expected_xeb": 1.0036514830929844,
+        "max_abs_amplitude_error": 2.997974869186569e-16
+      },
+      "wall_seconds_including_worker_startup": 1.676265083020553
+    },
+    {
+      "method": "factor-refined-native",
+      "qubits": 20,
+      "cap": 32,
+      "gates": 1345,
+      "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+      "moments": 81,
+      "diagnostics": {
+        "gates": 1345,
+        "crossing_gates": 0,
+        "layout_by_window": [
+          "columns",
+          "rows",
+          "rows",
+          "columns",
+          "columns",
+          "rows",
+          "rows",
+          "columns",
+          "columns",
+          "rows",
+          "rows"
+        ],
+        "swap_cap": 32,
+        "conversions": [
+          {
+            "after_moments": 8,
+            "to": "rows",
+            "seconds": 0.03158166608773172,
+            "method": "refined factor projection",
+            "sweep": {
+              "squared_overlap_before": 0.3310523463635712,
+              "squared_overlap_after": 0.3310523463635711,
+              "largest_intermediate_bytes": 524288,
+              "array_budget_bytes": 1073741824
+            },
+            "retained_cut_masses": [
+              1.0000000000000007,
+              0.33105234636357045,
+              1.0000000000000009
+            ],
+            "cutoff_near_ties": [
+              false,
+              false,
+              false
+            ],
+            "unnormalized_norm_squared": 0.33105234636357084,
+            "factor_svd_tail_norms": [
+              0.0,
+              1.7691595987408174e-16,
+              0.0,
+              1.3916792701482385e-16,
+              0.0
+            ],
+            "ranks": [
+              32,
+              32,
+              32
+            ],
+            "state_tensor_bytes": 1081344
+          },
+          {
+            "after_moments": 24,
+            "to": "columns",
+            "seconds": 0.13955583306960762,
+            "method": "wire exchanges",
+            "exchanges": 60,
+            "losses_on_exchange": 40,
+            "losses_on_repacking": 0,
+            "max_discarded_weight": 0.5006153580105586
+          },
+          {
+            "after_moments": 40,
+            "to": "rows",
+            "seconds": 0.10297974990680814,
+            "method": "wire exchanges",
+            "exchanges": 60,
+            "losses_on_exchange": 40,
+            "losses_on_repacking": 0,
+            "max_discarded_weight": 0.3449147783327289
+          },
+          {
+            "after_moments": 56,
+            "to": "columns",
+            "seconds": 0.13929833308793604,
+            "method": "wire exchanges",
+            "exchanges": 60,
+            "losses_on_exchange": 40,
+            "losses_on_repacking": 0,
+            "max_discarded_weight": 0.452467188824869
+          },
+          {
+            "after_moments": 72,
+            "to": "rows",
+            "seconds": 0.10291970800608397,
+            "method": "wire exchanges",
+            "exchanges": 60,
+            "losses_on_exchange": 40,
+            "losses_on_repacking": 0,
+            "max_discarded_weight": 0.3604055495366955
+          }
+        ],
+        "gate_truncations": 0
+      },
+      "origin_wire_order": [
+        12,
+        13,
+        14,
+        15,
+        16,
+        21,
+        22,
+        23,
+        24,
+        25,
+        31,
+        32,
+        33,
+        34,
+        35,
+        39,
+        40,
+        41,
+        42,
+        43
+      ],
+      "evolution_seconds": 0.5901927910745144,
+      "evolution_peak_bytes": 236863488,
+      "peak_through_scoring_bytes": 296927232,
+      "reference_sha256": null,
+      "outputs_scored": 1048576,
+      "score": {
+        "squared_overlap": 3.2634714995482354e-07,
+        "expected_xeb": 0.0009407852680758388,
+        "max_abs_amplitude_error": 0.006202609674065675
+      },
+      "wall_seconds_including_worker_startup": 5.804284916026518
+    },
+    {
+      "method": "factor-refined-native",
+      "qubits": 24,
+      "cap": 32,
+      "gates": 1604,
+      "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+      "moments": 81,
+      "diagnostics": {
+        "gates": 1604,
+        "crossing_gates": 0,
+        "layout_by_window": [
+          "columns",
+          "rows",
+          "rows",
+          "columns",
+          "columns",
+          "rows",
+          "rows",
+          "columns",
+          "columns",
+          "rows",
+          "rows"
+        ],
+        "swap_cap": 32,
+        "conversions": [
+          {
+            "after_moments": 8,
+            "to": "rows",
+            "seconds": 0.05854120897129178,
+            "method": "refined factor projection",
+            "sweep": {
+              "squared_overlap_before": 0.21767136167658063,
+              "squared_overlap_after": 0.21962488227765947,
+              "largest_intermediate_bytes": 1048576,
+              "array_budget_bytes": 1073741824
+            },
+            "retained_cut_masses": [
+              0.7189748545104742,
+              0.22537953060648008,
+              0.7506923399140837
+            ],
+            "cutoff_near_ties": [
+              false,
+              false,
+              false
+            ],
+            "unnormalized_norm_squared": 0.2177802249248325,
+            "factor_svd_tail_norms": [
+              1.3547976725148407e-16,
+              0.0,
+              1.7691595987408174e-16,
+              0.0,
+              1.3916792701482385e-16,
+              0.0
+            ],
+            "ranks": [
+              32,
+              32,
+              32
+            ],
+            "state_tensor_bytes": 2162688
+          },
+          {
+            "after_moments": 24,
+            "to": "columns",
+            "seconds": 0.2623344170860946,
+            "method": "wire exchanges",
+            "exchanges": 90,
+            "losses_on_exchange": 70,
+            "losses_on_repacking": 0,
+            "max_discarded_weight": 0.5171060465123556
+          },
+          {
+            "after_moments": 40,
+            "to": "rows",
+            "seconds": 0.16831624996848404,
+            "method": "wire exchanges",
+            "exchanges": 90,
+            "losses_on_exchange": 70,
+            "losses_on_repacking": 0,
+            "max_discarded_weight": 0.32002904373758334
+          },
+          {
+            "after_moments": 56,
+            "to": "columns",
+            "seconds": 0.26088074990548193,
+            "method": "wire exchanges",
+            "exchanges": 90,
+            "losses_on_exchange": 70,
+            "losses_on_repacking": 0,
+            "max_discarded_weight": 0.42676179944470477
+          },
+          {
+            "after_moments": 72,
+            "to": "rows",
+            "seconds": 0.16834241687320173,
+            "method": "wire exchanges",
+            "exchanges": 90,
+            "losses_on_exchange": 70,
+            "losses_on_repacking": 0,
+            "max_discarded_weight": 0.33622937651066304
+          }
+        ],
+        "gate_truncations": 0
+      },
+      "origin_wire_order": [
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+        38,
+        39,
+        40,
+        41,
+        42,
+        43
+      ],
+      "evolution_seconds": 1.0545802919659764,
+      "evolution_peak_bytes": 238714880,
+      "peak_through_scoring_bytes": 775618560,
+      "reference_sha256": "bc60b98bb46736050347b7178756dc98ef7211e70f8b771531d313edc6f21479",
+      "outputs_scored": 16777216,
+      "score": {
+        "squared_overlap": 7.876120697337628e-08,
+        "expected_xeb": 6.517279514284269e-05,
+        "max_abs_amplitude_error": 0.002511917263670522
+      },
+      "wall_seconds_including_worker_startup": 3.1080001250375062
+    },
+    {
+      "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+      "qubits": 53,
+      "moments": 81,
+      "one_wire_gates": 2833,
+      "two_wire_gates": 430,
+      "kernel": "reduced",
+      "groups_zero_based_q0_first": [
+        [
+          0,
+          1
+        ],
+        [
+          2,
+          3,
+          4,
+          5
+        ],
+        [
+          6,
+          7,
+          8,
+          9,
+          10
+        ],
+        [
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18
+        ],
+        [
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27
+        ],
+        [
+          28,
+          29,
+          30,
+          31,
+          32,
+          33,
+          34,
+          35,
+          36
+        ],
+        [
+          37,
+          38,
+          39,
+          40,
+          41,
+          42,
+          43
+        ],
+        [
+          44,
+          45,
+          46,
+          47,
+          48
+        ],
+        [
+          49,
+          50,
+          51
+        ],
+        [
+          52
+        ]
+      ],
+      "evolution_inter_strip_bond_cap": 32,
+      "readout_inter_strip_bond_cap": 32,
+      "pre_round_strip_storage_bytes": 23892288,
+      "final_strip_storage_bytes": 23892288,
+      "exact_wire_chain_storage_bytes": 56961664,
+      "exact_wire_chain_storage_bound_bytes": 56961664,
+      "source_load_and_evolve_seconds": 12.313002042006701,
+      "final_round_seconds": 9.082956239581108e-06,
+      "wire_chain_expansion_seconds": 0.7753189590293914,
+      "slice_read_and_score_seconds": 6.553608082933351,
+      "published_slice": {
+        "reference_archive_sha256": "b54c6dad4df3573ce635d7254d349d627a300e84c727df00f77d379237447cd1",
+        "reference_git_revision": "0fa882fcece3b0569753df1304594972c4b3ae4a",
+        "open_wires_zero_based_q0_first": [
+          11,
+          12,
+          13,
+          19,
+          20,
+          21,
+          22,
+          23,
+          28,
+          29,
+          30,
+          31,
+          32,
+          37,
+          38,
+          39,
+          40,
+          41,
+          44,
+          45,
+          46
+        ],
+        "other_wires_fixed_to": 0,
+        "configurations_checked": 2097152,
+        "reference_mass": 2.3261502343079096e-10,
+        "approx_mass": 4.2808229227304776e-10,
+        "reference_conditional_self_linear_xeb": 0.9986503478731539,
+        "conditional_expected_linear_xeb": -0.0005916036250833701,
+        "conditional_probability_pearson_r": -0.00027481510463857475,
+        "conditional_squared_state_overlap": 2.474577040022182e-07,
+        "conditional_overlap_real": 0.0003572337578326346,
+        "conditional_overlap_imag": -0.0003461816665668371,
+        "effective_support": 371800.9361054501,
+        "max_conditional_probability": 5.164454516331752e-05,
+        "random_label_xeb_sd": 0.0014865358127530844,
+        "random_label_xeb_sd_units": -0.3979746871941902
+      },
+      "full_distribution_xeb": null,
+      "worker_rss_limit_bytes": 4294967296,
+      "peak_process_rss_through_slice_bytes": 523255808,
+      "python": "3.13.2",
+      "numpy": "2.5.5",
+      "cirq": "1.7.0",
+      "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+      "thread_env": {
+        "VECLIB_MAXIMUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1"
+      },
+      "schedule": "factor-refined-native",
+      "moving_orientation": {
+        "gates": 3263,
+        "crossing_gates": 0,
+        "layout_by_window": [
+          "columns",
+          "rows",
+          "rows",
+          "columns",
+          "columns",
+          "rows",
+          "rows",
+          "columns",
+          "columns",
+          "rows",
+          "rows"
+        ],
+        "swap_cap": 32,
+        "conversions": [
+          {
+            "after_moments": 8,
+            "to": "rows",
+            "seconds": 0.5736976251937449,
+            "method": "refined factor projection",
+            "sweep": {
+              "squared_overlap_before": 0.012002882427754397,
+              "squared_overlap_after": 0.01620505425805679,
+              "largest_intermediate_bytes": 8388608,
+              "array_budget_bytes": 1073741824
+            },
+            "retained_cut_masses": [
+              1.0000000000000004,
+              1.0000000000000009,
+              0.5183164655323854,
+              0.09462903978499372,
+              0.09035822365078586,
+              0.14658510961726107,
+              0.48413704015915937,
+              0.9999999999999992,
+              0.9999999999999989
+            ],
+            "cutoff_near_ties": [
+              false,
+              false,
+              false,
+              false,
+              false,
+              false,
+              false,
+              false,
+              false
+            ],
+            "unnormalized_norm_squared": 0.014116723971173499,
+            "factor_svd_tail_norms": [
+              0.0,
+              0.0,
+              2.0993741809853188e-16,
+              2.794595347455022e-16,
+              9.625133034771012e-16,
+              2.131027484229127e-15,
+              1.3024097465946802e-15,
+              3.220036442309455e-16,
+              0.0,
+              0.0
+            ],
+            "ranks": [
+              4,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              16,
+              2
+            ],
+            "state_tensor_bytes": 23892288
+          },
+          {
+            "after_moments": 24,
+            "to": "columns",
+            "seconds": 2.3762069582007825,
+            "method": "wire exchanges",
+            "exchanges": 680,
+            "losses_on_exchange": 628,
+            "losses_on_repacking": 0,
+            "max_discarded_weight": 0.3786139243071578
+          },
+          {
+            "after_moments": 40,
+            "to": "rows",
+            "seconds": 2.383145709056407,
+            "method": "wire exchanges",
+            "exchanges": 680,
+            "losses_on_exchange": 628,
+            "losses_on_repacking": 0,
+            "max_discarded_weight": 0.23952978495843052
+          },
+          {
+            "after_moments": 56,
+            "to": "columns",
+            "seconds": 2.3660357499029487,
+            "method": "wire exchanges",
+            "exchanges": 680,
+            "losses_on_exchange": 628,
+            "losses_on_repacking": 0,
+            "max_discarded_weight": 0.23479571260981752
+          },
+          {
+            "after_moments": 72,
+            "to": "rows",
+            "seconds": 2.381694250041619,
+            "method": "wire exchanges",
+            "exchanges": 680,
+            "losses_on_exchange": 628,
+            "losses_on_repacking": 0,
+            "max_discarded_weight": 0.2824795112470043
+          }
+        ],
+        "gate_truncations": 0
+      },
+      "sampling": {
+        "status": "disabled",
+        "shots": 0
+      },
+      "independent_sampler_control": {
+        "dense_control_wires": 6,
+        "matched_shots": 8192,
+        "distinct_strings": 64
+      },
+      "peak_process_rss_bytes": 523649024,
+      "wall_seconds_including_worker_startup": 21.13049591705203
+    }
+  ],
+  "direct_baseline": "strip_factor_route.json",
+  "exchange_baselines": [
+    "strip_moving_patch_native.json",
+    "strip_moving_full.json"
+  ]
+}

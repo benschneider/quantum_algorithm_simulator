@@ -18,7 +18,7 @@ Watch the 3D Inspector step through a **53-qubit phase echo**. A gate on q33 lea
 
 Try it under **File → Load Template → Qubit layouts → sycamore echo 53**. Remove the Z on q33 and run it again. [Watch the echo in 2D (29 seconds)](https://benschneider.github.io/quantum_algorithm_simulator/showcase/sycamore-echo-53.mp4) · [Follow a single 1 across the chip (36 seconds)](https://benschneider.github.io/quantum_algorithm_simulator/showcase/sycamore-3d-walkthrough.mp4)
 
-For the **2019 Sycamore random-sampling experiment**, load the 53-qubit template under **Scale experiments**. Follow the published circuit until the budgeted readout turns to **?**. [Checkpoints and experimental data](crates/quantsim_ui/assets/docs/tutorials/template_guide.md#try-the-2019-sycamore-sampling-experiment)
+For the **2019 Sycamore random-sampling experiment**, choose **File → Load Template → Scale experiments → Sycamore random sampling (53 qubits)**. You can step through all 81 layers. At the default 1 MiB budget, all 53 wire probabilities are available through step 14, some through step 42, and unavailable values appear as **?**. [Verified walkthrough](docs/benchmarks/sycamore-sampling/editor-walkthrough.md) · [Checkpoints and experimental data](crates/quantsim_ui/assets/docs/tutorials/template_guide.md#try-the-2019-sycamore-sampling-experiment)
 
 ## Your first experiment
 

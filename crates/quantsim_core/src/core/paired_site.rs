@@ -12,16 +12,22 @@ use std::collections::HashMap;
 
 mod alternating;
 mod batch;
-pub mod workspace;
 #[allow(dead_code)]
 #[path = "../../examples/sycamore_mps/chain.rs"]
 mod chain;
 mod expectations;
+mod purity;
 mod readout;
 mod reverse;
+pub mod workspace;
+pub use purity::PurityEstimate;
 pub use readout::PairedSiteReadout;
 pub(super) mod linear;
+mod linear_order;
 mod sampling;
+mod strip_output;
+pub(in crate::core) mod strip_plan;
+pub(in crate::core) mod strip_replay;
 pub use chain::ColumnMps;
 pub use expectations::{LocalExpectationPlan, LocalPauliAction, LocalPauliTerm, Pauli};
 pub use reverse::{MpsReverseGate, MpsReversePlan};

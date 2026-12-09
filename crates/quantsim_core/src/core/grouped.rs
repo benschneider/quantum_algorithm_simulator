@@ -30,6 +30,7 @@ mod phase;
 pub(in crate::core) mod phase_batch;
 mod phase_layer;
 mod phase_prefix;
+pub(super) use phase_prefix::DENSE_COMPAT_MAX_WIRES;
 mod phase_update;
 pub(super) use phase_update::PhaseKind;
 mod readout;

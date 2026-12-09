@@ -321,7 +321,15 @@ pub(super) fn step_availability(
     let mut peak_bytes = 0;
     let mut complete = true;
     for group in &prefix.groups {
-        match solver::select(circuit, group, budget) {
+        match solver::select(circuit, group, budget).price_inferred_layout(
+            circuit,
+            group,
+            &mut allowance,
+        ) {
+            Solver::Cones(plan) => {
+                peak_bytes = peak_bytes.max(plan.bytes);
+                known += group.wires.len();
+            }
             Solver::Skip(need) => {
                 let cover = cone::recover(circuit, group, budget, &mut allowance, |_, _| Ok(()))?;
                 peak_bytes = peak_bytes.max(cover.bytes);
@@ -416,6 +424,21 @@ fn dense_probabilities(
     Ok(result.final_probabilities)
 }
 
+fn read_cone(
+    circuit: &Circuit,
+    cone: &Group<'_>,
+    outputs: &[usize],
+    workspace: &mut Option<Circuit>,
+    wire_one: &mut [Option<f64>],
+) -> Result<(), String> {
+    let probabilities = dense_probabilities(circuit, cone, workspace)?;
+    let values = wire_marginals(&cone.wires, &probabilities);
+    for &q in outputs {
+        wire_one[q] = Some(values[cone.wires.binary_search(&q).unwrap()]);
+    }
+    Ok(())
+}
+
 fn wire_marginals(wires: &[usize], probabilities: &[f32]) -> Vec<f64> {
     let mut p1 = vec![0.; wires.len()];
     for (index, p) in probabilities.iter().copied().enumerate() {
@@ -486,7 +509,8 @@ pub(super) fn run(
                     .chain(&b.work_wires)
                     .any(|q| wires.binary_search(q).is_ok())
             });
-        let solver = solver::select_for(circuit, group, max_bytes, needs_joint);
+        let solver = solver::select_for(circuit, group, max_bytes, needs_joint)
+            .price_inferred_layout(circuit, group, &mut allowance);
         // Single-wire marginals cannot certify joint events on the same component.
         if needs_joint && !matches!(solver, Solver::Dense(_) | Solver::Product(_)) {
             joint = None;
@@ -494,6 +518,13 @@ pub(super) fn run(
         let mut use_dense = matches!(solver, Solver::Dense(_));
         let mut need = match solver {
             Solver::Skip(bytes) => bytes,
+            Solver::Cones(ref plan) => {
+                for (cone, outputs) in &plan.parts {
+                    read_cone(circuit, cone, outputs, &mut workspace, &mut wire_one)?;
+                    cone_wires += outputs.len();
+                }
+                Some(plan.bytes)
+            }
             Solver::Tableau(bytes) => {
                 let local = component_circuit(circuit, group, &mut workspace)?;
                 let state = local
@@ -543,14 +574,7 @@ pub(super) fn run(
                 group,
                 max_bytes,
                 &mut allowance,
-                |cone, outputs| {
-                    let probabilities = dense_probabilities(circuit, cone, &mut workspace)?;
-                    let values = wire_marginals(&cone.wires, &probabilities);
-                    for &q in outputs {
-                        wire_one[q] = Some(values[cone.wires.binary_search(&q).unwrap()]);
-                    }
-                    Ok(())
-                },
+                |cone, outputs| read_cone(circuit, cone, outputs, &mut workspace, &mut wire_one),
             )?;
             cone_wires += cover.wires;
             if cover.wires == wires.len() {

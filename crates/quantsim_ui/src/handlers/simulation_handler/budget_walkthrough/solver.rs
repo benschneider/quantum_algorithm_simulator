@@ -1,4 +1,4 @@
-use super::{dense_bytes, Circuit, Group};
+use super::{cone, dense_bytes, Circuit, Group};
 use quantsim_core::core::paired_site::workspace::WireMarginalPlan;
 
 use quantsim_core::product_state::ProductComponent;
@@ -7,8 +7,32 @@ pub(super) enum Solver<'a> {
     Dense(u64),
     Tableau(u64),
     Product(ProductComponent<'a>),
+    Cones(cone::Plan<'a>),
     Mps(WireMarginalPlan<'a>, Option<u64>),
     Skip(Option<u64>),
+}
+
+impl<'a> Solver<'a> {
+    pub(super) fn price_inferred_layout(
+        self,
+        circuit: &Circuit,
+        group: &Group<'a>,
+        allowance: &mut cone::Allowance,
+    ) -> Self {
+        if let Self::Mps(ref plan, _) = self {
+            if plan.uses_inferred_order() {
+                if let Some(cones) = cone::complete_below(
+                    circuit,
+                    group,
+                    plan.minimum_workspace_bytes() - 1,
+                    allowance,
+                ) {
+                    return Self::Cones(cones);
+                }
+            }
+        }
+        self
+    }
 }
 
 pub(super) fn select<'a>(circuit: &'a Circuit, group: &'a Group<'_>, budget: u64) -> Solver<'a> {

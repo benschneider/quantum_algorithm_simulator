@@ -1,4 +1,8 @@
-use crate::{messages::Message, QCSimApp};
+use crate::{
+    messages::Message,
+    state::simulation_state::StepAvailability::{Partial, Unavailable},
+    QCSimApp,
+};
 
 #[test]
 fn sycamore_sampling_preserves_calibrated_cycles_and_bounds_the_readout() {
@@ -26,43 +30,55 @@ fn sycamore_sampling_preserves_calibrated_cycles_and_bounds_the_readout() {
         "../../../tests/data/sycamore-53-prefix-marginals.json"
     ))
     .unwrap();
-    let mut max_error = 0.0_f64;
-    for step in 1..=10 {
-        app.handle_message(Message::SelectTimestep(step));
-        assert_eq!(app.state.ui_state.error_message, None);
-        let trace = app.state.simulation_state.walkthrough.as_ref().unwrap();
-        assert_eq!(trace.wire_one.len(), 53);
-        for (q, p) in trace.wire_one.iter().enumerate() {
-            let error = (p.unwrap() - expected[(step - 1) / 2][q]).abs();
-            assert!(error < 5e-6, "step {step}, q{q}, error {error}");
-            max_error = max_error.max(error);
-        }
-    }
-    // Independent complex128 evolution on the source gates in each backward cone.
-    let references: std::collections::BTreeMap<usize, Vec<Option<f64>>> = serde_json::from_str(
+    // Independent complex128 evolution of each backward cone up to 16 wires.
+    let cones: std::collections::BTreeMap<usize, Vec<Option<f64>>> = serde_json::from_str(
         include_str!("../../../tests/data/sycamore-53-cone-marginals.json"),
     )
     .unwrap();
-    for (step, expected) in references {
+    let start = std::time::Instant::now();
+    let mut max_error = 0.0_f64;
+    let mut counts = Vec::new();
+    for step in 0..=81 {
         app.handle_message(Message::SelectTimestep(step));
         assert_eq!(app.state.ui_state.error_message, None);
+        assert_eq!(app.state.ui_state.current_timestep, step);
         let trace = app.state.simulation_state.walkthrough.as_ref().unwrap();
-        assert_eq!(trace.wire_one.len(), expected.len());
+        assert_eq!(trace.wire_one.len(), 53);
+        assert_eq!(trace.budget_bytes, 1 << 20);
         let count = trace.wire_one.iter().flatten().count();
-        assert!(count > 0);
-        if step <= 14 {
-            assert_eq!(count, 53);
-            assert!(trace.required_bytes.unwrap() <= 1 << 20);
+        counts.push(count);
+        let marker = app.state.circuit_state.walkthrough_steps.get(&step);
+        match count {
+            53 => {
+                assert!(marker.is_none(), "step {step}");
+                assert!(trace.required_bytes.unwrap_or(0) <= trace.budget_bytes);
+            }
+            0 => assert_eq!(marker.unwrap().availability, Unavailable, "step {step}"),
+            _ => assert_eq!(marker.unwrap().availability, Partial, "step {step}"),
         }
-        for (q, (reported, reference)) in trace.wire_one.iter().zip(expected).enumerate() {
+        if step <= 14 {
+            assert_eq!(count, 53, "step {step}");
+        } else if step <= 42 {
+            assert!(count > 0, "missing every readout at step {step}");
+        }
+        for (q, reported) in trace.wire_one.iter().enumerate() {
             if let Some(value) = reported {
-                let error = (value - reference.unwrap()).abs();
-                assert!(error < 1e-5, "step {step}, q{q}, error {error}");
+                let reference = match step {
+                    0 => 0.0,
+                    1..=10 => expected[(step - 1) / 2][q],
+                    _ => cones[&step][q].expect("reported wire needs an independent reference"),
+                };
+                let error = (value - reference).abs();
+                let tolerance = if step <= 10 { 5e-6 } else { 1e-5 };
+                assert!(error < tolerance, "step {step}, q{q}, error {error}");
                 max_error = max_error.max(error);
             }
         }
     }
-    eprintln!("Maximum checked wire probability error: {max_error:e}");
+    eprintln!(
+        "Steps 0–81: {:?}; P(1) max error {max_error:e}; counts {counts:?}",
+        start.elapsed()
+    );
     app.handle_message(Message::RunSimulation);
     assert_eq!(app.state.ui_state.error_message, None);
     let trace = app.state.simulation_state.walkthrough.as_ref().unwrap();

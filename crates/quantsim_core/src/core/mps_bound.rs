@@ -1,6 +1,6 @@
 use super::circuit::Circuit;
 use super::compact::gate_parameter;
-use super::types::{Gate, GateMatrix, Operation};
+use super::types::{Gate, GateMatrix, Operation, Param};
 use num_bigint::BigUint;
 use std::collections::{HashMap, HashSet};
 
@@ -253,15 +253,34 @@ fn gate_pair(circuit: &Circuit, op: &Operation) -> Result<Option<([usize; 2], us
 
 /// Log2 of the operator Schmidt rank upper bound for a two-wire gate.
 pub(super) fn log2_gate_rank(op: &Operation) -> usize {
-    if op.matrix.is_none()
-        && matches!(
-            op.id,
-            Gate::CX | Gate::CY | Gate::CZ | Gate::CRz | Gate::CXPow | Gate::CYPow | Gate::CZPow
-        )
-    {
-        1
-    } else {
-        2
+    if let Some(matrix) = op.matrix.as_deref() {
+        // For either wire, group U = sum_ij |i><j| ⊗ B_ij by equal
+        // nonzero blocks. Each distinct block contributes at most one term.
+        // An exact comparison matters here: a tiny exchange still counts.
+        let matrix = matrix.to_dmatrix();
+        if matrix.shape() != (4, 4) {
+            return 2;
+        }
+        let block_count = |stride: usize| {
+            let other = 3 - stride;
+            let blocks: [[_; 4]; 4] = std::array::from_fn(|ij| {
+                std::array::from_fn(|kl| {
+                    matrix[((ij / 2) * stride + (kl / 2) * other,
+                            (ij % 2) * stride + (kl % 2) * other)]
+                })
+            });
+            blocks.iter().enumerate().filter(|(index, block)| {
+                block.iter().any(|v| v.re != 0.0 || v.im != 0.0)
+                    && !blocks[..*index].contains(block)
+            }).count()
+        };
+        return block_count(1).min(block_count(2)).max(1).next_power_of_two().ilog2() as usize;
+    }
+    match (&op.id, op.params.as_slice()) {
+        // With no exchange the registered fSim is diagonal (or the identity).
+        (Gate::FSim, [Param::Scalar(0.0), Param::Scalar(phase)]) => usize::from(*phase != 0.0),
+        (Gate::CX | Gate::CY | Gate::CZ | Gate::CRz | Gate::CXPow | Gate::CYPow | Gate::CZPow, _) => 1,
+        _ => 2,
     }
 }
 
@@ -392,6 +411,34 @@ mod tests {
         assert!(one_site.cut_caps.is_empty());
         assert_eq!(one_site.uniform_cap, BigUint::from(1u8));
         assert_eq!(one_site.tensor_bytes, BigUint::from(64u8));
+    }
+
+    #[test]
+    fn cut_bound_responds_to_gate_coefficients_without_rounding_away_exchanges() {
+        let mut circuit = Circuit::new(8);
+        for (theta, phase, expected) in [(0.0, 0.0, 1u8), (-0.0, 0.7, 2), (1e-10, 0.7, 4)] {
+            let gate = Operation::new(Gate::FSim, vec![1, 2], vec![theta, phase]);
+            circuit.steps = vec![vec![gate.clone()]];
+            assert_eq!(circuit_bound(&circuit).unwrap().uniform_cap, BigUint::from(expected));
+            let matrix = circuit.registry.eval(&gate.id, &gate.params, &gate.qubits).unwrap();
+            // Preserve even the tiny exchange when constructing the sparse fixture.
+            let dense = matrix.to_dmatrix();
+            let mut entries = nalgebra_sparse::CooMatrix::new(4, 4);
+            for (row, column) in (0..4).flat_map(|row| (0..4).map(move |column| (row, column))) {
+                let z = dense[(row, column)];
+                if z != num_complex::Complex32::ZERO {
+                    entries.push(row, column, z);
+                }
+            }
+            let sparse = GateMatrix::LittleEndian(nalgebra_sparse::CsrMatrix::from(&entries));
+            for explicit in [sparse, matrix] {
+                let mut edit = gate.clone();
+                edit.id = Gate::Custom;
+                edit.matrix = Some(Box::new(explicit));
+                circuit.steps = vec![vec![edit]];
+                assert_eq!(circuit_bound(&circuit).unwrap().uniform_cap, BigUint::from(expected));
+            }
+        }
     }
 
     #[test]

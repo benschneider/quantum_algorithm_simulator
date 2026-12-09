@@ -301,8 +301,12 @@ function getArrayI8FromWasm0(ptr, len) {
     ptr = ptr >>> 0;
     return getInt8ArrayMemory0().subarray(ptr / 1, ptr / 1 + len);
 }
-function __wbg_adapter_8(arg0, arg1, arg2) {
-    wasm.closure1048_externref_shim(arg0, arg1, arg2);
+function __wbg_adapter_10(arg0, arg1, arg2) {
+    wasm.closure1074_externref_shim(arg0, arg1, arg2);
+}
+
+function __wbg_adapter_13(arg0, arg1, arg2) {
+    wasm.closure1296_externref_shim(arg0, arg1, arg2);
 }
 
 function takeFromExternrefTable0(idx) {
@@ -310,15 +314,11 @@ function takeFromExternrefTable0(idx) {
     wasm.__externref_table_dealloc(idx);
     return value;
 }
-function __wbg_adapter_13(arg0, arg1) {
+function __wbg_adapter_24(arg0, arg1) {
     const ret = wasm.wasm_bindgen_f4187029c82f2f5d___convert__closures_____invoke___core_37ee0ce0c4cd57d5___result__Result_____wasm_bindgen_f4187029c82f2f5d___JsValue___multivalue_shim(arg0, arg1);
     if (ret[1]) {
         throw takeFromExternrefTable0(ret[0]);
     }
-}
-
-function __wbg_adapter_16(arg0, arg1, arg2) {
-    wasm.closure1270_externref_shim(arg0, arg1, arg2);
 }
 
 const __wbindgen_enum_ResizeObserverBoxOptions = ["border-box", "content-box", "device-pixel-content-box"];
@@ -1667,9 +1667,14 @@ function __wbg_get_imports() {
         const ret = arg0.write(arg1);
         return ret;
     };
-    imports.wbg.__wbindgen_cast_21222ff9c6d7e927 = function(arg0, arg1) {
-        // Cast intrinsic for `Closure(Closure { dtor_idx: 1269, function: Function { arguments: [Externref], shim_idx: 1270, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-        const ret = makeMutClosure(arg0, arg1, 1269, __wbg_adapter_16);
+    imports.wbg.__wbindgen_cast_126397508aff4b10 = function(arg0, arg1) {
+        // Cast intrinsic for `Closure(Closure { dtor_idx: 1295, function: Function { arguments: [Externref], shim_idx: 1296, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+        const ret = makeMutClosure(arg0, arg1, 1295, __wbg_adapter_13);
+        return ret;
+    };
+    imports.wbg.__wbindgen_cast_1625e092bbcb5643 = function(arg0, arg1) {
+        // Cast intrinsic for `Closure(Closure { dtor_idx: 1073, function: Function { arguments: [NamedExternref("Event")], shim_idx: 1074, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+        const ret = makeMutClosure(arg0, arg1, 1073, __wbg_adapter_10);
         return ret;
     };
     imports.wbg.__wbindgen_cast_2241b6af4c4b2941 = function(arg0, arg1) {
@@ -1677,19 +1682,14 @@ function __wbg_get_imports() {
         const ret = getStringFromWasm0(arg0, arg1);
         return ret;
     };
-    imports.wbg.__wbindgen_cast_2e93dbbf05d874f2 = function(arg0, arg1) {
-        // Cast intrinsic for `Closure(Closure { dtor_idx: 1047, function: Function { arguments: [NamedExternref("Array<any>")], shim_idx: 1048, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-        const ret = makeMutClosure(arg0, arg1, 1047, __wbg_adapter_8);
+    imports.wbg.__wbindgen_cast_4fc91b02aef6cd43 = function(arg0, arg1) {
+        // Cast intrinsic for `Closure(Closure { dtor_idx: 1073, function: Function { arguments: [], shim_idx: 1077, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+        const ret = makeMutClosure(arg0, arg1, 1073, __wbg_adapter_24);
         return ret;
     };
-    imports.wbg.__wbindgen_cast_5a68221d426ab312 = function(arg0, arg1) {
-        // Cast intrinsic for `Closure(Closure { dtor_idx: 1047, function: Function { arguments: [NamedExternref("Event")], shim_idx: 1048, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-        const ret = makeMutClosure(arg0, arg1, 1047, __wbg_adapter_8);
-        return ret;
-    };
-    imports.wbg.__wbindgen_cast_65faae37fd09f642 = function(arg0, arg1) {
-        // Cast intrinsic for `Closure(Closure { dtor_idx: 1047, function: Function { arguments: [], shim_idx: 1051, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-        const ret = makeMutClosure(arg0, arg1, 1047, __wbg_adapter_13);
+    imports.wbg.__wbindgen_cast_61b7c713335e5623 = function(arg0, arg1) {
+        // Cast intrinsic for `Closure(Closure { dtor_idx: 1073, function: Function { arguments: [NamedExternref("Array<any>")], shim_idx: 1074, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+        const ret = makeMutClosure(arg0, arg1, 1073, __wbg_adapter_10);
         return ret;
     };
     imports.wbg.__wbindgen_cast_7c316abdc43840a3 = function(arg0, arg1) {

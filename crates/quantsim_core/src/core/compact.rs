@@ -11,7 +11,7 @@ pub use amplitude::{AmplitudeBatch, AmplitudeBatchMethod, AmplitudeReadout, Term
 
 use super::circuit::{Circuit, ValidationError};
 use super::gates::registry::GateRegistry;
-use super::paired_site::{linear, PairLayout, PairPath};
+use super::paired_site::{linear, strip_plan::StripPlan, strip_replay, PairLayout, PairPath};
 pub use super::stabilizer::CliffordDiagonalState;
 use super::stabilizer::{CliffordOperation, DiagonalPlan};
 use super::types::{Gate, Operation, Param};
@@ -238,8 +238,9 @@ pub struct CompactPlan<'a> {
 }
 
 enum PlannedLayout {
+    Strips(StripPlan),
     Bell(PairLayout),
-    Linear(linear::ExecutionBudget),
+    Linear(linear::ExecutionBudget, Option<Vec<usize>>),
 }
 
 /// Storage inputs from the MPS route selected by the planner. Tensor entries
@@ -255,9 +256,15 @@ pub struct MpsStorage {
 impl Circuit {
     /// Classify the requested prefix without evolving it, refining candidate storage costs when needed.
     pub fn plan_compact_prefix(&self, depth: usize) -> Result<CompactPlan<'_>, ValidationError> {
+        self.plan_before_strips(depth)
+            .map(CompactPlan::consider_strips)
+    }
+
+    fn plan_before_strips(&self, depth: usize) -> Result<CompactPlan<'_>, ValidationError> {
         self.validate_compact_input("Grouped")?;
         let mut clifford = true;
         let mut product_possible = true;
+        let mut price_phase_joins = false;
         let mut conditional = false;
         // On zero input the first occupied column of a pair path can only
         // create future Bell controls with H. Each needs a distinct target.
@@ -278,6 +285,9 @@ impl Circuit {
             if paired.is_none() && op.id == Gate::H && op.qubits.len() == 1 && op.params.is_empty()
             {
                 return Ok(());
+            }
+            if !price_phase_joins && op.qubits.len() > 1 {
+                price_phase_joins = DiagonalPlan::coupler_outside_grouped_phase(op);
             }
             if chain.as_mut().is_some_and(|c| !c.accept(op)) {
                 chain = None;
@@ -307,7 +317,8 @@ impl Circuit {
             Ok(())
         })?;
 
-        let paired_layout = if clifford {
+        let native_chain_rejected = chain.is_none();
+        let mut paired_layout = if clifford {
             None
         } else {
             paired
@@ -316,15 +327,24 @@ impl Circuit {
                 .or_else(|| {
                     chain
                         .and_then(|c| c.execution_budget(self, depth))
-                        .map(PlannedLayout::Linear)
+                        .map(|budget| PlannedLayout::Linear(budget, None))
                 })
         };
         let diagonal = if !clifford && paired_layout.is_none() && (!product_possible || conditional)
         {
-            DiagonalPlan::candidate(self, depth)
+            DiagonalPlan::candidate(self, depth, price_phase_joins)
         } else {
             None
         };
+        if paired_layout.is_none()
+            && diagonal.is_none()
+            && !clifford
+            && native_chain_rejected
+            && (!product_possible || conditional)
+        {
+            paired_layout = linear::infer(self, depth)
+                .map(|(budget, order)| PlannedLayout::Linear(budget, Some(order)));
+        }
         let method = if clifford {
             CompactMethod::Stabilizer
         } else if paired_layout.is_some() {
@@ -385,9 +405,10 @@ impl Circuit {
     }
 
     /// Run the selected prefix with an optional byte limit on simultaneous
-    /// grouped dense amplitude buffers during evolution. Other representations,
-    /// readout and scratch use additional memory. An MPS retry also keeps its
-    /// platform ceiling. A budget failure identifies the authored gate.
+    /// grouped dense amplitude buffers. Certified strip replay also checks its
+    /// estimated replay and conversion workspace against this limit. Other
+    /// readouts and process overhead use additional memory. Grouped retries
+    /// retain their platform ceiling and report the first over-budget gate.
     pub fn run_compact_prefix_with_budget(
         &self,
         depth: usize,
@@ -416,26 +437,74 @@ impl Circuit {
 }
 
 impl CompactPlan<'_> {
+    fn consider_strips(mut self) -> Self {
+        // Reserve a graph search for fallbacks where even one dense factor
+        // could reach 4 GiB. Existing compact paths have already been priced.
+        if matches!(
+            self.method,
+            CompactMethod::Grouped | CompactMethod::ProductOrGrouped
+        ) && (28..=64).contains(&self.circuit.num_qubits)
+            && super::grouped::may_form_large_group(self.circuit, self.depth, 28)
+        {
+            if let Some(plan) = StripPlan::infer(self.circuit, self.depth) {
+                self.paired_layout = Some(PlannedLayout::Strips(plan));
+                self.method = CompactMethod::PairedSite;
+            }
+        }
+        self
+    }
+
+    /// Whether a caller that needs both amplitudes and wire marginals should
+    /// also price the phase index. A layout inferred from the interactions
+    /// or a costly suffix join can replace the grouped fallback internally.
+    pub fn consider_monomial_readout(&self) -> bool {
+        if self.method == CompactMethod::Grouped {
+            return true;
+        }
+        let inferred_layout = matches!(
+            self.paired_layout,
+            Some(PlannedLayout::Strips(_) | PlannedLayout::Linear(_, Some(_)))
+        );
+        !self.product_possible
+            && (inferred_layout || self.diagonal.as_ref().is_some_and(|p| p.priced_suffix_join))
+    }
+
+    /// Estimated live bytes for certified strip replay and conversion to the readout MPS.
+    pub fn strip_replay_workspace_bytes(&self) -> Option<u64> {
+        match self.paired_layout.as_ref()? {
+            PlannedLayout::Strips(plan) => Some(plan.workspace_bytes),
+            _ => None,
+        }
+    }
+
     /// Structural bounds for a fixed layout, or the admitted budget for an
     /// observed-rank trial. A trial can briefly exceed its retained-tensor
     /// allowance while it factors a crossing gate and checks the new bond.
     pub fn mps_storage(&self) -> Option<MpsStorage> {
         match self.paired_layout.as_ref()? {
+            PlannedLayout::Strips(plan) => Some(MpsStorage {
+                tensor_entries: plan.output_entries,
+                max_bond: plan.max_output_bond,
+                retry_entries: None,
+            }),
             PlannedLayout::Bell(_) => Some(MpsStorage {
                 // One diagonal edge per neighboring pair of sites gives rank at most two.
                 tensor_entries: self.circuit.num_qubits.div_ceil(2) as u64 * 4 * 2 * 2,
                 max_bond: 2,
                 retry_entries: None,
             }),
-            PlannedLayout::Linear(linear::ExecutionBudget::Static {
-                tensor_entries,
-                max_bond,
-            }) => Some(MpsStorage {
+            PlannedLayout::Linear(
+                linear::ExecutionBudget::Static {
+                    tensor_entries,
+                    max_bond,
+                },
+                _,
+            ) => Some(MpsStorage {
                 tensor_entries: *tensor_entries,
                 max_bond: *max_bond,
                 retry_entries: None,
             }),
-            PlannedLayout::Linear(linear::ExecutionBudget::Observed { max_entries }) => {
+            PlannedLayout::Linear(linear::ExecutionBudget::Observed { max_entries }, _) => {
                 let max_bond = 1 << linear::MAX_BOND_LOG2;
                 let layout_entries =
                     self.circuit.num_qubits.div_ceil(2) as u64 * 4 * (max_bond * max_bond) as u64;
@@ -482,7 +551,12 @@ impl CompactPlan<'_> {
                 Err(e) => product_error = Some(e),
             }
         }
-        if self.paired_layout.is_none() {
+        if self.paired_layout.is_none()
+            || matches!(
+                self.paired_layout,
+                Some(PlannedLayout::Linear(_, Some(_)) | PlannedLayout::Strips(_))
+            )
+        {
             if let Some(state) = product_error
                 .as_ref()
                 .and_then(|e| self.circuit.grouped_phase_prefix(self.depth, e.step))
@@ -497,8 +571,20 @@ impl CompactPlan<'_> {
         }
         let mut grouped_budget = grouped_bytes.map(super::grouped::DenseBudget::caller);
         if let Some(state) = self.paired_layout.and_then(|layout| match layout {
+            PlannedLayout::Strips(plan) => {
+                // A declined replay must not fall through to an unlimited dense allocation.
+                grouped_budget = Some(super::grouped::DenseBudget::for_retry(
+                    grouped_budget,
+                    MAX_GROUPED_RETRY_ENTRIES as u64 * size_of::<num_complex::Complex64>() as u64,
+                ));
+                if grouped_bytes.is_some_and(|limit| plan.workspace_bytes > limit) {
+                    None
+                } else {
+                    strip_replay::run(self.circuit, self.depth, &plan)
+                }
+            }
             PlannedLayout::Bell(p) => p.execute(self.circuit, self.depth),
-            PlannedLayout::Linear(budget) => {
+            PlannedLayout::Linear(budget, order) => {
                 if matches!(budget, linear::ExecutionBudget::Observed { .. }) {
                     grouped_budget = Some(super::grouped::DenseBudget::for_retry(
                         grouped_budget,
@@ -506,7 +592,7 @@ impl CompactPlan<'_> {
                             * size_of::<num_complex::Complex64>() as u64,
                     ));
                 }
-                linear::execute(self.circuit, self.depth, budget)
+                linear::execute(self.circuit, self.depth, budget, order.as_deref())
             }
         }) {
             return Ok(CompactState::PairedSite(state));
@@ -563,8 +649,27 @@ mod tests {
         assert!(shots.contains(&zero) && shots.contains(&ones));
         assert!(shots.iter().all(|s| s == &zero || s == &ones));
         push(&mut circuit, Gate::CX, &[0, 15], &[]);
+        // Closing the ring needs a new site order. Its CNOT clears q15 on
+        // the all-one branch and must retain the relative phase from Rz.
+        let plan = circuit.plan_compact_prefix(18).unwrap();
+        assert!(matches!(
+            plan.paired_layout,
+            Some(PlannedLayout::Linear(_, Some(_)))
+        ));
+        let CompactState::PairedSite(ring) = plan.execute().unwrap() else {
+            panic!("expected reordered MPS");
+        };
+        assert!((ring.amplitude_wide(&zero).unwrap() - a).norm() < 1e-12);
+        assert!((ring.amplitude_wide(&0x7fffu32.into()).unwrap() - b).norm() < 1e-12);
+        // Six distinct neighbors cannot all be in this site's three-site window.
+        for q in 2..=5 {
+            push(&mut circuit, Gate::CX, &[0, q], &[]);
+        }
         assert_ne!(
-            circuit.plan_compact_prefix(18).unwrap().method(),
+            circuit
+                .plan_compact_prefix(circuit.steps.len())
+                .unwrap()
+                .method(),
             CompactMethod::PairedSite
         );
     }
@@ -731,7 +836,8 @@ mod tests {
         assert!(matches!(
             plan.paired_layout,
             Some(PlannedLayout::Linear(
-                linear::ExecutionBudget::Observed { .. }
+                linear::ExecutionBudget::Observed { .. },
+                None
             ))
         ));
         // The eighth Bell factor needs 64 bytes beside seven other live

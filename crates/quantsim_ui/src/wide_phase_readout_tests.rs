@@ -147,6 +147,23 @@ fn wide_phase_editor_matches_complex_amplitudes_and_wire_marginals_through_inter
 }
 
 #[test]
+fn inferred_routes_preserve_seeded_phase_register_readout() {
+    use crate::state::simulation_state::SimulationState;
+
+    let mut app = editor(&[]);
+    // The 39-step prefix admits an inferred chain, and the 59-step prefix a
+    // Clifford tableau with a diagonal suffix. Both already have a phase index.
+    for step in [39, 59] {
+        let index = app.state.circuit_state.circuit.monomial_readout_prefix(step).unwrap();
+        let expected = SimulationState::from_monomial(index).compact_samples.unwrap();
+        app.handle_message(Message::SelectTimestep(step));
+        let actual = app.state.simulation_state.compact_samples.as_ref().unwrap();
+        assert_eq!(actual.rows, expected.rows, "step {step}");
+        assert_eq!(actual.distinct, expected.distinct, "step {step}");
+    }
+}
+
+#[test]
 fn wide_phase_walkthrough_reports_every_wire_at_every_step_with_one_mib() {
     let mut app = editor(&[0]);
     app.handle_message(Message::SetWalkthroughBudgetBytes(Some(MIB)));
@@ -161,7 +178,12 @@ fn wide_phase_walkthrough_reports_every_wire_at_every_step_with_one_mib() {
         let trace = app.state.simulation_state.walkthrough.as_ref().unwrap();
         assert_eq!(trace.wire_one.len(), WIRES);
         assert_eq!(trace.first_skipped_step, None, "step {step}");
-        assert!(trace.required_bytes.unwrap() <= MIB);
+        assert!(
+            trace.required_bytes.unwrap() <= MIB,
+            "step {step}, peak {:?}, known wires {}",
+            trace.required_bytes,
+            trace.wire_one.iter().flatten().count()
+        );
         assert!(!app
             .state
             .circuit_state

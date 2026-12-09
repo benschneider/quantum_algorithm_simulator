@@ -209,7 +209,8 @@ fn wide_run_bytes(circuit: &Circuit) -> WideBufferEstimate {
             // several matrices of up to (four physical states × bond)² entries.
             let pair_entries = (4 * bounds.max_bond as u128).pow(2);
             let tensors = 2 * u128::from(bounds.tensor_entries);
-            let mps = (tensors + 8 * pair_entries) * COMPLEX64 + wires as u128 * 256;
+            let mps = ((tensors + 8 * pair_entries) * COMPLEX64 + wires as u128 * 256)
+                .max(u128::from(plan.strip_replay_workspace_bytes().unwrap_or(0)));
             if let Some(limit) = bounds.retry_entries {
                 replay_factor_limit_mib = Some((limit as u64 * COMPLEX64 as u64) >> 20);
                 mps.max(grouped_bytes(circuit, limit as u128))
@@ -525,11 +526,23 @@ mod tests {
         circuit
             .steps
             .push((1..79).step_by(2).map(|i| phase(i, i + 1)).collect());
-        // Break the paired-site layout and terminal diagonal suffix.
+        // Closing the chain breaks numerical adjacency, but the graph is a ring.
         circuit
             .steps
             .push(vec![Operation::new(Gate::CX, vec![0, 79], vec![])]);
+        let plan = circuit.plan_compact_prefix(circuit.steps.len()).unwrap();
+        assert_eq!(plan.method(), CompactMethod::PairedSite);
         state.circuit_state.circuit = circuit;
+        assert!(estimated_peak_bytes(&state).unwrap() < 1024 * 1024);
+
+        // Six neighbors cannot fit a two-wire site and its two adjacent sites.
+        let circuit = &mut state.circuit_state.circuit;
+        for other in [4, 8, 12, 16] {
+            circuit.steps.push(vec![Operation::new(
+                Gate::FSim, vec![0, other], vec![0.3, 0.4],
+            )]);
+        }
+        assert_eq!(circuit.plan_compact_prefix(circuit.steps.len()).unwrap().method(), CompactMethod::Grouped);
         assert_eq!(estimated_peak_bytes(&state), Some(u64::MAX));
     }
 

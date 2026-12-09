@@ -1,4 +1,5 @@
 //! Costed, uncapped two-wire-site MPS for gates on one or two neighboring sites.
+pub(in crate::core) use super::linear_order::{infer, interaction_orders};
 use super::{Circuit, ColumnMps, Complex64, DMatrix, Gate, Operation, PairedSiteState, QubitPrep};
 use crate::core::{
     gates::registry::GateRegistry,
@@ -98,6 +99,10 @@ impl<'a> LinearChain<'a> {
 
     /// The compact visitor already checked bounds, custom matrices and timestep conflicts.
     pub(in crate::core) fn accept(&mut self, op: &Operation) -> bool {
+        self.accept_mapped(op, |q| q)
+    }
+
+    pub(super) fn accept_mapped(&mut self, op: &Operation, position: impl Fn(u32) -> u32) -> bool {
         // Fast paths avoid a registry lookup for common fixed or physical rotations.
         match (&op.id, op.qubits.as_slice(), op.params.as_slice()) {
             (Gate::H, [_], []) => return true,
@@ -117,9 +122,12 @@ impl<'a> LinearChain<'a> {
         }
         let (a, b) = match *op.qubits.as_slice() {
             [_] => return true,
-            [a, b] if (a / 2).abs_diff(b / 2) <= 1 => (a, b),
+            [a, b] => (position(a), position(b)),
             _ => return false,
         };
+        if (a / 2).abs_diff(b / 2) > 1 {
+            return false;
+        }
         self.groups.observe(a, b, op.id == Gate::SWAP);
         if a / 2 == b / 2 || self.bounded_entries.is_none() {
             return true;
@@ -169,7 +177,7 @@ impl<'a> LinearChain<'a> {
         Some(budget)
     }
 
-    fn budget(&self) -> Option<ExecutionBudget> {
+    pub(super) fn budget(&self) -> Option<ExecutionBudget> {
         let dense = 1_u64
             .checked_shl(self.groups.largest.min(64) as u32)
             .unwrap_or(u64::MAX);
@@ -204,7 +212,7 @@ pub(super) fn leg(wire: usize) -> usize {
 // Registry coefficients use ascending physical wire order (lower wire first).
 // Restore unitarity after widening the registry's f32 coefficients. The polar
 // Newton step removes first-order roundoff in U†U, preserving the MPS gauge.
-fn gate_matrix(op: &Operation, registry: &GateRegistry) -> Option<DMatrix<Complex64>> {
+pub(super) fn gate_matrix(op: &Operation, registry: &GateRegistry) -> Option<DMatrix<Complex64>> {
     let GateMatrix::BigEndian(matrix) = registry.eval(&op.id, &op.params, &op.qubits)? else {
         return None;
     };
@@ -252,17 +260,26 @@ pub(in crate::core) fn execute(
     circuit: &Circuit,
     depth: usize,
     budget: ExecutionBudget,
+    order: Option<&[usize]>,
 ) -> Option<PairedSiteState> {
+    let physical = |pos: usize| order.and_then(|w| w.get(pos)).copied().unwrap_or(pos);
+    let positions = order.map(|wires| {
+        let mut pos = vec![0; wires.len()];
+        for (i, &q) in wires.iter().enumerate() {
+            pos[q] = i;
+        }
+        pos
+    });
     let sites = (0..circuit.num_qubits.div_ceil(2))
-        .map(|i| [2 * i + i % 2, 2 * i + (1 - i % 2)])
+        .map(|i| [physical(2 * i + i % 2), physical(2 * i + (1 - i % 2))])
         .collect();
     let mut entries = 4 * circuit.num_qubits.div_ceil(2);
     let state = evolve(
         circuit.num_qubits,
-        circuit.initial_preps.iter().copied(),
+        (0..circuit.num_qubits).map(|i| circuit.initial_preps.get(physical(i)).copied().flatten()),
         circuit.steps.iter().take(depth).flatten(),
         &circuit.registry,
-        |q| q as usize,
+        |q| positions.as_ref().map_or(q as usize, |p| p[q as usize]),
         |state, site, leg, gate| budget.apply_leg(state, &mut entries, site, leg, gate),
     )?;
     Some(PairedSiteState {
@@ -277,7 +294,7 @@ pub(in crate::core) fn execute(
 }
 
 // Borrow the authored gates for both the full chain and a selected subsystem.
-// A sorted subsystem preserves the registry's physical operand ordering.
+// The gate registry works in physical wire order even when the sites are permuted.
 pub(super) fn evolve<'a>(
     width: usize,
     preparations: impl Iterator<Item = Option<QubitPrep>>,
@@ -362,7 +379,8 @@ pub(super) fn evolve<'a>(
             Gate::CXPow | Gate::CYPow if angle % 2. == 0. => continue,
             _ => {
                 evaluated = gate_matrix(op, registry)?;
-                if flip_order {
+                let permuted = (wire < other) != (op.qubits[0] < op.qubits[1]);
+                if flip_order ^ permuted {
                     evaluated.swap_rows(1, 2);
                     evaluated.swap_columns(1, 2);
                 }
@@ -529,6 +547,7 @@ mod tests {
             ExecutionBudget::Observed {
                 max_entries: usize::MAX,
             },
+            None,
         )
         .unwrap();
         let reference = circuit.run_grouped_prefix(depth).unwrap();

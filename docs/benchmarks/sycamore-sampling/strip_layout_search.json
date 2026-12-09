@@ -1,0 +1,1054 @@
+{
+  "cap": 32,
+  "max_site": 8,
+  "payload_limit": 67108864,
+  "addresses_per_grid": 256,
+  "runs": [
+    {
+      "bridges": 1,
+      "edit": "base",
+      "wire_permutation_seed": 0,
+      "plan_seconds": 0.030372041976079345,
+      "routes": {
+        "row oracle": {
+          "seconds": 0.0034495829604566097,
+          "retained_bytes": 65536,
+          "max_scaled_error": 3.3325189318763902e-15,
+          "max_bond": 2
+        },
+        "column oracle": {
+          "seconds": 0.08151012496091425,
+          "retained_bytes": 3178496,
+          "max_scaled_error": 1.6999106163083162e-14,
+          "max_bond": 32
+        },
+        "inferred": {
+          "seconds": 0.004475457826629281,
+          "retained_bytes": 16640,
+          "max_scaled_error": 4.9800185822809245e-15,
+          "max_bond": 4
+        }
+      },
+      "selected_groups": [
+        [
+          4,
+          5,
+          6,
+          7
+        ],
+        [
+          2,
+          3
+        ],
+        [
+          0,
+          1
+        ],
+        [
+          8,
+          13,
+          14,
+          15
+        ],
+        [
+          9,
+          10,
+          11,
+          12
+        ],
+        [
+          16,
+          17
+        ],
+        [
+          18,
+          19,
+          20,
+          21,
+          22,
+          23
+        ],
+        [
+          24,
+          25,
+          26
+        ],
+        [
+          27,
+          28,
+          29,
+          30
+        ],
+        [
+          31,
+          32,
+          33,
+          34,
+          35
+        ],
+        [
+          36,
+          37,
+          38,
+          39
+        ]
+      ],
+      "payload_bound_bytes": 16640,
+      "peak_rss_bytes": 203849728,
+      "wall_seconds_including_worker_startup": 1.5860137499403208
+    },
+    {
+      "bridges": 1,
+      "edit": "base",
+      "wire_permutation_seed": 311,
+      "plan_seconds": 0.0328362500295043,
+      "routes": {
+        "row oracle": {
+          "seconds": 0.0033249580301344395,
+          "retained_bytes": 65536,
+          "max_scaled_error": 3.3325189318763902e-15,
+          "max_bond": 2
+        },
+        "column oracle": {
+          "seconds": 0.13597737485542893,
+          "retained_bytes": 3178496,
+          "max_scaled_error": 1.6999106163083162e-14,
+          "max_bond": 32
+        },
+        "inferred": {
+          "seconds": 0.004366499837487936,
+          "retained_bytes": 16640,
+          "max_scaled_error": 4.605753226070494e-15,
+          "max_bond": 4
+        }
+      },
+      "selected_groups": [
+        [
+          39,
+          38,
+          37,
+          36
+        ],
+        [
+          33,
+          34,
+          32,
+          31,
+          35
+        ],
+        [
+          27,
+          29,
+          30,
+          28
+        ],
+        [
+          24,
+          26,
+          25
+        ],
+        [
+          23,
+          18,
+          21,
+          22,
+          19,
+          20
+        ],
+        [
+          16,
+          17
+        ],
+        [
+          11,
+          12,
+          9,
+          10
+        ],
+        [
+          15,
+          14,
+          13,
+          8
+        ],
+        [
+          1,
+          0
+        ],
+        [
+          2,
+          3
+        ],
+        [
+          6,
+          7,
+          5,
+          4
+        ]
+      ],
+      "payload_bound_bytes": 16640,
+      "peak_rss_bytes": 205766656,
+      "wall_seconds_including_worker_startup": 2.1018228749744594
+    },
+    {
+      "bridges": 3,
+      "edit": "phase",
+      "wire_permutation_seed": 0,
+      "plan_seconds": 0.025758041068911552,
+      "routes": {
+        "row oracle": {
+          "seconds": 0.018443833803758025,
+          "retained_bytes": 851968,
+          "max_scaled_error": 1.1787667484822164e-14,
+          "max_bond": 8
+        },
+        "column oracle": {
+          "seconds": 0.08256716700270772,
+          "retained_bytes": 3178496,
+          "max_scaled_error": 1.7576622315085988e-14,
+          "max_bond": 32
+        },
+        "inferred": {
+          "seconds": 0.01273329183459282,
+          "retained_bytes": 590848,
+          "max_scaled_error": 8.62265274246159e-15,
+          "max_bond": 8
+        }
+      },
+      "selected_groups": [
+        [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        [
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        [
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23
+        ],
+        [
+          16,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29
+        ],
+        [
+          30,
+          31,
+          32,
+          33,
+          34,
+          35
+        ],
+        [
+          36,
+          37,
+          38,
+          39
+        ]
+      ],
+      "payload_bound_bytes": 590848,
+      "peak_rss_bytes": 204767232,
+      "wall_seconds_including_worker_startup": 1.7340347501449287
+    },
+    {
+      "bridges": 3,
+      "edit": "phase",
+      "wire_permutation_seed": 311,
+      "plan_seconds": 0.037059583934023976,
+      "routes": {
+        "row oracle": {
+          "seconds": 0.035851042019203305,
+          "retained_bytes": 851968,
+          "max_scaled_error": 1.1787667484822164e-14,
+          "max_bond": 8
+        },
+        "column oracle": {
+          "seconds": 0.10493675014004111,
+          "retained_bytes": 3178496,
+          "max_scaled_error": 1.7576622315085988e-14,
+          "max_bond": 32
+        },
+        "inferred": {
+          "seconds": 0.013461709022521973,
+          "retained_bytes": 590848,
+          "max_scaled_error": 8.648345192941084e-15,
+          "max_bond": 8
+        }
+      },
+      "selected_groups": [
+        [
+          39,
+          38,
+          37,
+          36
+        ],
+        [
+          33,
+          34,
+          30,
+          32,
+          31,
+          35
+        ],
+        [
+          27,
+          29,
+          24,
+          26,
+          16,
+          28,
+          25
+        ],
+        [
+          23,
+          18,
+          21,
+          22,
+          17,
+          19,
+          20
+        ],
+        [
+          15,
+          11,
+          14,
+          12,
+          9,
+          13,
+          8,
+          10
+        ],
+        [
+          6,
+          2,
+          3,
+          1,
+          7,
+          5,
+          0,
+          4
+        ]
+      ],
+      "payload_bound_bytes": 590848,
+      "peak_rss_bytes": 206028800,
+      "wall_seconds_including_worker_startup": 2.0529677919112146
+    },
+    {
+      "bridges": 5,
+      "edit": "base",
+      "wire_permutation_seed": 0,
+      "plan_seconds": 0.03193566692061722,
+      "routes": {
+        "row oracle": {
+          "seconds": 0.7051361668854952,
+          "retained_bytes": 12845056,
+          "max_scaled_error": 2.5403554982822284e-14,
+          "max_bond": 32
+        },
+        "column oracle": {
+          "seconds": 0.08689670800231397,
+          "retained_bytes": 3178496,
+          "max_scaled_error": 1.982175659740176e-14,
+          "max_bond": 32
+        },
+        "inferred": {
+          "seconds": 0.08729429193772376,
+          "retained_bytes": 3146240,
+          "max_scaled_error": 2.0021295497970923e-14,
+          "max_bond": 32
+        }
+      },
+      "selected_groups": [
+        [
+          0,
+          8
+        ],
+        [
+          1,
+          9,
+          16,
+          17,
+          24,
+          25,
+          32,
+          33
+        ],
+        [
+          2,
+          10,
+          18,
+          26,
+          34
+        ],
+        [
+          3,
+          11,
+          19,
+          27,
+          35
+        ],
+        [
+          4,
+          12,
+          20,
+          28,
+          36
+        ],
+        [
+          5,
+          13,
+          21,
+          29,
+          37
+        ],
+        [
+          6,
+          7,
+          14,
+          15,
+          22,
+          23,
+          30,
+          38
+        ],
+        [
+          31,
+          39
+        ]
+      ],
+      "payload_bound_bytes": 3146240,
+      "peak_rss_bytes": 263815168,
+      "wall_seconds_including_worker_startup": 2.76506029185839
+    },
+    {
+      "bridges": 5,
+      "edit": "base",
+      "wire_permutation_seed": 311,
+      "plan_seconds": 0.015674541937187314,
+      "routes": {
+        "row oracle": {
+          "seconds": 0.574019166175276,
+          "retained_bytes": 12845056,
+          "max_scaled_error": 2.5403554982822284e-14,
+          "max_bond": 32
+        },
+        "column oracle": {
+          "seconds": 0.08207020908594131,
+          "retained_bytes": 3178496,
+          "max_scaled_error": 1.982175659740176e-14,
+          "max_bond": 32
+        },
+        "inferred": {
+          "seconds": 0.08248820807784796,
+          "retained_bytes": 3146240,
+          "max_scaled_error": 1.544168172689409e-14,
+          "max_bond": 32
+        }
+      },
+      "selected_groups": [
+        [
+          8,
+          0
+        ],
+        [
+          33,
+          24,
+          16,
+          32,
+          9,
+          25,
+          17,
+          1
+        ],
+        [
+          2,
+          34,
+          18,
+          26,
+          10
+        ],
+        [
+          3,
+          11,
+          27,
+          19,
+          35
+        ],
+        [
+          36,
+          12,
+          28,
+          20,
+          4
+        ],
+        [
+          37,
+          29,
+          21,
+          13,
+          5
+        ],
+        [
+          6,
+          15,
+          38,
+          23,
+          30,
+          14,
+          22,
+          7
+        ],
+        [
+          39,
+          31
+        ]
+      ],
+      "payload_bound_bytes": 3146240,
+      "peak_rss_bytes": 272334848,
+      "wall_seconds_including_worker_startup": 2.2421581659000367
+    },
+    {
+      "bridges": 5,
+      "edit": "fsim",
+      "wire_permutation_seed": 0,
+      "plan_seconds": 0.01505320891737938,
+      "routes": {
+        "row oracle": {
+          "seconds": 0.5839960421435535,
+          "retained_bytes": 12845056,
+          "max_scaled_error": 1.7044364297306064e-14,
+          "max_bond": 32
+        },
+        "column oracle": null,
+        "inferred": {
+          "seconds": 0.19302229094319046,
+          "retained_bytes": 8519680,
+          "max_scaled_error": 1.6823542526448973e-14,
+          "max_bond": 32
+        }
+      },
+      "selected_groups": [
+        [
+          0,
+          1,
+          2,
+          8,
+          9,
+          16,
+          17,
+          24
+        ],
+        [
+          3,
+          10,
+          11,
+          18,
+          25,
+          26,
+          32,
+          33
+        ],
+        [
+          4,
+          5,
+          12,
+          19,
+          20,
+          27,
+          34,
+          35
+        ],
+        [
+          6,
+          7,
+          13,
+          14,
+          21,
+          28,
+          29,
+          36
+        ],
+        [
+          15,
+          22,
+          23,
+          30,
+          31,
+          37,
+          38,
+          39
+        ]
+      ],
+      "payload_bound_bytes": 8519680,
+      "peak_rss_bytes": 276103168,
+      "wall_seconds_including_worker_startup": 2.2344054158311337
+    },
+    {
+      "bridges": 5,
+      "edit": "fsim",
+      "wire_permutation_seed": 311,
+      "plan_seconds": 0.01570724998600781,
+      "routes": {
+        "row oracle": {
+          "seconds": 0.5926665409933776,
+          "retained_bytes": 12845056,
+          "max_scaled_error": 1.7044364297306064e-14,
+          "max_bond": 32
+        },
+        "column oracle": null,
+        "inferred": {
+          "seconds": 0.19899033312685788,
+          "retained_bytes": 8519680,
+          "max_scaled_error": 1.9686242453912787e-14,
+          "max_bond": 32
+        }
+      },
+      "selected_groups": [
+        [
+          2,
+          24,
+          16,
+          9,
+          17,
+          1,
+          8,
+          0
+        ],
+        [
+          3,
+          33,
+          11,
+          18,
+          26,
+          32,
+          25,
+          10
+        ],
+        [
+          27,
+          34,
+          12,
+          19,
+          20,
+          5,
+          4,
+          35
+        ],
+        [
+          6,
+          29,
+          21,
+          14,
+          36,
+          28,
+          13,
+          7
+        ],
+        [
+          15,
+          39,
+          38,
+          37,
+          23,
+          30,
+          22,
+          31
+        ]
+      ],
+      "payload_bound_bytes": 8519680,
+      "peak_rss_bytes": 276021248,
+      "wall_seconds_including_worker_startup": 2.231219541048631
+    },
+    {
+      "bridges": 3,
+      "edit": "rewire",
+      "wire_permutation_seed": 0,
+      "plan_seconds": 0.021889875177294016,
+      "routes": {
+        "row oracle": {
+          "seconds": 0.017183500109240413,
+          "retained_bytes": 851968,
+          "max_scaled_error": 1.2379360112333174e-14,
+          "max_bond": 8
+        },
+        "column oracle": null,
+        "inferred": {
+          "seconds": 0.013439375208690763,
+          "retained_bytes": 574592,
+          "max_scaled_error": 6.8869631860794295e-15,
+          "max_bond": 8
+        }
+      },
+      "selected_groups": [
+        [
+          1,
+          2
+        ],
+        [
+          0,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        [
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        [
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23
+        ],
+        [
+          16,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29
+        ],
+        [
+          30,
+          31,
+          32,
+          33,
+          34,
+          35
+        ],
+        [
+          36,
+          37,
+          38,
+          39
+        ]
+      ],
+      "payload_bound_bytes": 574592,
+      "peak_rss_bytes": 198426624,
+      "wall_seconds_including_worker_startup": 1.4720320410560817
+    },
+    {
+      "bridges": 3,
+      "edit": "rewire",
+      "wire_permutation_seed": 311,
+      "plan_seconds": 0.02489237510599196,
+      "routes": {
+        "row oracle": {
+          "seconds": 0.017396708019077778,
+          "retained_bytes": 851968,
+          "max_scaled_error": 1.2379360112333174e-14,
+          "max_bond": 8
+        },
+        "column oracle": null,
+        "inferred": {
+          "seconds": 0.01344983302988112,
+          "retained_bytes": 574592,
+          "max_scaled_error": 7.527443105585587e-15,
+          "max_bond": 8
+        }
+      },
+      "selected_groups": [
+        [
+          39,
+          38,
+          37,
+          36
+        ],
+        [
+          33,
+          34,
+          30,
+          32,
+          31,
+          35
+        ],
+        [
+          27,
+          29,
+          24,
+          26,
+          16,
+          28,
+          25
+        ],
+        [
+          23,
+          18,
+          21,
+          22,
+          17,
+          19,
+          20
+        ],
+        [
+          15,
+          11,
+          14,
+          12,
+          9,
+          13,
+          8,
+          10
+        ],
+        [
+          6,
+          3,
+          7,
+          5,
+          0,
+          4
+        ],
+        [
+          2,
+          1
+        ]
+      ],
+      "payload_bound_bytes": 574592,
+      "peak_rss_bytes": 200851456,
+      "wall_seconds_including_worker_startup": 1.476748334011063
+    },
+    {
+      "bridges": 3,
+      "edit": "chord",
+      "wire_permutation_seed": 0,
+      "plan_seconds": 0.023061665939167142,
+      "routes": {
+        "row oracle": null,
+        "column oracle": null,
+        "inferred": {
+          "seconds": 0.05879537505097687,
+          "retained_bytes": 1213440,
+          "max_scaled_error": 1.284804366062817e-14,
+          "max_bond": 16
+        }
+      },
+      "selected_groups": [
+        [
+          32,
+          33,
+          34
+        ],
+        [
+          24,
+          25,
+          35,
+          36
+        ],
+        [
+          16,
+          26,
+          27,
+          28,
+          37
+        ],
+        [
+          17,
+          18,
+          29,
+          30,
+          31,
+          38,
+          39
+        ],
+        [
+          0,
+          8,
+          9,
+          19,
+          20,
+          21
+        ],
+        [
+          1,
+          2,
+          3,
+          10,
+          11,
+          12,
+          22
+        ],
+        [
+          4,
+          13,
+          14,
+          15,
+          23
+        ],
+        [
+          5,
+          6,
+          7
+        ]
+      ],
+      "payload_bound_bytes": 1213440,
+      "peak_rss_bytes": 202342400,
+      "wall_seconds_including_worker_startup": 1.5215958750341088
+    },
+    {
+      "bridges": 3,
+      "edit": "chord",
+      "wire_permutation_seed": 311,
+      "plan_seconds": 0.022738499799743295,
+      "routes": {
+        "row oracle": null,
+        "column oracle": null,
+        "inferred": {
+          "seconds": 0.08977120881900191,
+          "retained_bytes": 1213440,
+          "max_scaled_error": 1.3129296772578307e-14,
+          "max_bond": 16
+        }
+      },
+      "selected_groups": [
+        [
+          6,
+          7,
+          5
+        ],
+        [
+          15,
+          23,
+          14,
+          13,
+          4
+        ],
+        [
+          2,
+          3,
+          11,
+          22,
+          12,
+          1,
+          10
+        ],
+        [
+          21,
+          9,
+          19,
+          20,
+          8,
+          0
+        ],
+        [
+          39,
+          38,
+          29,
+          18,
+          30,
+          17,
+          31
+        ],
+        [
+          37,
+          27,
+          26,
+          16,
+          28
+        ],
+        [
+          24,
+          36,
+          25,
+          35
+        ],
+        [
+          33,
+          34,
+          32
+        ]
+      ],
+      "payload_bound_bytes": 1213440,
+      "peak_rss_bytes": 200015872,
+      "wall_seconds_including_worker_startup": 2.1126612920779735
+    }
+  ],
+  "sycamore": [
+    {
+      "depth": 8,
+      "seconds": 0.03219245816580951,
+      "inferred": [
+        4,
+        5,
+        4,
+        4,
+        4,
+        5,
+        6,
+        4,
+        5,
+        6,
+        2,
+        3,
+        1
+      ],
+      "bounds": [
+        4,
+        1,
+        4,
+        1,
+        4,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "reference": {
+        "addresses": 256,
+        "max_scaled_error": 1.320372144714677e-14,
+        "retain_bytes": 11232
+      }
+    },
+    {
+      "depth": 24,
+      "seconds": 0.02457179198972881,
+      "inferred": null,
+      "bounds": null,
+      "reference": null
+    },
+    {
+      "depth": 81,
+      "seconds": 0.04487304203212261,
+      "inferred": null,
+      "bounds": null,
+      "reference": null
+    }
+  ]
+}

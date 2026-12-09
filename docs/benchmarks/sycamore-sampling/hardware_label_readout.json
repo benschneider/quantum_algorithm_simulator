@@ -1,0 +1,57 @@
+{
+  "runs": [
+    {
+      "method": "frozen-million",
+      "label_count": 3000000,
+      "orientations": [
+        {
+          "leftmost_label_wire": 0,
+          "mean_scaled_ideal_probability": 1.001909702711986,
+          "mean_scaled_model_probability": 1.075280728224439,
+          "scaled_covariance": 0.004668810830999126,
+          "pearson_r": 0.00011519234380071933
+        },
+        {
+          "leftmost_label_wire": 52,
+          "mean_scaled_ideal_probability": 1.001909702711986,
+          "mean_scaled_model_probability": 0.9754312839272876,
+          "scaled_covariance": -0.008327003245920728,
+          "pearson_r": -0.0002756820420144643
+        }
+      ],
+      "readout_seconds": 18.916682292008772,
+      "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+      "archive_sha256": "a86a21773498402ab8594476a0b220e3d29ad1a9e1a68d10fc269cd41eaa5e2c",
+      "peak_bytes": 413155328,
+      "unrestricted_model_xeb": null,
+      "wall_seconds_including_worker_startup": 35.95187795907259
+    },
+    {
+      "method": "sequential-native",
+      "label_count": 3000000,
+      "orientations": [
+        {
+          "leftmost_label_wire": 0,
+          "mean_scaled_ideal_probability": 1.001909702711986,
+          "mean_scaled_model_probability": 1.0553906171423528,
+          "scaled_covariance": 0.003988023407742958,
+          "pearson_r": 0.0008201275494341857
+        },
+        {
+          "leftmost_label_wire": 52,
+          "mean_scaled_ideal_probability": 1.001909702711986,
+          "mean_scaled_model_probability": 1.022888989578274,
+          "scaled_covariance": -0.0019528494361205073,
+          "pearson_r": -0.00041711144468763026
+        }
+      ],
+      "readout_seconds": 20.039422624977306,
+      "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+      "archive_sha256": "a86a21773498402ab8594476a0b220e3d29ad1a9e1a68d10fc269cd41eaa5e2c",
+      "peak_bytes": 3358146560,
+      "unrestricted_model_xeb": null,
+      "wall_seconds_including_worker_startup": 65.61683229194023
+    }
+  ],
+  "scope": "Probability correlation across published hardware labels in both possible bit orders."
+}

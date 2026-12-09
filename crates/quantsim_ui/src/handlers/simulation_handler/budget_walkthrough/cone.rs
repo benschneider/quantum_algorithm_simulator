@@ -8,8 +8,10 @@ use super::{dense_bytes, Circuit, Group};
 pub(super) struct Allowance {
     execution: Limits,
     estimate: Limits,
+    candidates: Limits,
 }
 
+#[derive(Clone, Copy)]
 struct Limits {
     operands: usize,
     visits: usize,
@@ -33,14 +35,68 @@ pub(super) struct Coverage {
     pub completion_bytes: Option<u64>,
 }
 
+pub(super) struct Plan<'a> {
+    pub parts: Vec<(Group<'a>, Vec<usize>)>,
+    pub bytes: u64,
+}
+
+// A new interaction layout can make a whole-group MPS possible where cheap
+// complete cones previously sufficed. Price the cones before evolving either.
+pub(super) fn complete_below<'a>(
+    circuit: &Circuit,
+    group: &Group<'a>,
+    ceiling: u64,
+    allowance: &mut Allowance,
+) -> Option<Plan<'a>> {
+    let start = Limits {
+        operands: allowance
+            .execution
+            .operands
+            .min(allowance.candidates.operands),
+        visits: allowance.execution.visits.min(allowance.candidates.visits),
+        amplitude_visits: allowance
+            .execution
+            .amplitude_visits
+            .min(allowance.candidates.amplitude_visits),
+    };
+    let mut remaining = start;
+    let mut parts = Vec::new();
+    let coverage = visit(circuit, group, ceiling, &mut remaining, |cone, outputs| {
+        parts.push((cone, outputs.to_vec()));
+        Ok(())
+    })
+    .ok()?;
+    // Failed searches spend their own bounded allowance so they cannot
+    // consume the existing fallback allowance for unrelated components.
+    let complete = coverage.wires == group.wires.len();
+    let account = if complete {
+        &mut allowance.execution
+    } else {
+        &mut allowance.candidates
+    };
+    account.operands -= start.operands - remaining.operands;
+    account.visits -= start.visits - remaining.visits;
+    account.amplitude_visits -= start.amplitude_visits - remaining.amplitude_visits;
+    complete.then_some(Plan {
+        parts,
+        bytes: coverage.bytes,
+    })
+}
+
 pub(super) fn recover(
     circuit: &Circuit,
     group: &Group<'_>,
     budget: u64,
     allowance: &mut Allowance,
-    accept: impl FnMut(&Group<'_>, &[usize]) -> Result<(), String>,
+    mut accept: impl FnMut(&Group<'_>, &[usize]) -> Result<(), String>,
 ) -> Result<Coverage, String> {
-    let mut cover = visit(circuit, group, budget, &mut allowance.execution, accept)?;
+    let mut cover = visit(
+        circuit,
+        group,
+        budget,
+        &mut allowance.execution,
+        |cone, outputs| accept(&cone, outputs),
+    )?;
     if cover.wires < group.wires.len() {
         // Quote a budget that admits every cone using the same work-bounded
         // planner. No quantum states are constructed for this estimate.
@@ -61,12 +117,12 @@ pub(super) fn recover(
     Ok(cover)
 }
 
-fn visit(
+fn visit<'a>(
     circuit: &Circuit,
-    group: &Group<'_>,
+    group: &Group<'a>,
     budget: u64,
     allowance: &mut Limits,
-    mut accept: impl FnMut(&Group<'_>, &[usize]) -> Result<(), String>,
+    mut accept: impl FnMut(Group<'a>, &[usize]) -> Result<(), String>,
 ) -> Result<Coverage, String> {
     let mut coverage = Coverage::default();
     if circuit.initial_state.is_some()
@@ -160,7 +216,7 @@ fn visit(
             wires: wires.iter().map(|&q| group.wires[q]).collect(),
             ops: events.iter().map(|&i| group.ops[i]).collect(),
         };
-        accept(&cone, &outputs)?;
+        accept(cone, &outputs)?;
         coverage.wires += outputs.len();
         coverage.bytes = coverage.bytes.max(bytes);
     }

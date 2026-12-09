@@ -358,7 +358,7 @@ impl Circuit {
                 return Ok(batch);
             }
         }
-        let plan = self.plan_compact_prefix(depth);
+        let plan = self.plan_before_strips(depth);
         if matches!(
             plan.as_ref().map(|p| p.method()),
             Ok(CompactMethod::Grouped | CompactMethod::ProductOrGrouped)
@@ -413,7 +413,7 @@ impl Circuit {
                 return Ok(batch);
             }
         }
-        let readout = self.prepare_amplitude_source(remap, plan)?;
+        let readout = self.prepare_amplitude_source(remap, plan.map(CompactPlan::consider_strips))?;
         let method = if matches!(readout.source, AmplitudeSource::Dense(_)) {
             AmplitudeBatchMethod::Dense
         } else {
