@@ -1,7 +1,7 @@
 // crates/qcsim-egui/src/components/initial_state_editor.rs
 
 use crate::messages::Message;
-use crate::state::{AppState, CircuitState, InitialStateEditorState};
+use crate::state::{AppState, CircuitState};
 use egui::{Align, Button, Color32, Layout, RichText, Window};
 use nalgebra::Complex;
 
@@ -20,8 +20,9 @@ pub fn initial_state_editor(state: &mut AppState, ctx: &egui::Context) -> Option
     let mut message = None;
 
     if state.ui_state.show_initial_state_editor {
+        let mut open = true;
         Window::new("Set Initial State")
-            .open(&mut state.ui_state.show_initial_state_editor)
+            .open(&mut open)
             .collapsible(false)
             .resizable(true)
             .scroll(true)
@@ -30,13 +31,6 @@ pub fn initial_state_editor(state: &mut AppState, ctx: &egui::Context) -> Option
                     ui.label("Set each input wire in the JSON tab using initial_preps. Values are Zero, One, Plus, or Minus, starting with q0.");
                     return;
                 }
-                // Check if the number of qubits has changed
-                if state.initial_state_editor_state.num_qubits != state.circuit_state.num_qubits {
-                    // If so, create a new state with the correct number of qubits
-                    state.initial_state_editor_state =
-                        InitialStateEditorState::new(state.circuit_state.num_qubits);
-                }
-
                 ui.vertical_centered(|ui| {
                     ui.label(
                         RichText::new("Enter amplitudes whose squared magnitudes sum to 1.")
@@ -133,6 +127,9 @@ pub fn initial_state_editor(state: &mut AppState, ctx: &egui::Context) -> Option
                     });
                 });
             });
+        if !open {
+            message = Some(Message::ToggleInitialStateEditor);
+        }
     }
     message
 }

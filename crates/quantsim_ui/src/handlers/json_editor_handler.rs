@@ -40,8 +40,10 @@ pub(super) fn load_circuit_json(state: &mut AppState, json: String) {
     circuit_state.reversible_traces.clear();
     circuit_state.num_qubits = circuit_state.circuit.num_qubits;
     circuit_state.num_timesteps = circuit_state.circuit.steps.len();
-    state.initial_state_editor_state =
-        InitialStateEditorState::from_circuit(&circuit_state.circuit);
+    state.initial_state_editor_state = InitialStateEditorState::from_circuit(
+        &circuit_state.circuit,
+        state.ui_state.show_initial_state_editor,
+    );
     state.simulation_state = Default::default();
 
     let ui = &mut state.ui_state;

@@ -68,7 +68,7 @@ impl AppState {
             circuit_state,
             ui_state: Default::default(),
             simulation_state: Default::default(),
-            initial_state_editor_state: InitialStateEditorState::new(num_qubits),
+            initial_state_editor_state: InitialStateEditorState::closed(num_qubits),
             custom_gate_editor_state: CustomGateEditorState::new(),
             template_circuits: templates,
         }

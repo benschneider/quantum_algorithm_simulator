@@ -1,6 +1,6 @@
 use crate::{
     messages::Message,
-    state::{AppState, CircuitState},
+    state::{AppState, CircuitState, InitialStateEditorState},
 };
 
 pub fn handle_initial_state_editor_message(
@@ -10,13 +10,7 @@ pub fn handle_initial_state_editor_message(
 ) {
     match message {
         Message::ToggleInitialStateEditor => {
-            state.ui_state.show_initial_state_editor = !state.ui_state.show_initial_state_editor;
-            if state.ui_state.show_initial_state_editor {
-                state.initial_state_editor_state =
-                    crate::state::InitialStateEditorState::from_circuit(
-                        &state.circuit_state.circuit,
-                    );
-            }
+            set_editor_open(state, !state.ui_state.show_initial_state_editor);
         }
         Message::ApplyInitialStateFromEditor(state_vector) => {
             let Some(expected_len) =
@@ -42,15 +36,13 @@ pub fn handle_initial_state_editor_message(
                     state_vector.len()
                 );
             }
-            state.ui_state.show_initial_state_editor = false;
+            set_editor_open(state, false);
         }
         Message::ResetInitialState => {
             if state.circuit_state.circuit.initial_state.take().is_some() {
                 state.simulation_state = Default::default();
             }
-            state.initial_state_editor_state =
-                crate::state::InitialStateEditorState::new(state.circuit_state.circuit.num_qubits);
-            state.ui_state.show_initial_state_editor = false;
+            set_editor_open(state, false);
         }
         Message::InitialStateEditorPageChanged(page_number) => {
             state
@@ -65,4 +57,10 @@ pub fn handle_initial_state_editor_message(
         }
         _ => {}
     }
+}
+
+fn set_editor_open(state: &mut AppState, open: bool) {
+    state.ui_state.show_initial_state_editor = open;
+    state.initial_state_editor_state =
+        InitialStateEditorState::from_circuit(&state.circuit_state.circuit, open);
 }

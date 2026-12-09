@@ -229,7 +229,10 @@ fn show_memory_estimate(ui: &mut egui::Ui, state: &mut AppState, messages: &mut 
                     ui.data_mut(|data| data.insert_persisted(id, warning_mib));
                 }
             });
-            ui.label("This threshold warns about estimated memory for the full run. Enable Budgeted walkthrough to set a limit on wire calculations and see step markers.");
+            if let Some(count) = crate::state::CircuitState::dense_amplitude_count(state.circuit_state.num_qubits) {
+                ui.label(format!("Full Run includes all {count} basis amplitudes and the Results buffers."));
+            }
+            ui.label("Budgeted walkthrough limits workspace per group and marks steps with missing wire probabilities.");
             ui.separator();
             let mut limit = state.ui_state.grouped_buffer_limit_mib;
             let mut enabled = limit.is_some();

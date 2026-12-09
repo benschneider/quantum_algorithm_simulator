@@ -161,9 +161,7 @@ impl QuadraticPhase {
 }
 
 impl PhaseIndex {
-    /// Recognize a uniform H preparation and complete columns of T, S, Z, T†, CX and signed quarter-turn controlled phases.
-    /// Returns the exclusive end of the indexed prefix. Examines only selected steps.
-    pub fn prefix(c: &Circuit, step_count: usize) -> Option<(Self, usize)> {
+    fn columns(c: &Circuit, step_count: usize) -> Option<std::ops::Range<usize>> {
         let n = c.num_qubits;
         let steps = &c.steps[..step_count.min(c.steps.len())];
         if !(1..=21).contains(&n)
@@ -227,6 +225,43 @@ impl PhaseIndex {
         if end == start && end < steps.len() {
             return None;
         }
+        Some(start..end)
+    }
+
+    /// Upper estimate of index construction and lookup storage for a completely
+    /// indexed editor run. Excludes the materialized amplitudes and readout.
+    /// Uses the execution recognizer without building any lookup tables.
+    pub fn full_workspace_bytes(c: &Circuit, step_count: usize) -> Option<u64> {
+        let steps = step_count.min(c.steps.len());
+        let columns = Self::columns(c, steps)?;
+        if columns.end != steps {
+            return None;
+        }
+        let mut terms = 0u64;
+        for op in c.steps[columns].iter().flatten() {
+            terms += match op.id {
+                Gate::CX => 0,
+                // A controlled phase expands into three linear parities.
+                Gate::CZPow => 3,
+                _ => 1,
+            };
+        }
+        let group = size_of::<PhaseGroup>() + c.num_qubits.div_ceil(8) * size_of::<[u64; 256]>();
+        // Allow for both growing term lists and their reallocation during construction.
+        Some(
+            size_of::<Self>() as u64
+                + 4 * c.num_qubits as u64
+                + 64 * terms
+                + terms.div_ceil(64) * group as u64,
+        )
+    }
+
+    /// Recognize a uniform H preparation and complete columns of T, S, Z, T†, CX and signed quarter-turn controlled phases.
+    /// Returns the exclusive end of the indexed prefix. Examines only selected steps.
+    pub fn prefix(c: &Circuit, step_count: usize) -> Option<(Self, usize)> {
+        let std::ops::Range { start, end } = Self::columns(c, step_count)?;
+        let steps = &c.steps;
+        let n = c.num_qubits;
         let mut wires: Vec<_> = (0..n).map(|q| 1u32 << q).collect();
         let mut linear = Vec::new();
         let mut pairs = Vec::new();

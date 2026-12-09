@@ -3,7 +3,7 @@ use super::simulation_state::{
 };
 use super::{AppState, CircuitState};
 use nalgebra::Complex;
-use quantsim_core::circuit::Circuit;
+use quantsim_core::circuit::{Circuit, PhaseIndex};
 use quantsim_core::core::compact::CompactMethod;
 use quantsim_core::stabilizer::StabilizerState;
 use quantsim_core::types::{GateMatrix, Operation};
@@ -87,9 +87,17 @@ fn estimate(state: &AppState, cached_wide_buffers: Option<WideBufferEstimate>) -
         return Some(bytes.min(SATURATED) as u64);
     }
 
-    // The dense readout can list every outcome. Allow for both old and new
-    // storage while its index vector grows.
     let outcomes = u128::from(1u64.checked_shl(circuit.num_qubits.try_into().ok()?)?);
+    if let Some(workspace) = PhaseIndex::full_workspace_bytes(circuit, circuit.steps.len()) {
+        // This solver materializes a uniform state. The Results panel lists every
+        // address and reuses its previous index allocation whenever it fits.
+        bytes += u128::from(workspace) + outcomes * (AMPLITUDE + size_of::<f32>() as u128);
+        if outcomes > readout.populated_indices.capacity() as u128 {
+            bytes += outcomes * INDEX;
+        }
+        return Some(bytes.min(SATURATED) as u64);
+    }
+    // Allow for dense kernel scratch as well as the full editor readout on other routes.
     bytes += outcomes * (AMPLITUDE + size_of::<f32>() as u128 + 2 * INDEX);
     if circuit.initial_state.is_none() {
         // A wire preparation can synthesize up to two single-qubit gates.
@@ -263,6 +271,55 @@ mod tests {
         app.handle_message(Message::RunSimulation);
         let rerun = estimated_peak_bytes(&app.state).unwrap();
         assert!(rerun >= 56 * mib && rerun >= first + 16 * mib);
+    }
+
+    #[test]
+    fn full_phase_readout_counts_dense_outputs_and_reuses_the_results_index() {
+        let mut app = QCSimApp::default();
+        let mut circuit = Circuit::new(20);
+        for (gate, params) in [(Gate::H, vec![]), (Gate::ZPow, vec![0.25])] {
+            circuit.steps.push(
+                (0..20)
+                    .map(|q| Operation::new(gate.clone(), vec![q], params.clone()))
+                    .collect(),
+            );
+        }
+        for q in 0..19 {
+            circuit
+                .steps
+                .push(vec![Operation::new(Gate::CX, vec![q, q + 1], vec![])]);
+        }
+        app.handle_message(Message::UpdateCircuitFromJson(
+            serde_json::json!({"num_qubits":20, "steps":circuit.steps}).to_string(),
+        ));
+        let outcomes = 1 << 20;
+        let output_bytes = outcomes * (AMPLITUDE + size_of::<f32>() as u128 + INDEX);
+        for retained_amplitudes in [0, outcomes * AMPLITUDE] {
+            let peak = u128::from(displayed_peak_bytes(&mut app.state).unwrap());
+            assert!(
+                (output_bytes..output_bytes + 128 * 1024).contains(&(peak - retained_amplitudes))
+            );
+            app.handle_message(Message::RunSimulation);
+            let readout = &app.state.simulation_state;
+            assert_eq!(readout.populated_indices.len() as u128, outcomes);
+            assert!(readout
+                .wire_one_probabilities
+                .iter()
+                .all(|p| (p - 0.5).abs() < 1e-6));
+        }
+        app.state
+            .circuit_state
+            .circuit
+            .steps
+            .push(vec![Operation::new(Gate::H, vec![3], vec![])]);
+        assert_eq!(
+            PhaseIndex::full_workspace_bytes(&app.state.circuit_state.circuit, usize::MAX),
+            None
+        );
+        assert!(
+            u128::from(displayed_peak_bytes(&mut app.state).unwrap())
+                > output_bytes + outcomes * AMPLITUDE
+        );
     }
 
     #[test]

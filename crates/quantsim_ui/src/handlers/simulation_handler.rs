@@ -236,6 +236,14 @@ fn simulate(
         .final_state_vector
         .ok_or("No state vector was produced.")?;
     let state = QuantumState::from_evolved_vector(circuit.num_qubits, state_vector)?;
+    // A fully indexed prefix has uniform magnitude. At editor widths every
+    // address exceeds the display threshold, so the exact list size is known.
+    let outcomes = state.state_vector.len();
+    if readout.populated_indices.capacity() < outcomes
+        && quantsim_core::circuit::PhaseIndex::full_workspace_bytes(circuit, step_count).is_some()
+    {
+        readout.populated_indices.reserve_exact(outcomes - readout.populated_indices.len());
+    }
     readout.set_readout(state, &result.final_probabilities, reset_page);
     Ok(())
 }

@@ -42,16 +42,18 @@ pub(super) fn select_for<'a>(
     {
         return Solver::Tableau(bytes);
     }
-    if let Some(bytes) = dense_fit {
-        return Solver::Dense(bytes);
-    }
     let need = super::next_workspace(super::next_workspace(dense, product_need), tableau);
     if let Some(plan) = WireMarginalPlan::new(circuit, &group.wires, &group.ops) {
+        // When both solvers fit, compare the complete MPS bound. Its
+        // startup cost alone does not bound growth during evolution.
+        if let Some(bytes) = dense_fit.filter(|&bytes| bytes <= plan.workspace_bytes()) {
+            return Solver::Dense(bytes);
+        }
         let start = plan.minimum_workspace_bytes();
         if start <= budget {
             return Solver::Mps(plan, need);
         }
         return Solver::Skip(super::next_workspace(need, Some(start)));
     }
-    Solver::Skip(need)
+    dense_fit.map_or(Solver::Skip(need), Solver::Dense)
 }

@@ -79,8 +79,6 @@ pub fn handle_circuit_controls_message(
                 return;
             }
             resize_steps(state, num_timesteps);
-            state.initial_state_editor_state =
-                InitialStateEditorState::from_circuit(&state.circuit_state.circuit);
         }
         _ => {}
     }
@@ -135,9 +133,10 @@ fn resize_wires(state: &mut AppState, count: usize) -> bool {
         state.ui_state.current_timestep = 0;
         state.ui_state.error_message = None;
         state.ui_state.layout_draft = None;
-        if count > CircuitState::MAX_DENSE_QUBITS {
-            state.initial_state_editor_state = InitialStateEditorState::new(count);
-        }
+        state.initial_state_editor_state = InitialStateEditorState::from_circuit(
+            &state.circuit_state.circuit,
+            state.ui_state.show_initial_state_editor,
+        );
         state.ui_state.selected_layout_wire = state
             .ui_state
             .selected_layout_wire

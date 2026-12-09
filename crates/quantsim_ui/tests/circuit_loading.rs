@@ -54,6 +54,11 @@ fn template_replaces_the_json_draft_and_previous_results() {
     let mut app = QCSimApp::default();
     let json = r#"{"num_qubits":1,"steps":[[]],"initial_state":[[0,0],[1,0]]}"#;
     app.handle_message(Message::UpdateCircuitFromJson(json.into()));
+    assert_eq!(
+        app.state.initial_state_editor_state.state_vector.capacity(),
+        0
+    );
+    app.handle_message(Message::ToggleInitialStateEditor);
     assert_eq!(app.state.initial_state_editor_state.state_vector[1].re, 1.0);
     app.handle_message(Message::RunSimulation);
 
@@ -67,6 +72,50 @@ fn template_replaces_the_json_draft_and_previous_results() {
     assert!(app.state.simulation_state.quantum_state.is_none());
     assert_eq!(app.state.initial_state_editor_state.state_vector.len(), 4);
     assert_eq!(app.state.initial_state_editor_state.state_vector[0].re, 1.0);
+}
+
+#[test]
+fn initial_state_draft_is_allocated_only_while_editing() {
+    let mut app = QCSimApp::default();
+    app.handle_message(Message::ChangeQubits(20));
+    assert_eq!(
+        app.state.initial_state_editor_state.state_vector.capacity(),
+        0
+    );
+
+    app.handle_message(Message::ToggleInitialStateEditor);
+    assert_eq!(
+        app.state.initial_state_editor_state.state_vector.len(),
+        1 << 20
+    );
+    app.handle_message(Message::ChangeQubits(1));
+    let input = &mut app.state.initial_state_editor_state.state_vector;
+    assert_eq!(input.len(), 2);
+    input.swap(0, 1);
+    app.handle_message(Message::ToggleInitialStateEditor);
+    assert_eq!(
+        app.state.initial_state_editor_state.state_vector.capacity(),
+        0
+    );
+    app.handle_message(Message::ToggleInitialStateEditor);
+    assert_eq!(app.state.initial_state_editor_state.state_vector[0].re, 1.0);
+
+    app.handle_message(Message::ApplyInitialStateFromEditor(vec![
+        0.0.into(),
+        1.0.into(),
+    ]));
+    assert_eq!(
+        app.state.initial_state_editor_state.state_vector.capacity(),
+        0
+    );
+    app.handle_message(Message::ToggleInitialStateEditor);
+    assert_eq!(app.state.initial_state_editor_state.state_vector[1].re, 1.0);
+    app.handle_message(Message::ResetInitialState);
+    assert_eq!(
+        app.state.initial_state_editor_state.state_vector.capacity(),
+        0
+    );
+    assert!(app.state.circuit_state.circuit.initial_state.is_none());
 }
 
 #[test]

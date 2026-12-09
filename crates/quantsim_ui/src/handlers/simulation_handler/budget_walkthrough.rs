@@ -442,6 +442,7 @@ pub(super) fn run(
         if needs_joint && !matches!(solver, Solver::Dense(_) | Solver::Product(_)) {
             joint = None;
         }
+        let mut use_dense = matches!(solver, Solver::Dense(_));
         let mut need = match solver {
             Solver::Skip(bytes) => bytes,
             Solver::Tableau(bytes) => {
@@ -472,6 +473,12 @@ pub(super) fn run(
                     }
                     Some(peak)
                 }
+                Err(_) if dense_bytes(wires.len()).is_some_and(|bytes| bytes <= max_bytes) => {
+                    // A fitting dense group can still supply all marginals if
+                    // the preferred compact evolution cannot finish.
+                    use_dense = true;
+                    dense_bytes(wires.len())
+                }
                 Err(WireMarginalError::Budget { required_bytes }) => {
                     next_workspace(Some(required_bytes), fallback_bytes)
                 }
@@ -481,7 +488,7 @@ pub(super) fn run(
             },
             Solver::Dense(bytes) => Some(bytes),
         };
-        if !matches!(solver, Solver::Dense(_)) && wire_one[wires[0]].is_none() {
+        if !use_dense && wire_one[wires[0]].is_none() {
             let cover = cone::recover(
                 circuit,
                 group,
@@ -509,7 +516,7 @@ pub(super) fn run(
             }
         }
         required_bytes = required_bytes.zip(need).map(|(a, b)| a.max(b));
-        if !matches!(solver, Solver::Dense(_)) {
+        if !use_dense {
             continue;
         }
         let probabilities = dense_probabilities(circuit, group, &mut workspace)?;
@@ -555,6 +562,84 @@ mod tests {
 
     fn gate(id: Gate, wires: &[u32]) -> Operation {
         Operation::new(id, wires.to_vec(), vec![])
+    }
+
+    fn phased_cnot_chain(wires: usize, rounds: usize) -> Circuit {
+        let mut circuit = Circuit::new(wires);
+        let wires = wires as u32;
+        circuit
+            .steps
+            .push((0..wires).map(|q| gate(Gate::H, &[q])).collect());
+        circuit.steps.push(
+            (0..wires)
+                .map(|q| Operation::new(Gate::ZPow, vec![q], vec![0.25]))
+                .collect(),
+        );
+        for _ in 0..rounds {
+            for q in 0..wires - 1 {
+                circuit.steps.push(vec![gate(Gate::CX, &[q, q + 1])]);
+            }
+        }
+        circuit
+    }
+
+    #[test]
+    fn phased_chain_uses_the_cheaper_mps_bound_across_readout_budgets() {
+        let mut circuit = phased_cnot_chain(20, 1);
+        let steps = circuit.steps.len();
+        let dense = dense_bytes(20).unwrap();
+        let prefix = plan_prefix(&circuit, steps, dense).unwrap();
+        let group = &prefix.groups[0];
+        let Solver::Mps(plan, _) = solver::select(&circuit, group, dense) else {
+            panic!("marginals fit in a smaller MPS workspace");
+        };
+        let bound = plan.workspace_bytes();
+        assert!(bound < 32 * 1024);
+        assert!(matches!(
+            solver::select_for(&circuit, group, dense, true),
+            Solver::Dense(_)
+        ));
+
+        for budget in [bound, 1024 * 1024, dense] {
+            let preview = step_availability(&circuit, steps, budget).unwrap();
+            assert!(preview.complete && preview.marker.is_none());
+            assert_eq!(preview.peak_bytes, bound);
+            let readout = run(&circuit, steps, budget, None).unwrap().0;
+            assert_eq!(readout.mps_wires, 20);
+            assert!(readout.required_bytes.unwrap() <= bound);
+            // Diagonal phases preserve the uniform basis probabilities, and
+            // CNOT only permutes them.
+            assert!(readout
+                .wire_one
+                .iter()
+                .all(|p| (p.unwrap() - 0.5).abs() < 1e-12));
+        }
+        let small = run(&circuit, steps, 1024, None).unwrap().0;
+        assert_eq!(small.cone_wires, 4);
+        assert_eq!(small.wire_one.iter().flatten().count(), 4);
+
+        // One final H reveals the phase on the last input. Conditional on
+        // q18, CNOT either swapped or preserved the two complex amplitudes.
+        circuit.steps.push(vec![gate(Gate::H, &[19])]);
+        let readout = run(&circuit, steps + 1, dense, None).unwrap().0;
+        let expected = (1. - std::f64::consts::FRAC_1_SQRT_2) / 2.;
+        assert!((readout.wire_one[19].unwrap() - expected).abs() < 1e-12);
+    }
+
+    #[test]
+    fn dense_stays_preferred_when_only_the_mps_startup_is_cheaper() {
+        let circuit = phased_cnot_chain(12, 4);
+        let dense = dense_bytes(12).unwrap();
+        let prefix = plan_prefix(&circuit, circuit.steps.len(), dense).unwrap();
+        let group = &prefix.groups[0];
+        let Solver::Mps(plan, _) = solver::select(&circuit, group, dense - 1) else {
+            panic!("a smaller budget admits a bounded MPS trial");
+        };
+        assert!(plan.minimum_workspace_bytes() < dense && plan.workspace_bytes() > dense);
+        assert!(matches!(
+            solver::select(&circuit, group, dense),
+            Solver::Dense(_)
+        ));
     }
 
     #[test]
