@@ -63,9 +63,13 @@ Saving moves the drawing and preserves the gate order, wire identities and physi
 
 If you measure all three qubits in a circuit, you get three bits. Eight different strings are possible, from `000` to `111`. Each extra qubit doubles the number of possible strings. The circuit determines which ones occur and how likely they are.
 
-Try **Scale experiments → bell 256** under **File → Load Template**. Only the first and last qubits form a Bell pair. The other 254 stay at zero. The simulator can store that pattern compactly. A much smaller circuit can need more memory if its gates create a state that requires a long list of amplitudes to describe.
+**Surprised that a wide circuit just ran on your laptop?** Sometimes a few rules describe all its possible outcomes. Quantsim can use those rules to answer the measurement you asked for.
 
-**Est. simulation RAM** beside **Run** estimates the major simulation buffers. Process memory also includes the application and allocator. Click it to set your own warning threshold. You can still run above it. [What the qubit counts mean, with measured examples](docs/benchmarks/README.md#what-the-qubit-counts-mean)
+Try **Scale experiments → bell 256** under **File → Load Template**. Only the first and last qubits form a Bell pair. The other 254 stay at zero. The simulator can store that pattern compactly. The shallow **1,000-qubit Ising chain** also has a small readout because each spin’s measurement depends on only a few neighbors. [Ising walkthrough](docs/benchmarks/qasmbench-ising-1000-walkthrough.md)
+
+**Est. simulation RAM** beside **Run** follows the planner’s choice for the full circuit. It includes working storage and Results buffers. For example, a grouped state holds one amplitude table per interacting group, while a phase index stores instructions for calculating the amplitudes you view. A solver that may retry gets an allowance for that retry. The browser, interface and allocator also use memory. Open the menu to set a warning threshold or a walkthrough budget. [What the qubit counts mean, with measured examples](docs/benchmarks/README.md#what-the-qubit-counts-mean)
+
+For a memory stress test, try the **32-qubit butterfly scrambler**. By step 10 the gates connect both halves, and the walkthrough estimates 128 GiB for its dense calculation. The 152-wire phase example below fits a 1 MiB walkthrough budget because its phases have a compact description. [Scrambler walkthrough](crates/quantsim_ui/assets/docs/tutorials/template_guide.md#find-the-first-unreadable-step-in-a-scrambler)
 
 ## How the simulator does the work
 
@@ -75,6 +79,7 @@ A general way to simulate a circuit is to keep one amplitude for every possible 
 |---|---|---|
 | Independent groups | The **bell 256** template | Only two wires share the Bell pair. The other 254 can each be described on their own, so the simulator can avoid building one enormous list. |
 | Stabilizer rules | Wide circuits made from gates such as H, S and CX | A short set of rules describes which measurements agree and how gates change the state. Updating those rules can track even strongly entangled qubits exactly. |
+| On-demand amplitudes | A circuit that prepares a superposition and then changes phases | A phase gate can change an amplitude while leaving its probability alone. The editor can keep those phase changes and work out the amplitudes you scroll to or plot. A final Hadamard can turn the stored phases into a visible probability change. [152-wire example](docs/benchmarks/README.md#two-final-hadamards-on-152-wires) |
 | Matrix product states (MPS) | Chains of interacting neighbors | The chain is stored in pieces. Each link carries the information shared across that cut. When a small link suffices at every cut, the whole state takes much less memory. |
 | Local calculations and reuse | The 64-qubit energy benchmark below | To find one contribution to the energy, trace back which gates could affect it. Nearby contributions can share work, and a backward pass can find how the energy changes with many gate angles at once. |
 

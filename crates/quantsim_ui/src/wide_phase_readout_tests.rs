@@ -6,13 +6,13 @@ const FIXTURE: &str = include_str!("../tests/data/phase-register-152.json");
 const WIRES: usize = 152;
 const MIB: u64 = 1 << 20;
 
-fn editor(extra_h: bool) -> QCSimApp {
+fn editor(final_h_wires: &[usize]) -> QCSimApp {
     let mut input: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
-    if extra_h {
+    for &wire in final_h_wires {
         input["steps"]
             .as_array_mut()
             .unwrap()
-            .push(serde_json::json!([{"id":"H","qubits":[0]}]));
+            .push(serde_json::json!([{"id":"H","qubits":[wire]}]));
     }
     let mut app = QCSimApp::default();
     app.handle_message(Message::UpdateCircuitFromJson(input.to_string()));
@@ -20,7 +20,7 @@ fn editor(extra_h: bool) -> QCSimApp {
     assert_eq!(app.state.circuit_state.circuit.num_qubits, WIRES);
     assert_eq!(
         app.state.circuit_state.circuit.steps.len(),
-        64 + usize::from(extra_h)
+        64 + final_h_wires.len()
     );
     app.handle_message(Message::SetGroupedBufferLimit(Some(1)));
     app
@@ -98,7 +98,7 @@ fn wide_phase_editor_matches_complex_amplitudes_and_wire_marginals_through_inter
     let cases = addresses();
     let mut worst_scaled_error = 0.0_f64;
     for extra_h in [false, true] {
-        let mut app = editor(extra_h);
+        let mut app = editor(if extra_h { &[0] } else { &[] });
         let depth = app.state.circuit_state.circuit.steps.len();
         let estimate = app.state.estimated_run_buffer_bytes().unwrap();
         assert!(
@@ -148,7 +148,7 @@ fn wide_phase_editor_matches_complex_amplitudes_and_wire_marginals_through_inter
 
 #[test]
 fn wide_phase_walkthrough_reports_every_wire_at_every_step_with_one_mib() {
-    let mut app = editor(true);
+    let mut app = editor(&[0]);
     app.handle_message(Message::SetWalkthroughBudgetBytes(Some(MIB)));
     let mut worst_error = 0.0_f64;
     for step in 0..=65 {
@@ -217,7 +217,7 @@ fn every_reachable_phase_class_has_a_matching_full_run_amplitude() {
     }
     for extra_h in [false, true] {
         let depth = 64 + usize::from(extra_h);
-        let mut app = editor(extra_h);
+        let mut app = editor(if extra_h { &[0] } else { &[] });
         app.handle_message(Message::RunSimulation);
         assert_eq!(app.state.ui_state.error_message, None);
         let readout = &app.state.simulation_state;
@@ -243,5 +243,120 @@ fn every_reachable_phase_class_has_a_matching_full_run_amplitude() {
         };
         assert_eq!(classes, if extra_h { 5924 } else { 1076 });
         eprintln!("step {depth}, {classes} reachable supported amplitude classes, {} representatives, max error / 2^-38 {worst_error:e}", 2 * representatives.len());
+    }
+}
+
+/// Independent two-wire H⊗H matrix applied to the four input amplitudes.
+fn two_h_reference(address: &BasisIndex, second: u64) -> Complex<f64> {
+    let output = u8::from(address.bit(0)) | (u8::from(address.bit(second)) << 1);
+    let mut input = address.clone();
+    let mut amplitude = Complex::ZERO;
+    for bits in 0_u8..4 {
+        input.set_bit(0, bits & 1 != 0);
+        input.set_bit(second, bits & 2 != 0);
+        let source = phase_amplitude(&input, 64);
+        if (output & bits).count_ones() % 2 == 0 {
+            amplitude += source;
+        } else {
+            amplitude -= source;
+        }
+    }
+    amplitude * 0.5
+}
+
+#[test]
+fn two_final_h_gates_preserve_joint_interference_and_fit_one_mib() {
+    // Only these spectators affect relative phase between the four predecessors.
+    // All remaining phases are common factors within each interference sum.
+    for (second, neighbors) in [(2, &[4, 40][..]), (6, &[2, 4, 8, 40][..])] {
+        let mut app = editor(&[0, second]);
+        let estimate = app.state.estimated_run_buffer_bytes().unwrap();
+        assert!(estimate <= MIB, "q{second} Full Run estimate: {estimate}");
+        app.handle_message(Message::RunSimulation);
+        assert_eq!(app.state.ui_state.error_message, None);
+
+        let readout = &app.state.simulation_state;
+        let mut expected_joint = [0.0; 4];
+        let mut observed_joint = [0.0; 4];
+        let mut max_amp_error = 0.0_f64;
+        let mut queries = 0;
+        let spectator_cases = addresses();
+        for (case, base) in spectator_cases.iter().enumerate() {
+            let mut address = base.clone();
+            for mask in 0..1 << neighbors.len() {
+                for (i, &q) in neighbors.iter().enumerate() {
+                    address.set_bit(q, mask & (1 << i) != 0);
+                }
+                for bits in 0..4 {
+                    address.set_bit(0, bits & 1 != 0);
+                    address.set_bit(second as u64, bits & 2 != 0);
+                    let expected = two_h_reference(&address, second as u64);
+                    let observed = readout.basis_amplitude_wide(&address).unwrap();
+                    if expected == Complex::ZERO {
+                        assert_eq!(
+                            observed, expected,
+                            "q{second}, unsupported address {address}"
+                        );
+                    }
+                    let error = (observed - expected).norm();
+                    assert!(
+                        error * 2.0_f64.powi(38) < 1e-12,
+                        "q{second}, {address}: {error:e}"
+                    );
+                    max_amp_error = max_amp_error.max(error);
+                    queries += 1;
+                    if case == 0 {
+                        // Integrate out the other (74 - neighbors.len()) uniform
+                        // spectator bits. They can affect only the common phase.
+                        let multiplicity = 2.0_f64.powi(74 - neighbors.len() as i32);
+                        expected_joint[bits] += expected.norm_sqr() * multiplicity;
+                        observed_joint[bits] += observed.norm_sqr() * multiplicity;
+                    }
+                }
+            }
+        }
+        assert!((expected_joint.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+        for (expected, observed) in expected_joint.iter().zip(observed_joint) {
+            assert!((expected - observed).abs() < 1e-12);
+        }
+        let first_p = expected_joint[1] + expected_joint[3];
+        let second_p = expected_joint[2] + expected_joint[3];
+        let connected = expected_joint[3] - first_p * second_p;
+        if second == 2 {
+            assert!(connected > 0.002);
+        } else {
+            assert!(connected.abs() < 1e-12);
+        }
+        let expected_wire = |q: usize| match q {
+            0 => first_p,
+            q if q == second => second_p,
+            q => wire_one(q, 64),
+        };
+        assert_eq!(readout.wire_one_probabilities.len(), WIRES);
+        let mut max_wire_error = 0.0_f64;
+        let mut check_wire = |q, p: f64| {
+            let error = (p - expected_wire(q)).abs();
+            assert!(
+                error < 1e-12,
+                "second H on q{second}, measuring q{q}: {error:e}"
+            );
+            max_wire_error = max_wire_error.max(error);
+        };
+        for (q, &p) in readout.wire_one_probabilities.iter().enumerate() {
+            check_wire(q, p);
+        }
+        app.handle_message(Message::SetWalkthroughBudgetBytes(Some(MIB)));
+        app.handle_message(Message::RunSimulation);
+        assert_eq!(app.state.ui_state.error_message, None);
+        let trace = app.state.simulation_state.walkthrough.as_ref().unwrap();
+        assert_eq!(trace.wire_one.len(), WIRES);
+        assert_eq!(trace.first_skipped_step, None);
+        assert_eq!(trace.monomial_wires, WIRES);
+        let charged = trace.required_bytes.unwrap();
+        assert!(charged <= MIB);
+        for (q, p) in trace.wire_one.iter().enumerate() {
+            check_wire(q, p.unwrap());
+        }
+        eprintln!("q0/q{second} Full Run estimate {estimate} B, walkthrough {charged} B, P(1,1) {:.15}, independent {:.15}, amplitude queries {queries}, max amplitude error {max_amp_error:e}, max wire error {max_wire_error:e}", observed_joint[3], first_p * second_p);
     }
 }

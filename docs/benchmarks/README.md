@@ -22,13 +22,26 @@ Measuring a qubit gives one bit, either 0 or 1. With two qubits there are four p
 
 Try **File → Load Template → Entanglement → ghz**. When you run it, the three qubits give either `000` or `111`, each half the time. The same pattern extends to 256 qubits. They all read zero together or all read one together. The simulator can track that relationship and the phase between the two possibilities in very little memory. We tested this pattern through 1,024 qubits on a Mac with 32 GB of memory. [Explore the circuit templates](../../crates/quantsim_ui/assets/docs/tutorials/template_guide.md#find-a-correlation)
 
-A different circuit on the same machine used a full table of amplitudes for just 24 qubits. Each extra qubit doubles the table. At 32 qubits, storing the amplitudes and their probabilities in that test would take 48 GiB. The browser editor uses the full table through 21 qubits and tries compact descriptions for wider circuits. How far you can go depends on the gates and the state they create. [Compare the measured circuits](#selected-results)
+A different circuit on the same machine used a full table of amplitudes for just 24 qubits. Each extra qubit doubles the table. At 32 qubits, storing the amplitudes and their probabilities in that test would take 48 GiB. Through 21 qubits the browser editor can build the full table or keep an eligible phase index for on-demand lookups. Wider circuits use compact solvers. How far you can go depends on the gates and the state they create. [Compare the measured circuits](#selected-results)
 
 You can also ask how much accuracy a smaller description costs. Open **Settings → MPS ladder experiment**. A *matrix product state* (MPS) stores the state in linked pieces, one per column of the ladder. Imagine dividing the ladder between two columns. The **bond cap** limits how much detail the model can keep about correlations between everything to the left and everything to the right.
 
 In the experiment, 256 qubits start at zero. The simulator applies a sequence of gates, then undoes them. How often does it recover all zeros with a smaller cap? The browser shows the recorded results, and the desktop app can repeat the experiment. [Compare return probabilities](#choosing-a-bond-cap)
 
 [Raw benchmark data](benchmark.csv) · [Machine and build details](metadata.json) · [Correctness checks](correctness-probes.json) · [Release summary](release-summary.md)
+
+## Two final Hadamards on 152 wires
+
+Start with the [152-wire circuit JSON](../../crates/quantsim_ui/tests/data/phase-register-152.json). Append H on q0 at step 65, then H on either q2 or q6 at step 66. Only q0 and q2 have a direct phase gate between them. In either circuit, q0 reads 1 with probability 89.1117% and the second wire with probability 87.8851%. To see the difference, ask how often **both** read 1.
+
+| Final H wires | Both read 1 | Full Run peak heap increase | Walkthrough peak heap increase | Wires resolved at 1 MiB |
+|---|---:|---:|---:|---:|
+| q0 and q2, shared phase gate | 78.5499% | 99.6 KiB | 12.7 KiB | 152/152 |
+| q0 and q6, separate phase neighborhoods | 78.3160% | 100.3 KiB | 13.5 KiB | 152/152 |
+
+For q0 and q6, multiplying the two individual probabilities gives the joint result. For q0 and q2, the shared phase changes how the four input amplitudes add, raising the joint probability by 0.234 percentage points. The shared pair needs just two other wire values to calculate the interference, while the separate pair needs four. Each remains small enough to evaluate directly.
+
+The heap measurements are peak additional live Rust allocations in a native editor run after loading the circuit. The conservative Full Run estimate was 381.3 KiB for either pair, and the walkthrough charged 80.1 KiB. The reference sums the four input amplitudes with their Hadamard signs. All 152 final wire probabilities in both editor modes agreed within 1.2 × 10⁻¹⁶. Across 20,480 checked complex amplitudes the largest absolute error was below 6.6 × 10⁻²⁶. Reproduce the numerical checks with `cargo test -p quantsim_ui --lib two_final_h_gates -- --nocapture`. [Reference and tests](../../crates/quantsim_ui/src/wide_phase_readout_tests.rs)
 
 ## Reproduce
 
@@ -1181,6 +1194,8 @@ Medians of three fresh processes. Process heap includes circuit construction. Mi
 | Non-Clifford grouped reverse | 24 | 94 / 10 | 3,136 | 384.02 | 514.42 | 256 |
 | Non-Clifford dense forward | 24 | 47 / 5 | 3,855 | 192.01 | 194.39 | 192 |
 | MPS ladder forward, cap 32 | 256 | 2,812 / 16 | 1,191 | 9.14 | 23.34 | 7.70 |
+
+Three structured circuits stayed below 9 MiB median peak process RSS in native runs. The 53-wire, 17-layer Sycamore-layout Clifford echo used 2.50 MiB. Eight rounds on a 16-wire, 2×8 Sycamore patch used 8.80 MiB with uncapped MPS, and the 420-wire Ising chain used 3.72 MiB with paired-site MPS including 1,679 local expectation values. [Sycamore audit rows](benchmark.csv) · [Ising selector trials](ising-selector.csv)
 
 At 1,024 qubits the QFT adds about 55 KiB of requested heap over the prebuilt circuit. The authored schedule dominates process heap. The 1,024-wire independent-group reversal returns to all singleton factors with unit return probability. The 24-wire non-Clifford grouped reversal also reaches unit return probability to displayed precision, while its largest retained factor is still 12 wires.
 

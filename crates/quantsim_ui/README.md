@@ -145,24 +145,21 @@ The application consists of several key panels:
 #### Simulation
 
 - Step-by-step execution with time scrubbing
-- Up to 21 wires, **Joint state** lists the populated basis states above the display threshold. For wider circuits, **Joint samples** summarizes 1,024 shots and **Wire readout** gives each wire’s probability directly from the simulated state.
-- Open the estimated peak RAM beside **Run** to set **Warn above** in MiB. The estimate covers simulation buffers. A warning still lets you run the circuit.
-- Enable **Limit grouped buffers** in the same menu to bound concurrent dense factor buffers during grouped evolution. Run and step report the gate that would exceed the limit. Other solver storage, exported results and the app can use additional memory.
+- The editor supports a full statevector through 21 wires. On eligible phase circuits, **Joint state** and **Amplitude waveform** calculate amplitudes as you scroll. Wider circuits use compact solvers. **Joint samples** summarizes 1,024 shots and **Wire readout** gives the individual probabilities.
+- **Est. simulation RAM** estimates the major buffers for Full Run using the planner’s chosen representation, including room for the new readout while the previous result is still live. **Warn above** sets a warning threshold. The browser, allocator and application also use memory.
+- **Budgeted walkthrough** admits numerical work within the specified workspace per group. A **?** marks an unavailable readout. **Limit grouped buffers** caps simultaneous dense factor buffers during grouped evolution. A WebAssembly replay after an MPS trial has a 256 MiB grouped-buffer ceiling, which you can lower.
 
-<details>
-<summary>Memory estimates for three 30-wire circuits</summary>
+| Representation | What takes space |
+|---|---|
+| Product state | Two amplitudes per independent wire. |
+| Grouped state | A dense factor stores one complex amplitude per assignment of its wires. Joining two factors can temporarily keep both inputs and the larger output. |
+| Phase and permutation index | Two initial amplitudes per wire and a list of phase and reversible gates. Supported terminal Hadamards add a small table for the wires whose phases affect their interference. |
+| Paired-site MPS | A chain of tensors and temporary matrices for updating them. The connections between neighboring tensors grow when they need to carry more independent correlations. |
+| Stabilizer tableau | Packed bits describing Pauli operators and their signs, plus indexes for the requested readout. The Clifford-prefix route can store additional gate phases. |
 
-These estimates were read before running in Chrome on November 23, 2026. The warning threshold in the second case was set to 1 MiB.
+The planner allows for a grouped fallback when state-dependent checks can change the route. This can put the estimate above the allocation seen in a particular run.
 
-| Gates | Estimated peak RAM | Browser check |
-| --- | ---: | --- |
-| H on q0, then a chain of 29 CNOTs | ≤197 KiB | Inspected at step 0 |
-| Controlled quarter-phase gates joining 16 wires | ≤3 MiB | Completed all 16 steps |
-| Controlled quarter-phase gates joining all 30 wires | ≤32.1 GiB | Inspected at step 0 |
-
-</details>
-
-In this checkout, **File → Load Template** includes two editable wide circuits, **phase echo 512** and **grouped blocks 1024**. **MPS ladder echo 256** opens a separate bond-cap experiment. Its browser view shows the recorded return curve, and its desktop **Run echo** button executes the selected cap. [Wide circuit walkthroughs](https://github.com/benschneider/quantum_algorithm_simulator/blob/735b481d5659d03b5f8a9a919480ac9a9cd60f43/crates/quantsim_ui/assets/docs/tutorials/template_guide.md#try-a-wider-circuit)
+**What stays compact?** Try **fourier wave 50** for independent wires, **phase echo 512** for single-wire phases, or the **1,000-qubit Ising chain** for shallow nearest-neighbor interactions. A smaller **32-qubit butterfly scrambler** connects its two halves by step 10. The walkthrough then estimates 128 GiB for the dense fallback. **MPS ladder echo 256** opens a separate bond-cap experiment. [Template walkthroughs](https://github.com/benschneider/quantum_algorithm_simulator/blob/main/crates/quantsim_ui/assets/docs/tutorials/template_guide.md#try-a-wider-circuit)
 
 #### Learning Tools
 - Interactive tutorials covering quantum concepts

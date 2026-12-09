@@ -330,3 +330,71 @@ fn local_handoff_preserves_phases_conditional_shots_and_limits() {
     add(&mut fan, H, &[0], &[]);
     assert!(fan.monomial_readout_prefix(usize::MAX).is_none());
 }
+
+#[test]
+fn two_hadamards_on_a_shared_phase_sample_the_joint_distribution() {
+    use Gate::*;
+    let mut c = Circuit::new(2);
+    c.initial_preps = vec![Some(QubitPrep::Plus); 2];
+    c.steps
+        .push(vec![op(ZPow, &[0], &[0.5]), op(ZPow, &[1], &[0.5])]);
+    add(&mut c, CZ, &[0, 1], &[]);
+    add(&mut c, H, &[1], &[]);
+    c.steps.push(vec![]);
+    add(&mut c, H, &[0], &[]);
+    c.steps.push(vec![]);
+    check_readout_against_dense(&c);
+
+    // Before decoding the four amplitudes are proportional to (1, i, i, 1).
+    // Both marginals are fair; only 00 and 11 have support after the two H gates.
+    let state = c.monomial_readout_prefix(usize::MAX).unwrap();
+    let shots = state.sample_wide(256, 311);
+    assert_eq!(shots, state.sample_wide(256, 311));
+    assert!(shots.iter().all(|x| x.bit(0) == x.bit(1)));
+    assert!(shots.iter().any(|x| x.bit(0)) && shots.iter().any(|x| !x.bit(0)));
+}
+
+#[test]
+fn two_hadamards_can_be_conditioned_on_the_same_spectator() {
+    use Gate::*;
+    let mut c = Circuit::new(4);
+    c.initial_preps = vec![Some(QubitPrep::Plus); 4];
+    add(&mut c, CZ, &[0, 2], &[]);
+    add(&mut c, CZ, &[1, 2], &[]);
+    add(&mut c, CZPow, &[2, 3], &[0.25]);
+    c.steps.push(vec![op(H, &[1], &[]), op(H, &[0], &[])]);
+    check_readout_against_dense(&c);
+    let state = c.monomial_readout_prefix(usize::MAX).unwrap();
+    assert!(state
+        .sample_wide(256, 509)
+        .iter()
+        .all(|x| { x.bit(0) == x.bit(2) && x.bit(1) == x.bit(2) }));
+
+    // A repeated operand in a single authored step must not be treated as
+    // two successive Hadamards that cancel.
+    *c.steps.last_mut().unwrap() = vec![op(H, &[1], &[]), op(H, &[1], &[])];
+    assert!(c.monomial_readout_prefix(usize::MAX).is_none());
+}
+
+#[test]
+fn two_hadamards_keep_controlled_phase_and_biased_source_amplitudes() {
+    use Gate::*;
+    let mut c = Circuit::new(5);
+    c.initial_preps = vec![None, None, Some(QubitPrep::Plus), Some(QubitPrep::One)];
+    c.steps
+        .push(vec![op(Ry, &[1], &[0.91]), op(Rx, &[4], &[-0.42])]);
+    add(&mut c, CCZPow, &[3, 1, 4], &[0.77]);
+    add(&mut c, CCZPow, &[2, 4, 1], &[-0.25]);
+    add(&mut c, ZPow, &[2], &[0.12]);
+    add(&mut c, H, &[4], &[]);
+    add(&mut c, H, &[1], &[]);
+    check_readout_against_dense(&c);
+
+    let mut fan = Circuit::new(12);
+    fan.initial_preps = vec![Some(QubitPrep::Plus); 12];
+    for q in 1..12 {
+        add(&mut fan, CRz, &[0, q], &[0.2]);
+    }
+    fan.steps.push(vec![op(H, &[0], &[]), op(H, &[1], &[])]);
+    assert!(fan.monomial_readout_prefix(usize::MAX).is_none());
+}
