@@ -84,6 +84,7 @@ pub(crate) struct WalkthroughReadout {
     pub required_bytes: Option<u64>,
     pub budget_bytes: u64,
     pub mps_wires: usize,
+    pub tableau_wires: usize,
     pub cone_wires: usize,
 }
 

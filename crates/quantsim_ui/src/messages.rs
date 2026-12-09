@@ -9,7 +9,9 @@ pub enum Message {
     RunSimulation,
     /// Maximum live grouped dense-factor buffers in MiB for subsequent runs.
     SetGroupedBufferLimit(Option<u64>),
-    /// Maximum modeled state-vector workspace per component during a marginal walkthrough.
+    /// Maximum numerical workspace per connected group during a marginal walkthrough.
+    SetWalkthroughBudgetBytes(Option<u64>),
+    /// Equivalent to setting a byte budget in multiples of 1024.
     SetWalkthroughBudgetKiB(Option<u64>),
     TogglePlayback(f64),
 

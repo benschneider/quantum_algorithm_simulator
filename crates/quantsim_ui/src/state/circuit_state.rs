@@ -91,6 +91,17 @@ pub(crate) struct StepMarker {
     pub required_bytes: Option<u64>,
 }
 
+/// Cached admission checks for the active walkthrough budget.
+#[derive(Debug, Default)]
+pub(crate) struct WalkthroughPreview {
+    /// Number of leading columns screened successfully.
+    pub steps: usize,
+    /// Every column was screened and no group still needs a runtime trial.
+    pub complete: bool,
+    /// Largest admitted workspace, including a conservative bound for confirmed MPS fits.
+    pub peak_bytes: u64,
+}
+
 /// The `CircuitState` struct contains all the state related to the quantum
 /// circuit itself. This includes the circuit definition, the number of qubits,
 /// and the number of timesteps.
@@ -101,6 +112,7 @@ pub(crate) struct StepMarker {
 #[derive(Debug)]
 pub struct CircuitState {
     pub circuit: Circuit,
+    pub(crate) walkthrough_preview: WalkthroughPreview,
     pub(crate) walkthrough_steps: std::collections::BTreeMap<usize, StepMarker>,
     /// Derived drawing data, shared by both layout views until a circuit edit.
     pub(crate) inferred_check_regions: Option<Vec<CheckRegion>>,
@@ -471,6 +483,7 @@ impl Default for CircuitState {
             palette_custom_matrix: DMatrix::identity(2, 2),
             wide_buffer_estimate: None,
             walkthrough_steps: Default::default(),
+            walkthrough_preview: Default::default(),
             inferred_check_regions: None,
             modular_block_cache: None,
             folded_ranges: Vec::new(),

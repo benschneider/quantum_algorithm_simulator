@@ -127,8 +127,6 @@ fn wide_run_bytes(circuit: &Circuit) -> WideBufferEstimate {
     let packed = size_of::<BasisIndex>() as u128 + digits(wires);
     let row = size_of::<(BasisIndex, u32)>() as u128 + digits(wires);
     let shots = u128::from(COMPACT_SHOTS);
-    // Packed outcomes, growing counts, temporary grouped sample draws, and displayed rows.
-    let samples = shots * (packed + 2 * row + 32) + MAX_SAMPLE_ROWS as u128 * row;
     let authored: u128 = circuit
         .steps
         .iter()
@@ -153,6 +151,21 @@ fn wide_run_bytes(circuit: &Circuit) -> WideBufferEstimate {
         })
         .sum();
     let plan = circuit.plan_compact_prefix(circuit.steps.len()).ok();
+    // Product and grouped sampling use inline outcomes through 128 wires. The
+    // per-shot counting allowance includes Vec growth and covers the smaller
+    // grouped sampling scratch, which is dropped before counting begins.
+    let per_shot = if wires <= u128::BITS as usize
+        && plan.as_ref().is_some_and(|p| {
+            matches!(
+                p.method(),
+                CompactMethod::Product | CompactMethod::ProductOrGrouped | CompactMethod::Grouped
+            )
+        }) {
+        (size_of::<u128>() + 2 * size_of::<(u128, u32)>()) as u128
+    } else {
+        packed + 2 * row + 32
+    };
+    let samples = shots * per_shot + MAX_SAMPLE_ROWS as u128 * row;
     let mut replay_factor_limit_mib = None;
     let evolution = match plan {
         Some(plan)
@@ -390,6 +403,29 @@ mod tests {
         );
         let qft = quantsim_core::circuits::load_template("fourier_wave_50").unwrap();
         assert_eq!(quantsim_core::core::grouped::amplitude_bound(&qft), 2 * 50);
+    }
+
+    #[test]
+    fn fourier_run_counts_inline_shots_and_the_authored_gate_storage() {
+        for name in ["fourier_wave_50", "qft_50"] {
+            let mut state = AppState::new();
+            state.circuit_state.circuit = quantsim_core::circuits::load_template(name).unwrap();
+            let circuit = &state.circuit_state.circuit;
+            let authored: usize = circuit
+                .steps
+                .iter()
+                .map(|ops| ops.capacity() * size_of::<Operation>())
+                .sum();
+            assert!(matches!(
+                circuit.run_compact_prefix(circuit.steps.len()).unwrap(),
+                quantsim_core::core::compact::CompactState::Product(_)
+            ));
+            let buffers = estimated_peak_bytes(&state).unwrap() - authored as u64;
+            assert!(
+                (64 * 1024..125 * 1024).contains(&buffers),
+                "{name}: {buffers}"
+            );
+        }
     }
 
     #[test]

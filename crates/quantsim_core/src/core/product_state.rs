@@ -1,4 +1,7 @@
 //! Computational-basis readout of separable circuit prefixes.
+mod component;
+pub use component::ProductComponent;
+
 use super::circuit::{Circuit, ValidationError};
 use super::compact::gate_parameter;
 use super::gates::registry::GateRegistry;
@@ -190,14 +193,19 @@ impl Circuit {
         }));
         let mut state = ProductState { wires };
         self.execute_compact_operations(step_count, "Product-state", checked, |op| {
-            state.apply(op, &self.registry)
+            state.apply_on(op, &op.qubits, &self.registry)
         })?;
         Ok(state)
     }
 }
 
 impl ProductState {
-    fn apply(&mut self, op: &Operation, registry: &GateRegistry) -> Result<(), String> {
+    fn apply_on(
+        &mut self,
+        op: &Operation,
+        wires: &[u32],
+        registry: &GateRegistry,
+    ) -> Result<(), String> {
         let param = gate_parameter(op, registry)?;
         let entanglement_error = || {
             format!(
@@ -205,7 +213,7 @@ impl ProductState {
                 op.id, op.qubits
             )
         };
-        match (&op.id, op.qubits.as_slice()) {
+        match (&op.id, wires) {
             (id, &[wire]) if *id != Gate::Custom => {
                 self.wires[wire as usize].apply_single(op, registry, param)?
             }

@@ -13,7 +13,7 @@ use std::alloc::Layout;
 mod bound;
 mod budget;
 pub use bound::amplitude_bound;
-pub(super) use bound::{estimated_factor_visits, may_form_large_group};
+pub(super) use bound::{certifies_product_operations, estimated_factor_visits, may_form_large_group};
 pub(super) use budget::DenseBudget;
 
 mod dense;

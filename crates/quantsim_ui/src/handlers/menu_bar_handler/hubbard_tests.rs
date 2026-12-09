@@ -41,7 +41,7 @@ fn expected_wire_one(step: usize, wire: usize) -> f64 {
 fn hubbard_template_reads_all_steps_at_default_and_large_budgets() {
     let mut app = QCSimApp::default();
     app.handle_message(Message::LoadTemplate("hubbard_dimer_quench.json".into()));
-    assert_eq!(app.state.ui_state.active_walkthrough_budget(), Some(1024));
+    assert_eq!(app.state.ui_state.active_walkthrough_budget_bytes(), Some(1024 * 1024));
     for kib in [1024, 10 * 1024 * 1024, 8, 1] {
         app.handle_message(Message::SetWalkthroughBudgetKiB(Some(kib)));
         for step in 0..=14 {

@@ -23,6 +23,47 @@ fn role_name(role: Option<QubitRole>) -> &'static str {
     }
 }
 
+/// Explain blank headers when a low budget still suffices, or screening is deferred.
+pub(crate) fn walkthrough_status(ui: &mut egui::Ui, state: &AppState) {
+    if state.ui_state.active_walkthrough_budget_bytes().is_none() {
+        return;
+    }
+    let editor = &state.circuit_state;
+    let total = editor.circuit.steps.len();
+    if total == 0 {
+        return;
+    }
+    let preview = &editor.walkthrough_preview;
+    let marked = editor.walkthrough_steps.len()
+        - usize::from(editor.walkthrough_steps.contains_key(&0));
+    let text = if preview.complete && marked == 0 {
+        format!(
+            "All {total} steps fit for wire readout · estimated peak {} per group",
+            workspace_size(preview.peak_bytes)
+        )
+    } else {
+        let mut status = if marked == 0 {
+            String::new()
+        } else {
+            format!("{marked} of {total} steps have unavailable wire readouts")
+        };
+        if !preview.complete {
+            if !status.is_empty() {
+                status.push_str(" · ");
+            }
+            if (1..total).contains(&preview.steps) {
+                status.push_str(&format!("Preview through step {} · ", preview.steps));
+            }
+            status.push_str("Select a step to check unresolved readouts");
+        }
+        status
+    };
+    let caption = ui.small(text);
+    if preview.complete && marked == 0 {
+        caption.on_hover_text(format!("{} bytes of estimated solver workspace. Each connected group reuses the budget.", preview.peak_bytes));
+    }
+}
+
 /// A collapsed column is entirely unavailable only if every constituent step is.
 fn folded_marker(
     marks: &std::collections::BTreeMap<usize, StepMarker>,
@@ -95,16 +136,19 @@ fn step_header(
 fn budget_hint(mut hint: String, marker: Option<StepMarker>, budget_bytes: Option<u64>, fold: bool) -> String {
     let Some(marker) = marker else { return hint };
     let detail = match (marker.availability, fold) {
-        (StepAvailability::Unavailable, _) => "All wire readouts exceed the walkthrough budget.",
-        (StepAvailability::Partial, false) => "Some wire readouts exceed the walkthrough budget.",
+        (StepAvailability::Unavailable, _) => "The walkthrough could not resolve any wire readouts within this budget.",
+        (StepAvailability::Partial, false) => "The walkthrough could resolve only some wires within this budget.",
         (StepAvailability::Partial, true) => "This group contains steps with unavailable wire readouts.",
     };
     let scope = if fold { "Largest group workspace estimate across marked steps" }
                 else { "Largest group workspace estimate at this step" };
     let size = marker.required_bytes.map(workspace_size).unwrap_or_else(|| "unknown".into());
     hint.push_str(&format!("\n{detail}\n{scope}: {size}."));
+    if let Some(bytes) = marker.required_bytes.filter(|&n| n >= 1024 && n % 1024 != 0) {
+        hint.push_str(&format!(" Exact estimate: {bytes} B."));
+    }
     if let Some(budget) = budget_bytes {
-        hint.push_str(&format!(" Budget per connected group: {}.", workspace_size(budget)));
+        hint.push_str(&format!(" Budget per connected group: {}.", super::circuit_controls::budget_size(budget)));
     }
     hint
 }
@@ -137,7 +181,7 @@ pub fn circuit_grid(
     current_timestep: usize,
 ) {
     let circuit = &state.circuit_state.circuit;
-    let budget_bytes = state.ui_state.active_walkthrough_budget().map(|kib| kib.saturating_mul(1024));
+    let budget_bytes = state.ui_state.active_walkthrough_budget_bytes();
     let folds = state.circuit_state.visible_folds();
     let grid = circuit_grid::calculate_grid_layout_with_folds(
         circuit,

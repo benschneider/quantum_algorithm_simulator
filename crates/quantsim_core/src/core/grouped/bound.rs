@@ -134,6 +134,15 @@ impl Groups {
     }
 }
 
+/// Metadata-only proof that every operation preserves single-wire factors.
+pub(in crate::core) fn certifies_product_operations(circuit: &Circuit, ops: &[&Operation]) -> bool {
+    let mut groups = Groups::default();
+    ops.iter().all(|op| {
+        groups.gate(op, circuit);
+        groups.largest_join < 2
+    })
+}
+
 /// Stop as soon as a possible grouped factor reaches the candidate solver’s storage crossover.
 /// The compact planner already validated the operations in this prefix.
 pub(in crate::core) fn may_form_large_group(

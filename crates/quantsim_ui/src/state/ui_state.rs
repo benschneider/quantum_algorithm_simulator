@@ -171,10 +171,10 @@ pub struct UIState {
     pub show_results_window: bool,
     pub inspector_floating: bool,
     pub grouped_buffer_limit_mib: Option<u64>,
-    pub walkthrough_budget_kib: Option<u64>,
+    pub walkthrough_budget_bytes: Option<u64>,
     /// A lesson can supply its own budget until the editor loads another circuit.
     /// Some(None) means the student explicitly disabled it for this circuit.
-    pub(crate) lesson_walkthrough_budget: Option<Option<u64>>,
+    pub(crate) lesson_walkthrough_budget_bytes: Option<Option<u64>>,
     pub(crate) results_view: ResultsView,
     pub(crate) cut_order: CutOrder,
     pub(crate) cut_left_sites: Option<usize>,
@@ -204,16 +204,16 @@ impl UIState {
         self.show_results_window = false;
     }
 
-    pub(crate) fn active_walkthrough_budget(&self) -> Option<u64> {
-        self.lesson_walkthrough_budget
-            .unwrap_or(self.walkthrough_budget_kib)
+    pub(crate) fn active_walkthrough_budget_bytes(&self) -> Option<u64> {
+        self.lesson_walkthrough_budget_bytes
+            .unwrap_or(self.walkthrough_budget_bytes)
     }
 
-    pub(crate) fn set_active_walkthrough_budget(&mut self, value: Option<u64>) {
+    pub(crate) fn set_active_walkthrough_budget_bytes(&mut self, value: Option<u64>) {
         *self
-            .lesson_walkthrough_budget
+            .lesson_walkthrough_budget_bytes
             .as_mut()
-            .unwrap_or(&mut self.walkthrough_budget_kib) = value;
+            .unwrap_or(&mut self.walkthrough_budget_bytes) = value;
     }
 
     pub(crate) fn clear_experiment_context(&mut self) {
@@ -248,8 +248,8 @@ impl Default for UIState {
             show_results_window: false,
             inspector_floating: false,
             grouped_buffer_limit_mib: None,
-            walkthrough_budget_kib: None,
-            lesson_walkthrough_budget: None,
+            walkthrough_budget_bytes: None,
+            lesson_walkthrough_budget_bytes: None,
             results_view: ResultsView::Waveform,
             cut_order: CutOrder::WireOrder,
             cut_left_sites: None,

@@ -18,13 +18,13 @@ pub fn handle_menu_bar_message(state: &mut AppState, message: Message, _messages
                         "ising_chain_1000.json" | "ghz_workspace_bridge.json" | "hubbard_dimer_quench.json" => {
                             ui.active_central_tab = CentralPanelTab::Circuit;
                             ui.layout_view = LayoutView::Follow;
-                            let default_kib = if template_name == "ising_chain_1000.json" {
-                                180
+                            let default_bytes = if template_name == "ising_chain_1000.json" {
+                                180 * 1024
                             } else {
-                                1024
+                                1024 * 1024
                             };
-                            ui.lesson_walkthrough_budget =
-                                Some(Some(ui.walkthrough_budget_kib.unwrap_or(default_kib)));
+                            ui.lesson_walkthrough_budget_bytes =
+                                Some(Some(ui.walkthrough_budget_bytes.unwrap_or(default_bytes)));
                             super::simulation_handler::handle_simulation_message(
                                 state,
                                 Message::SelectTimestep(1),
@@ -83,3 +83,6 @@ mod showcase_tests;
 
 #[cfg(test)]
 mod hubbard_tests;
+
+#[cfg(test)]
+mod budget_coverage_tests;

@@ -120,6 +120,27 @@ pub(super) fn workspace_size(bytes: u64) -> String {
     }
 }
 
+const BUDGET_UNITS: [&str; 7] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
+
+/// Use an exact unit for an editable allocation limit. Estimates can round up.
+pub(super) fn budget_size(bytes: u64) -> String {
+    let unit = if bytes == 0 { 0 } else { bytes.trailing_zeros() / 10 };
+    format!("{} {}", bytes >> (10 * unit), BUDGET_UNITS[unit as usize])
+}
+
+fn parse_budget_size(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let split = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
+    let count: u64 = text[..split].parse().ok()?;
+    let suffix = text[split..].trim();
+    let unit = if suffix.is_empty() {
+        0
+    } else {
+        BUDGET_UNITS.iter().position(|unit| unit.eq_ignore_ascii_case(suffix))?
+    };
+    count.checked_mul(1 << (10 * unit))
+}
+
 fn ram_label(bytes: Option<u64>, warning_mib: u64) -> (String, bool) {
     let Some(bytes) = bytes else {
         return ("Simulation RAM estimate unavailable".into(), false);
@@ -142,8 +163,8 @@ fn show_memory_estimate(ui: &mut egui::Ui, state: &mut AppState, messages: &mut 
     let mut warning_mib = ui
         .data_mut(|data| data.get_persisted(id))
         .unwrap_or(DEFAULT_WARNING_MIB);
-    let (label, above) = if let Some(kib) = state.ui_state.active_walkthrough_budget() {
-        (format!("Walkthrough · {kib} KiB per group"), false)
+    let (label, above) = if let Some(bytes) = state.ui_state.active_walkthrough_budget_bytes() {
+        (format!("Walkthrough · {} per group", budget_size(bytes)), false)
     } else {
         let (mut label, above) = ram_label(
             crate::state::memory_estimate::displayed_peak_bytes(state),
@@ -164,20 +185,32 @@ fn show_memory_estimate(ui: &mut egui::Ui, state: &mut AppState, messages: &mut 
         .show_ui(ui, |ui| {
             ui.set_width((ui.ctx().screen_rect().width() - 40.0).clamp(1.0, 300.0));
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-            let mut budget = state.ui_state.active_walkthrough_budget();
+            let mut budget = state.ui_state.active_walkthrough_budget_bytes();
             let mut walkthrough = budget.is_some();
             if ui.checkbox(&mut walkthrough, "Budgeted walkthrough").changed() {
-                budget = walkthrough.then_some(1);
+                budget = walkthrough.then_some(1024);
             }
-            if let Some(kib) = &mut budget {
+            if let Some(bytes) = &mut budget {
                 ui.horizontal(|ui| {
                     ui.label("Workspace per group");
-                    ui.add(DragValue::new(kib).range(1..=u64::MAX / 1024).suffix(" KiB"));
+                    ui.add(DragValue::new(bytes)
+                        .range(0..=u64::MAX)
+                        .update_while_editing(false)
+                        .custom_formatter(|value, _| budget_size(value as u64))
+                        .custom_parser(|text| parse_budget_size(text).map(|n| n as f64)))
+                        .on_hover_text("Enter a whole number such as 32 B, 1 KiB or 10 GiB. A number without a unit is in bytes.");
                 });
-                ui.label("Run or step to see P(1) for each wire. The budget covers estimated numerical workspace per connected group. A red ? marks a step with no available wire readouts. An amber * marks a step with some unavailable readouts.");
+                if let Some(walk) = &state.simulation_state.walkthrough {
+                    let known = walk.wire_one.iter().flatten().count();
+                    let total = walk.wire_one.len();
+                    let estimate = walk.required_bytes.map(workspace_size).unwrap_or_else(|| "unknown".into());
+                    ui.label(format!("Step {} · {known}/{total} wires · estimated workspace {estimate}", state.ui_state.current_timestep));
+                }
+
+                ui.label("This budget covers numerical workspace per group. A red ? means all wire readouts are unavailable. An amber * means some are unavailable. Normal Run can use other compact solvers.");
             }
-            if budget != state.ui_state.active_walkthrough_budget() {
-                messages.push(Message::SetWalkthroughBudgetKiB(budget));
+            if budget != state.ui_state.active_walkthrough_budget_bytes() {
+                messages.push(Message::SetWalkthroughBudgetBytes(budget));
             }
             if budget.is_some() {
                 return;
@@ -196,7 +229,7 @@ fn show_memory_estimate(ui: &mut egui::Ui, state: &mut AppState, messages: &mut 
                     ui.data_mut(|data| data.insert_persisted(id, warning_mib));
                 }
             });
-            ui.label("This warning estimates major simulation buffers. Peak process memory also includes the app, allocator and runtime. You can run above this level.");
+            ui.label("This threshold warns about estimated memory for the full run. Enable Budgeted walkthrough to set a limit on wire calculations and see step markers.");
             ui.separator();
             let mut limit = state.ui_state.grouped_buffer_limit_mib;
             let mut enabled = limit.is_some();
@@ -260,6 +293,79 @@ fn show_memory_estimate(ui: &mut egui::Ui, state: &mut AppState, messages: &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editable_budget_round_trips_whole_bytes_and_binary_units() {
+        for bytes in [0, 1, 32, 63, 64, 1023, 1024, 1025, 180 * 1024, MIB, 10 << 30, u64::MAX] {
+            assert_eq!(parse_budget_size(&budget_size(bytes)), Some(bytes));
+        }
+        assert_eq!(parse_budget_size("32"), Some(32));
+        assert_eq!(parse_budget_size(" 64 b "), Some(64));
+        assert_eq!(parse_budget_size("1KiB"), Some(1024));
+        assert_eq!(parse_budget_size("10 GiB"), Some(10 << 30));
+        for invalid in ["", "-1 B", "1 kb", "KiB", "16 EiB"] {
+            assert_eq!(parse_budget_size(invalid), None);
+        }
+    }
+
+    #[test]
+    fn ram_menu_applies_byte_input_to_the_current_fourier_step() {
+        use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput};
+        use crate::QCSimApp;
+
+        let mut app = QCSimApp::default();
+        app.handle_message(Message::LoadTemplate("fourier_wave_50.json".into()));
+        app.handle_message(Message::SetWalkthroughBudgetKiB(Some(1)));
+        app.handle_message(Message::SelectTimestep(5));
+        let ctx = egui::Context::default();
+        let frame = |app: &mut QCSimApp, events| {
+            let mut messages = vec![];
+            let output = ctx.run(RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(600., 400.))),
+                ..Default::default()
+            }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show_memory_estimate(ui, &mut app.state, &mut messages);
+                });
+            });
+            for message in messages { app.handle_message(message); }
+            output.shapes.into_iter().filter_map(|s| match s.shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.visual_bounding_rect().center())),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        let click = |app: &mut QCSimApp, label: &str| {
+            frame(app, vec![]);
+            let pos = frame(app, vec![]).into_iter()
+                .find(|(text, _)| text == label).unwrap_or_else(|| panic!("Missing {label}")).1;
+            for pressed in [true, false] {
+                frame(app, vec![Event::PointerMoved(pos), Event::PointerButton {
+                    pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+                }]);
+            }
+        };
+        click(&mut app, "Walkthrough · 1 KiB per group");
+        click(&mut app, "1 KiB");
+        let enter_budget = |app: &mut QCSimApp, text: &str| {
+            frame(app, vec![]);
+            frame(app, vec![Event::Text(text.into())]);
+            frame(app, vec![Event::Key {
+                key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE,
+            }]);
+            frame(app, vec![]);
+        };
+        enter_budget(&mut app, "63 B");
+        assert_eq!(app.state.ui_state.active_walkthrough_budget_bytes(), Some(63));
+        let walk = app.state.simulation_state.walkthrough.as_ref().unwrap();
+        assert_eq!(walk.wire_one.iter().flatten().count(), 0);
+        assert_eq!(walk.required_bytes, Some(64));
+        click(&mut app, "63 B");
+        enter_budget(&mut app, "10 GiB");
+        assert_eq!(app.state.ui_state.active_walkthrough_budget_bytes(), Some(10 << 30));
+        assert!(app.state.simulation_state.walkthrough.as_ref().unwrap()
+            .wire_one.iter().all(Option::is_some));
+    }
 
     #[test]
     fn ram_warning_compares_exact_bytes_and_handles_unavailable_estimates() {

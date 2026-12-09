@@ -10,6 +10,14 @@ use super::circuit::{Circuit, ValidationError};
 use super::types::{Gate, Operation, QubitPrep};
 pub use tableau::{ExactStabilizerAmplitude, StabilizerAmplitudes, StabilizerState};
 
+impl StabilizerState {
+    /// Whether this built-in operation can be applied to a packed tableau.
+    /// The owning circuit validates its wire indices and gate parameters.
+    pub fn supports_operation(op: &Operation) -> bool {
+        op.matrix.is_none() && op.params.is_empty() && CliffordOperation::decode(op).is_ok()
+    }
+}
+
 impl Circuit {
     /// Checks input and gates for the selected prefix without constructing a tableau.
     pub fn validate_stabilizer_prefix(&self, step_count: usize) -> Result<(), ValidationError> {
@@ -128,6 +136,55 @@ impl CliffordOperation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_marginals_across_words_agree_with_dense_probabilities() {
+        // Embed a three-wire register across a packed-word boundary. Exercise
+        // complex phases, a negative eigenvalue and a return to a fixed output.
+        let mut dense = Circuit::new(3);
+        let mut wide = Circuit::new(66);
+        let embedding = [0, 63, 65];
+        dense.initial_preps[2] = Some(QubitPrep::Minus);
+        wide.initial_preps[65] = Some(QubitPrep::Minus);
+        for (id, inputs) in [
+            (Gate::H, &[0][..]),
+            (Gate::CX, &[0, 1]),
+            (Gate::SqrtZ, &[0]),
+            (Gate::CZ, &[1, 2]),
+            (Gate::Y, &[2]),
+            (Gate::CZ, &[1, 2]),
+            (Gate::SqrtZ, &[0]),
+            (Gate::CX, &[0, 1]),
+            (Gate::H, &[0]),
+            (Gate::H, &[2]),
+        ] {
+            let wires = inputs.iter().map(|&i| embedding[i as usize]).collect();
+            dense
+                .steps
+                .push(vec![Operation::new(id.clone(), inputs.to_vec(), vec![])]);
+            wide.steps.push(vec![Operation::new(id, wires, vec![])]);
+            let exact = dense.run(&Default::default()).final_probabilities;
+            let state = wide.run_stabilizer_prefix(wide.steps.len()).unwrap();
+            state.visit_probabilities_one(|wire, p| {
+                let expected = embedding
+                    .iter()
+                    .position(|&q| q as usize == wire)
+                    .map_or(0., |q| {
+                        exact
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, _)| i & (1 << q) != 0)
+                            .map(|(_, p)| p)
+                            .sum::<f32>()
+                    });
+                assert!(
+                    (p - expected).abs() < 1e-6,
+                    "step {} q{wire}",
+                    wide.steps.len()
+                );
+            });
+        }
+    }
 
     #[test]
     fn only_selected_columns_require_stabilizer_gates() {

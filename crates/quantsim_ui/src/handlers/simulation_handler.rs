@@ -8,23 +8,30 @@ use crate::{
 use quantsim_core::core::circuit::{Circuit, ValidationError};
 use quantsim_core::core::engine::QuantumState;
 
-/// Preflight short schedules once on load, edit or budget change. Deep circuits
-/// populate their column markers as the student visits them. Matrix validation
-/// may itself be expensive, so those circuits also use on-demand checking.
+/// Screen as many leading steps as the preview work limit allows. Later steps
+/// and groups requiring trial evolution supply their results when visited.
 pub(super) fn refresh_walkthrough_steps(state: &mut AppState) {
     let editor = &mut state.circuit_state;
     editor.walkthrough_steps.clear();
-    let Some(kib) = state.ui_state.active_walkthrough_budget() else {
+    editor.walkthrough_preview = Default::default();
+    let Some(bytes) = state.ui_state.active_walkthrough_budget_bytes() else {
         return;
     };
     let circuit = &editor.circuit;
-    if budget_walkthrough::can_preview(circuit, circuit.steps.len()) {
-        for step in 1..=circuit.steps.len() {
-            if let Ok(Some((availability, required_bytes))) =
-                budget_walkthrough::step_availability(circuit, step, kib.saturating_mul(1024))
-            {
-                editor.walkthrough_steps.insert(step, StepMarker { availability, required_bytes });
-            }
+    let depth = budget_walkthrough::preview_steps(circuit);
+    let summary = &mut editor.walkthrough_preview;
+    summary.complete = depth == circuit.steps.len();
+    for step in 1..=depth {
+        let Ok(preview) = budget_walkthrough::step_availability(circuit, step, bytes) else {
+            // A validation error applies to every later prefix as well.
+            summary.complete = false;
+            break;
+        };
+        summary.steps = step;
+        summary.complete &= preview.complete;
+        summary.peak_bytes = summary.peak_bytes.max(preview.peak_bytes);
+        if let Some((availability, required_bytes)) = preview.marker {
+            editor.walkthrough_steps.insert(step, StepMarker { availability, required_bytes });
         }
     }
     // Keep the actual selected-prefix result for schedules outside the preview.
@@ -123,8 +130,8 @@ pub fn handle_simulation_message(
     let (circuit, block) = state
         .circuit_state
         .circuit_and_block(step_count.checked_sub(1));
-    let result = if let Some(kib) = state.ui_state.active_walkthrough_budget() {
-        budget_walkthrough::run(circuit, step_count, kib.saturating_mul(1024), block).map(
+    let result = if let Some(bytes) = state.ui_state.active_walkthrough_budget_bytes() {
+        budget_walkthrough::run(circuit, step_count, bytes, block).map(
             |(readout, pairs)| {
                 state.simulation_state = SimulationState::from_walkthrough(readout);
                 pairs

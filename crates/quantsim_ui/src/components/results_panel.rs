@@ -152,15 +152,18 @@ pub(super) fn walkthrough_workspace(ui: &mut egui::Ui, walk: &WalkthroughReadout
     let needed = walk.required_bytes.map(workspace_size)
         .unwrap_or_else(|| "unavailable".into());
     let label = if walk.wire_one.iter().any(Option::is_none) {
-        "Workspace needed to proceed"
+        "Estimated workspace for missing readouts"
     } else {
         "Peak workspace estimate"
     };
-    ui.label(format!("{label} {needed} · budget {} per group", workspace_size(walk.budget_bytes)))
+    ui.label(format!("{label} {needed} · budget {} per group", super::circuit_controls::budget_size(walk.budget_bytes)))
         .on_hover_text("Groups and single-wire calculations reuse this workspace. For missing readouts, the estimate covers the next MPS update or an available dense calculation. Total app memory also includes the circuit and display.");
     if walk.cone_wires > 0 {
         ui.label(format!("Wires read from backward light cones · {}", walk.cone_wires))
             .on_hover_text("Each probability uses only earlier gates that can affect that wire.");
+    }
+    if walk.tableau_wires > 0 {
+        ui.label(format!("Wires read with Clifford tableau · {}", walk.tableau_wires));
     }
     if walk.mps_wires > 0 {
         ui.label(format!("Wires read with MPS · {}", walk.mps_wires));
@@ -390,6 +393,7 @@ mod tests {
             budget_bytes: 128,
             required_bytes: Some(4096),
             mps_wires: 1,
+            tableau_wires: 0,
             cone_wires: 0,
         });
         for view in [
@@ -409,7 +413,7 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            for expected in ["Probability by wire", "q0", "q1", "?", "50.00%", "1/2 wires computed · first skipped step 1", "? = unavailable · Joint state: ?", "Workspace needed to proceed 4 KiB · budget 128 B per group", "Wires read with MPS · 1"] {
+            for expected in ["Probability by wire", "q0", "q1", "?", "50.00%", "1/2 wires computed · first skipped step 1", "? = unavailable · Joint state: ?", "Estimated workspace for missing readouts 4 KiB · budget 128 B per group", "Wires read with MPS · 1"] {
                 assert!(labels.contains(&expected), "missing {expected}: {labels:?}");
             }
             for stale in [

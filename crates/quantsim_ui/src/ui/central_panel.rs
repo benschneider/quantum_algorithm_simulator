@@ -64,6 +64,7 @@ pub fn render(state: &mut AppState, ctx: &egui::Context, messages: &mut Vec<Mess
                     });
             }
             CentralPanelTab::Circuit => {
+                circuit_grid::walkthrough_status(ui, state);
                 // Small circuits take their natural height. Larger circuits scroll
                 // independently, leaving at least a third of the workspace for tools.
                 ui.spacing_mut().scroll.floating = false;

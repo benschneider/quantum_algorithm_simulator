@@ -26,6 +26,7 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
         Message::RunSimulation
             | Message::SetGroupedBufferLimit(_)
             | Message::SetWalkthroughBudgetKiB(_)
+            | Message::SetWalkthroughBudgetBytes(_)
             | Message::SelectTimestep(_)
             | Message::ReadInspectorStep(_)
             | Message::InspectLayoutSite { .. }
@@ -59,7 +60,7 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
             | Message::UpdateCircuitFromJson(_)
             | Message::ApplyInitialStateFromEditor(_)
             | Message::ResetInitialState
-    ) || matches!(message, Message::SetWalkthroughBudgetKiB(kib) if state.ui_state.active_walkthrough_budget() != kib);
+    );
     if matches!(
         message,
         Message::RunSimulation
@@ -67,6 +68,7 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
             | Message::ReadInspectorStep(_)
             | Message::InspectLayoutSite { .. }
             | Message::SetWalkthroughBudgetKiB(_)
+            | Message::SetWalkthroughBudgetBytes(_)
             | Message::LoadTemplate(_)
             | Message::ChangeQubits(_)
             | Message::ChangeTimesteps(_)
@@ -90,18 +92,11 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
         state.ui_state.next_playback_step_at = None;
     }
     match message {
+        Message::SetWalkthroughBudgetKiB(kib) => set_walkthrough_budget(
+            state, kib.map(|n| n.saturating_mul(1024)),
+        ),
         Message::ToggleCircuitFold { start, end } => state.circuit_state.toggle_fold(start, end),
-        Message::SetWalkthroughBudgetKiB(kib) => {
-            if state.ui_state.active_walkthrough_budget() != kib {
-                let refresh_step = kib.is_some() && state.simulation_state.has_readout();
-                state.ui_state.set_active_walkthrough_budget(kib);
-                state.simulation_state = Default::default();
-                state.ui_state.error_message = None;
-                if refresh_step {
-                    simulation_handler::read_step_in_place(state, state.ui_state.current_timestep);
-                }
-            }
-        }
+        Message::SetWalkthroughBudgetBytes(bytes) => set_walkthrough_budget(state, bytes),
         Message::SetGroupedBufferLimit(mib) => {
             let limit = mib.map(|n| n.min(u64::MAX >> 20));
             if limit != state.ui_state.grouped_buffer_limit_mib {
@@ -177,4 +172,17 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
     if refresh_walkthrough {
         simulation_handler::refresh_walkthrough_steps(state);
     }
+}
+
+fn set_walkthrough_budget(state: &mut AppState, bytes: Option<u64>) {
+    if state.ui_state.active_walkthrough_budget_bytes() == bytes {
+        return;
+    }
+    state.ui_state.set_active_walkthrough_budget_bytes(bytes);
+    state.simulation_state = Default::default();
+    state.ui_state.error_message = None;
+    if bytes.is_some() {
+        simulation_handler::read_step_in_place(state, state.ui_state.current_timestep);
+    }
+    simulation_handler::refresh_walkthrough_steps(state);
 }

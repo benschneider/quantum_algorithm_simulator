@@ -189,21 +189,6 @@ impl StabilizerState {
             | (u8::from(self.phase_high[word] & bit != 0) << 1)
     }
 
-    fn stabilizer_row(&self, row: usize) -> Pauli {
-        let word = self.words_per_half + row / 64;
-        let bit = 1 << (row % 64);
-        let mut pauli = Pauli {
-            phase: self.stabilizer_phase(row),
-            ..Pauli::default()
-        };
-        for wire in 0..self.wires {
-            let index = self.column(wire).start + word;
-            pauli.x.set_bit(wire as u64, self.x[index] & bit != 0);
-            pauli.z.set_bit(wire as u64, self.z[index] & bit != 0);
-        }
-        pauli
-    }
-
     pub(super) fn z_measurement_varies(&self, wire: usize) -> bool {
         self.x[self.column(wire)][self.words_per_half..]
             .iter()
@@ -217,20 +202,53 @@ impl StabilizerState {
             return None;
         }
         if self.z_measurement_varies(wire) {
-            // A stabilizer anticommutes with Z on this wire.
             return Some(0.5);
         }
-        // Otherwise ±Z belongs to the group. Its sign comes from the product
-        // of stabilizers whose paired destabilizers anticommute with Z.
-        let mut product = Pauli::default();
-        for row in set_bits(&self.x[self.column(wire)][..self.words_per_half]) {
-            product.multiply(&self.stabilizer_row(row));
+        Some(self.fixed_wire_probability(wire, &mut vec![0; self.words_per_half]))
+    }
+
+    /// Tableau payload plus a reusable Z row for exact one-wire marginals.
+    pub fn marginal_workspace_bytes(wires: usize) -> u128 {
+        Self::packed_payload_bytes(wires) + wires.div_ceil(64) as u128 * 8
+    }
+
+    /// Visit each wire without constructing an amplitude or sampling index.
+    pub fn visit_probabilities_one(&self, mut visit: impl FnMut(usize, f32)) {
+        let mut z = vec![0; self.words_per_half];
+        for wire in 0..self.wires {
+            let probability = if self.z_measurement_varies(wire) {
+                0.5
+            } else {
+                self.fixed_wire_probability(wire, &mut z)
+            };
+            visit(wire, probability);
         }
-        debug_assert!(
-            product.x.bits() == 0 && product.z.bit(wire as u64) && product.z.count_ones() == 1
-        );
-        debug_assert!(product.phase == 0 || product.phase == 2);
-        Some(f32::from(product.phase / 2))
+    }
+
+    fn fixed_wire_probability(&self, wire: usize, z: &mut [u64]) -> f32 {
+        // ±Z on this wire is the product of the stabilizers whose paired
+        // destabilizers anticommute with Z. Only the product's Z mask and
+        // phase are needed to multiply the next row in i^phase XZ order.
+        z.fill(0);
+        let mut phase = 0;
+        for row in set_bits(&self.x[self.column(wire)][..self.words_per_half]) {
+            phase += self.stabilizer_phase(row);
+            let row_word = self.words_per_half + row / 64;
+            let row_bit = 1 << (row % 64);
+            for q in 0..self.wires {
+                let word = self.column(q).start + row_word;
+                let bit = 1 << (q % 64);
+                if z[q / 64] & bit != 0 && self.x[word] & row_bit != 0 {
+                    phase ^= 2;
+                }
+                if self.z[word] & row_bit != 0 {
+                    z[q / 64] ^= bit;
+                }
+            }
+            phase &= 3;
+        }
+        debug_assert!(phase == 0 || phase == 2);
+        f32::from(phase / 2)
     }
 
     /// Draw reproducible joint computational-basis samples. Bit 0 is wire q0.
