@@ -1,0 +1,143 @@
+//! Exact contraction for a fixed output when no unsliced block order fits.
+use super::{evaluate, plan, Complex64, Leaf};
+mod partition;
+
+fn project(leaves: &mut [Leaf], address: u128) {
+    for l in leaves {
+        if l.mask != 0 {
+            let n = 1 << l.axes.len();
+            if l.mask & address != 0 {
+                l.values.copy_within(n..2 * n, 0);
+            }
+            l.values.truncate(n);
+            l.mask = 0;
+        }
+    }
+}
+
+// Contract neighboring tensors if their result is no larger than the larger
+// input. Projecting the outputs first makes terminal bras eligible for this.
+fn fold_small(leaves: &mut Vec<Leaf>) {
+    let mut owners = vec![0usize; 2 * super::MAX_LEAVES];
+    for (i, leaf) in leaves.iter().enumerate() {
+        for &e in &leaf.axes {
+            owners[e] ^= i;
+        }
+    }
+    let mut pending = (0..leaves.len()).collect::<Vec<_>>();
+    while let Some(i) = pending.pop() {
+        let a = &leaves[i].axes;
+        let choice = a
+            .iter()
+            .map(|&e| owners[e] ^ i)
+            .filter_map(|j| {
+                let b = &leaves[j].axes;
+                let common = a.iter().filter(|e| b.contains(e)).count();
+                let rank = a.len() + b.len() - 2 * common;
+                (rank <= a.len().max(b.len())).then_some((rank, j))
+            })
+            .min();
+        if let Some((_, j)) = choice {
+            let result = evaluate::merge_scalar(&leaves[i], &leaves[j]);
+            for &e in &leaves[j].axes {
+                owners[e] ^= j ^ i;
+            }
+            leaves[j].axes.clear();
+            leaves[j].values.clear();
+            leaves[i] = result;
+            pending.extend(leaves[i].axes.iter().map(|&e| owners[e] ^ i));
+            pending.push(i);
+        }
+    }
+    leaves.retain(|l| !l.values.is_empty());
+}
+
+// Turn a cut assignment into an ordinary batch address. Each leaf keeps
+// only the bits for cuts touching it; its other axes stay in their old order.
+fn pack_rows(leaf: &mut Leaf, cuts: &[usize]) {
+    let mut bits = Vec::new();
+    for (i, edge) in cuts.iter().enumerate() {
+        if let Some(pos) = leaf.axes.iter().position(|e| e == edge) {
+            bits.push(1 << (leaf.axes.len() - 1 - pos));
+            leaf.mask |= 1 << i;
+        }
+    }
+    if bits.is_empty() {
+        return;
+    }
+    // Lay out the free axes within each row, then stack the rows by cut bits.
+    let mut strides: Vec<_> = (0..leaf.axes.len())
+        .map(|i| 1usize << i)
+        .filter(|bit| !bits.contains(bit))
+        .collect();
+    strides.extend(bits);
+    leaf.axes.retain(|edge| !cuts.contains(edge));
+    let mut values = Vec::with_capacity(leaf.values.len());
+    let mut source = 0;
+    let mut delta = 0;
+    for bit in &mut strides {
+        delta ^= *bit;
+        *bit = delta;
+    }
+    values.push(leaf.values[0]);
+    for next in 1..leaf.values.len() {
+        source ^= strides[next.trailing_zeros() as usize];
+        values.push(leaf.values[source]);
+    }
+    leaf.values = values;
+}
+
+pub(super) fn try_value(
+    mut leaves: Vec<Leaf>,
+    addresses: &[u128],
+    budget: f64,
+    spent: f64,
+) -> Option<Vec<Complex64>> {
+    let &[address] = addresses else { return None };
+    // Price the entire sum against the fallback. Bound automatic retries even
+    // when the dense alternative's estimated cost is astronomically large.
+    let budget = (budget - spent).min(20e9);
+    let search_charge = 48_000.0 * leaves.len() as f64;
+    if search_charge > 0.04 * budget {
+        return None;
+    }
+    project(&mut leaves, address);
+    super::pin::simplify(&mut leaves);
+    fold_small(&mut leaves);
+    let plan = partition::search(&leaves, budget - search_charge, plan::MAX_LIVE_BYTES)?;
+    Some(vec![contract(leaves, plan)])
+}
+
+fn contract(mut leaves: Vec<Leaf>, plan: partition::Plan) -> Complex64 {
+    for leaf in &mut leaves {
+        pack_rows(leaf, &plan.cuts);
+    }
+    #[cfg(test)]
+    if let Some(m) = plan
+        .merges
+        .iter()
+        .find(|m| m.cache == plan::Cache::CurrentKey)
+    {
+        eprintln!(
+            "sliced contraction: {} assignments, {} retained keys, {} tree bytes, {} retained bytes, {:.3e} work after reuse",
+            1usize << plan.cuts.len(), 1usize << m.mask.count_ones(), plan.peak,
+            size_of::<Complex64>() << m.axes.len(), plan.work,
+        );
+    }
+    let addresses: Vec<_> = (0..(1u128 << plan.cuts.len())).collect();
+    let values = evaluate::slice_batch(&leaves, &plan.merges, &addresses);
+    let mut sum = Complex64::ZERO;
+    let mut correction = Complex64::ZERO;
+    // The evaluator returns results in assignment order even when it visits
+    // related keys together. This preserves the original compensated sum.
+    for value in values {
+        let y = value - correction;
+        let next = sum + y;
+        correction = (next - sum) - y;
+        sum = next;
+    }
+    sum
+}
+
+#[cfg(test)]
+mod tests;

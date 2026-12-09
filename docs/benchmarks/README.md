@@ -30,6 +30,16 @@ In the experiment, 256 qubits start at zero. The simulator applies a sequence of
 
 [Raw benchmark data](benchmark.csv) · [Machine and build details](metadata.json) · [Correctness checks](correctness-probes.json) · [Release summary](release-summary.md)
 
+## Sycamore random sampling at 53 qubits
+
+The editor template uses the 2019 seed-0, 20-cycle ABCDCDAB circuit. Its 81 columns preserve 1,113 basis rotations, 430 calibrated fSim gates and 1,720 surrounding Z rotations. The original gate list and hardware measurement data are linked in the [template guide](../../crates/quantsim_ui/assets/docs/tutorials/template_guide.md#try-the-2019-sycamore-sampling-experiment).
+
+The original matrix import resolved all wires through step 10 at a 1 MiB per-group budget, then returned no marginals at step 11. Built-in fSim and phased-X power gates preserve the calibrated rotations and let the planner trace each output through just its contributing gates. The editor now resolves every wire through step 14 and at least one through step 42. Full 53-bit sampling and local probabilities have different costs. [Measured coverage, timing, entropy and reference checks](sycamore-sampling/README.md)
+
+A separate one-amplitude experiment reached step 44 in 11.91 s with 814.5 MiB peak RSS across three runs. The Cirq reference uses the original published gate list. [Sliced versus unsliced contractions](sycamore-sampling/README.md#one-amplitude-at-step-44-under-1-gib)
+
+For a matched request at step 8, Qiskit Aer 0.18.4's double-precision statevector method declined to return all 53 single-wire Z expectations with `max_memory_mb=102400`. It reported 137,438,953,472 MiB (128 PiB) required. The same guard fired at step 81. This is the dense representation's storage estimate. Other representations can have different costs. [Aer simulation methods](https://qiskit.github.io/qiskit-aer/stubs/qiskit_aer.AerSimulator.html)
+
 ## Two final Hadamards on 152 wires
 
 Start with the [152-wire circuit JSON](../../crates/quantsim_ui/tests/data/phase-register-152.json). Append H on q0 at step 65, then H on either q2 or q6 at step 66. Only q0 and q2 have a direct phase gate between them. In either circuit, q0 reads 1 with probability 89.1117% and the second wire with probability 87.8851%. To see the difference, ask how often **both** read 1.

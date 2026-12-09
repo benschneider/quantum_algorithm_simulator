@@ -233,6 +233,18 @@ pub struct GateMeta {
     pub qubits: Option<Vec<usize>>,
 }
 
+impl GateMeta {
+    pub fn parameter_labels(&self) -> &'static [&'static str] {
+        match self.id {
+            Gate::FSim => &["Exchange angle (radians)", "Phase angle (radians)"],
+            Gate::PhasedXPow => &["Axis phase (half turns)", "Rotation (half turns)"],
+            Gate::Rx | Gate::Ry | Gate::Rz | Gate::CRz => &["Angle (radians)"],
+            _ if self.is_parametric => &["Exponent"],
+            _ => &[],
+        }
+    }
+}
+
 /// A registry for storing and managing quantum gate definitions.
 #[derive(Clone)]
 pub struct GateRegistry {
@@ -480,6 +492,43 @@ impl GateRegistry {
                     is_parametric: false,
                 },
             ),
+            Gate::FSim => (
+                "fSim", "Exchange |01> and |10> by theta, and phase |11> by -phi",
+                Arity::TwoQ, true, Some(vec![0, 1]),
+                GateKind::Unitary {
+                    eval: Box::new(|params: &[Param], _: &[u32]| {
+                        let [Param::Scalar(theta), Param::Scalar(phi)] = params else {
+                            unreachable!("two gate parameters validated before evaluation")
+                        };
+                        let (s, cos) = theta.sin_cos();
+                        let mut m = DMatrix::identity(4, 4);
+                        m[(1, 1)] = c(cos, 0.0);
+                        m[(2, 2)] = c(cos, 0.0);
+                        m[(1, 2)] = c(0.0, -s);
+                        m[(2, 1)] = c(0.0, -s);
+                        m[(3, 3)] = Complex::from_polar(1.0, -phi);
+                        GateMatrix::BigEndian(m)
+                    }),
+                    is_parametric: true,
+                },
+            ),
+            Gate::PhasedXPow => (
+                "PhasedXPow", "Rotate around an equatorial axis with the Cirq XPow global phase",
+                Arity::OneQ, true, Some(vec![0]),
+                GateKind::Unitary {
+                    eval: Box::new(|params: &[Param], _: &[u32]| {
+                        let [Param::Scalar(phase), Param::Scalar(exponent)] = params else {
+                            unreachable!("two gate parameters validated before evaluation")
+                        };
+                        let axis = Complex::from_polar(1.0, PI * (phase % 2.0));
+                        let mut m = XPowGate.matrix_at_big(exponent % 2.0);
+                        m[(0, 1)] *= axis.conj();
+                        m[(1, 0)] *= axis;
+                        GateMatrix::BigEndian(m)
+                    }),
+                    is_parametric: true,
+                },
+            ),
             Gate::SYC => (
                 "SYC",
                 "Ideal Sycamore gate, fSim(π/2, π/6)",
@@ -711,7 +760,14 @@ impl GateRegistry {
     }
 
     pub fn eval(&self, operation_id: &Gate, params: &[Param], qubits: &[u32]) -> Option<GateMatrix> {
-        self.gates.get(operation_id).map(|(_, kind)| match kind {
+        let (meta, kind) = self.gates.get(operation_id)?;
+        if meta.parameter_labels().len() == 2
+            && (params.len() != 2 || qubits.len() != meta.arity.as_usize()
+                || params.iter().any(|Param::Scalar(v)| !v.is_finite()))
+        {
+            return None;
+        }
+        Some(match kind {
             GateKind::Unitary { eval, .. } => eval.call(params, qubits),
             GateKind::Eigen { gate } => {
                 let exponent = params

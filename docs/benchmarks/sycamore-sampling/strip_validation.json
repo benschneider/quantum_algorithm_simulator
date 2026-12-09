@@ -1,0 +1,257 @@
+{
+  "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+  "patch": "4 rows (3..6), 5 columns (3..7), induced gates only",
+  "cycles": 20,
+  "moments": 81,
+  "qubits": 20,
+  "one_wire_gates": 1190,
+  "two_wire_gates": 155,
+  "logical_wires": [
+    {
+      "source_index": 12,
+      "row": 3,
+      "col": 3
+    },
+    {
+      "source_index": 13,
+      "row": 3,
+      "col": 4
+    },
+    {
+      "source_index": 14,
+      "row": 3,
+      "col": 5
+    },
+    {
+      "source_index": 15,
+      "row": 3,
+      "col": 6
+    },
+    {
+      "source_index": 16,
+      "row": 3,
+      "col": 7
+    },
+    {
+      "source_index": 21,
+      "row": 4,
+      "col": 3
+    },
+    {
+      "source_index": 22,
+      "row": 4,
+      "col": 4
+    },
+    {
+      "source_index": 23,
+      "row": 4,
+      "col": 5
+    },
+    {
+      "source_index": 24,
+      "row": 4,
+      "col": 6
+    },
+    {
+      "source_index": 25,
+      "row": 4,
+      "col": 7
+    },
+    {
+      "source_index": 31,
+      "row": 5,
+      "col": 3
+    },
+    {
+      "source_index": 32,
+      "row": 5,
+      "col": 4
+    },
+    {
+      "source_index": 33,
+      "row": 5,
+      "col": 5
+    },
+    {
+      "source_index": 34,
+      "row": 5,
+      "col": 6
+    },
+    {
+      "source_index": 35,
+      "row": 5,
+      "col": 7
+    },
+    {
+      "source_index": 39,
+      "row": 6,
+      "col": 3
+    },
+    {
+      "source_index": 40,
+      "row": 6,
+      "col": 4
+    },
+    {
+      "source_index": 41,
+      "row": 6,
+      "col": 5
+    },
+    {
+      "source_index": 42,
+      "row": 6,
+      "col": 6
+    },
+    {
+      "source_index": 43,
+      "row": 6,
+      "col": 7
+    }
+  ],
+  "column_groups_source_indices": [
+    [
+      12,
+      21,
+      31,
+      39
+    ],
+    [
+      13,
+      22,
+      32,
+      40
+    ],
+    [
+      14,
+      23,
+      33,
+      41
+    ],
+    [
+      15,
+      24,
+      34,
+      42
+    ],
+    [
+      16,
+      25,
+      35,
+      43
+    ]
+  ],
+  "ideal_self_linear_xeb": 0.9997724038279505,
+  "dense_reference_seconds": 3.6192365419119596,
+  "small_controls": [
+    {
+      "cap": 8,
+      "max_abs_amplitude_error_vs_dense": 7.776515945702111e-16,
+      "norm_squared": 1.0000000000000022,
+      "max_abs_frequency_error_vs_own_state_65536_shots": 0.0025232481846933913
+    },
+    {
+      "cap": 1,
+      "max_abs_amplitude_error_vs_dense": 0.38756109008589,
+      "norm_squared": 0.9999999999999984,
+      "max_abs_frequency_error_vs_own_state_65536_shots": 0.0008488352984802605
+    }
+  ],
+  "trials": [
+    {
+      "method": "grouped_columns",
+      "cap": 8,
+      "group_splits": 80,
+      "evolution_seconds": 0.07103258301503956,
+      "to_sampling_chain_seconds": 0.0006032090168446302,
+      "evolution_tensor_bytes": 53248,
+      "sampling_chain_tensor_bytes": 129664,
+      "max_sampling_chain_bond": 32,
+      "peak_process_rss_through_evolution_bytes": 195330048,
+      "peak_process_rss_through_sampling_chain_bytes": 195461120,
+      "exact_mean_linear_xeb": 0.002298623500613939,
+      "pure_state_overlap_squared": 5.372894847016912e-07,
+      "total_variation": 0.588149681561446,
+      "norm_squared": 0.9999999999999978,
+      "peak_process_rss_through_dense_scoring_bytes": 273924096
+    },
+    {
+      "method": "grouped_columns",
+      "cap": 16,
+      "group_splits": 80,
+      "evolution_seconds": 0.28659241716377437,
+      "to_sampling_chain_seconds": 0.002581707900390029,
+      "evolution_tensor_bytes": 204800,
+      "sampling_chain_tensor_bytes": 502400,
+      "max_sampling_chain_bond": 64,
+      "peak_process_rss_through_evolution_bytes": 195067904,
+      "peak_process_rss_through_sampling_chain_bytes": 195182592,
+      "exact_mean_linear_xeb": 0.00017156108375648849,
+      "pure_state_overlap_squared": 8.554167989783575e-07,
+      "total_variation": 0.5325643218933143,
+      "norm_squared": 0.9999999999999978,
+      "peak_process_rss_through_dense_scoring_bytes": 279986176
+    },
+    {
+      "method": "grouped_columns",
+      "cap": 32,
+      "group_splits": 80,
+      "evolution_seconds": 1.0246030839625746,
+      "to_sampling_chain_seconds": 0.007929207989946008,
+      "evolution_tensor_bytes": 532480,
+      "sampling_chain_tensor_bytes": 1223296,
+      "max_sampling_chain_bond": 128,
+      "peak_process_rss_through_evolution_bytes": 205783040,
+      "peak_process_rss_through_sampling_chain_bytes": 205848576,
+      "exact_mean_linear_xeb": -0.00043597779264137326,
+      "pure_state_overlap_squared": 1.2213970664238667e-06,
+      "total_variation": 0.5171423541675859,
+      "norm_squared": 1.0000000000000002,
+      "peak_process_rss_through_dense_scoring_bytes": 284852224
+    },
+    {
+      "method": "grouped_columns",
+      "cap": 64,
+      "group_splits": 80,
+      "evolution_seconds": 2.934980124933645,
+      "to_sampling_chain_seconds": 0.029854792170226574,
+      "evolution_tensor_bytes": 1581056,
+      "sampling_chain_tensor_bytes": 3844736,
+      "max_sampling_chain_bond": 256,
+      "peak_process_rss_through_evolution_bytes": 239599616,
+      "peak_process_rss_through_sampling_chain_bytes": 239665152,
+      "exact_mean_linear_xeb": -0.0016698105004495645,
+      "pure_state_overlap_squared": 9.158095257498891e-06,
+      "total_variation": 0.5080226747606932,
+      "norm_squared": 0.9999999999999979,
+      "peak_process_rss_through_dense_scoring_bytes": 301400064
+    },
+    {
+      "method": "one_wire_column_major_restore",
+      "cap": 32,
+      "routing_swaps": 480,
+      "evolution_seconds": 0.5174225838854909,
+      "to_sampling_chain_seconds": 0.0,
+      "evolution_tensor_bytes": 371328,
+      "sampling_chain_tensor_bytes": 371328,
+      "max_sampling_chain_bond": 32,
+      "peak_process_rss_through_evolution_bytes": 196673536,
+      "peak_process_rss_through_sampling_chain_bytes": 196673536,
+      "exact_mean_linear_xeb": 0.0010118665475451483,
+      "pure_state_overlap_squared": 2.0166654818356104e-06,
+      "total_variation": 0.5420788361181929,
+      "norm_squared": 0.9999999999999998,
+      "peak_process_rss_through_dense_scoring_bytes": 284655616
+    }
+  ],
+  "rss_scope": "Fresh process per trial. Peaks include Python, imports and input data. Dense scoring starts after sampling-chain preparation.",
+  "storage_scope": "Sum of final tensor array bytes, excluding object overhead and temporary workspace.",
+  "python": "3.13.2",
+  "cirq": "1.7.0",
+  "numpy": "2.5.5",
+  "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "thread_env": {
+    "VECLIB_MAXIMUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1"
+  }
+}

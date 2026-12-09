@@ -1,0 +1,177 @@
+{
+  "lookahead": true,
+  "factor_prune": true,
+  "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+  "machine": "arm64",
+  "blas_threads": 1,
+  "rss_limit_bytes": 4294967296,
+  "heldout_seed": 49171,
+  "heldout_rule": "shuffle occupied one-wire gates within each moment using PCG64([heldout_seed, columns]); preserve every two-wire gate",
+  "runs": [
+    {
+      "family": "heldout",
+      "seed": 49171,
+      "method": "select",
+      "qubits": 20,
+      "cap": 32,
+      "outputs_scored": 1048576,
+      "moments": 24,
+      "gates": 399,
+      "wire_order": [
+        12,
+        13,
+        14,
+        15,
+        16,
+        21,
+        22,
+        23,
+        24,
+        25,
+        31,
+        32,
+        33,
+        34,
+        35,
+        39,
+        40,
+        41,
+        42,
+        43
+      ],
+      "evolution_seconds": 0.2010339591652155,
+      "evolution_peak_rss_bytes": 237600768,
+      "scoring_peak_rss_bytes": 262340608,
+      "reference_npy_sha256": "a7f5df81ecc2596b3e1ab0138075892b3e261dbe0db597203b08ab170859cbf7",
+      "score": {
+        "squared_overlap": 0.32526785166073646,
+        "expected_xeb": 0.450370298117885,
+        "max_abs_amplitude_error": 0.00353342427463532
+      },
+      "diagnostics": {
+        "windows": [
+          {
+            "first_moment": 1,
+            "last_moment": 8,
+            "layout": "columns",
+            "reason": "current has fewest crossings",
+            "gates": 131,
+            "certified_angle": null,
+            "stay_angle": 0.0,
+            "stay_projections": 0,
+            "trial_angle": null,
+            "trial_projections": null,
+            "trial_seconds": 7.166992872953415e-06
+          },
+          {
+            "first_moment": 9,
+            "last_moment": 24,
+            "layout": "rows",
+            "reason": "switched",
+            "gates": 268,
+            "certified_angle": 0.9474221310906713,
+            "stay_angle": 5.999917150186804,
+            "stay_projections": 32,
+            "trial_angle": 2.3938629031415557,
+            "trial_projections": 60,
+            "trial_seconds": 0.06141354120336473
+          }
+        ],
+        "gates": 399,
+        "switches": 1
+      },
+      "cirq_version": "1.7.0",
+      "numpy_version": "2.5.5",
+      "wall_seconds_including_worker_startup": 2.166540832957253
+    },
+    {
+      "family": "heldout",
+      "seed": 49171,
+      "method": "select",
+      "qubits": 20,
+      "cap": 32,
+      "outputs_scored": 1048576,
+      "moments": 40,
+      "gates": 661,
+      "wire_order": [
+        12,
+        13,
+        14,
+        15,
+        16,
+        21,
+        22,
+        23,
+        24,
+        25,
+        31,
+        32,
+        33,
+        34,
+        35,
+        39,
+        40,
+        41,
+        42,
+        43
+      ],
+      "evolution_seconds": 0.8760063748341054,
+      "evolution_peak_rss_bytes": 237977600,
+      "scoring_peak_rss_bytes": 270254080,
+      "reference_npy_sha256": "b84163ac7e58e46310e95f15bfeab6379d44ce8875c2b7d5ecafca4fe8406419",
+      "score": {
+        "squared_overlap": 0.0005905729687964933,
+        "expected_xeb": 0.004331366860126362,
+        "max_abs_amplitude_error": 0.009395388086427375
+      },
+      "diagnostics": {
+        "windows": [
+          {
+            "first_moment": 1,
+            "last_moment": 8,
+            "layout": "columns",
+            "reason": "current has fewest crossings",
+            "gates": 131,
+            "certified_angle": null,
+            "stay_angle": 0.0,
+            "stay_projections": 0,
+            "trial_angle": null,
+            "trial_projections": null,
+            "trial_seconds": 5.708076059818268e-06
+          },
+          {
+            "first_moment": 9,
+            "last_moment": 24,
+            "layout": "rows",
+            "reason": "switched",
+            "gates": 268,
+            "certified_angle": 0.9474221310906713,
+            "stay_angle": 5.999917150186804,
+            "stay_projections": 32,
+            "trial_angle": 2.3938629031415557,
+            "trial_projections": 60,
+            "trial_seconds": 0.1017289999872446
+          },
+          {
+            "first_moment": 25,
+            "last_moment": 40,
+            "layout": "rows",
+            "reason": "alternative reached current loss score",
+            "gates": 262,
+            "certified_angle": null,
+            "stay_angle": 7.523026499409845,
+            "stay_projections": 30,
+            "trial_angle": 7.610641542255601,
+            "trial_projections": 38,
+            "trial_seconds": 0.16736045805737376
+          }
+        ],
+        "gates": 661,
+        "switches": 1
+      },
+      "cirq_version": "1.7.0",
+      "numpy_version": "2.5.5",
+      "wall_seconds_including_worker_startup": 3.3104194588959217
+    }
+  ]
+}

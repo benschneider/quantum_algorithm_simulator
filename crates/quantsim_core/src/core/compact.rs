@@ -27,6 +27,9 @@ const MAX_GROUPED_RETRY_ENTRIES: usize = if cfg!(target_arch = "wasm32") {
 };
 
 fn validate_finite_parameters(op: &Operation) -> Result<(), String> {
+    if matches!(op.id, Gate::FSim | Gate::PhasedXPow) && op.params.len() != 2 {
+        return Err(format!("Gate {} requires two parameters.", op.id));
+    }
     if op.params.iter().any(|Param::Scalar(v)| !v.is_finite()) {
         return Err(format!("Gate {} requires finite parameters.", op.id));
     }

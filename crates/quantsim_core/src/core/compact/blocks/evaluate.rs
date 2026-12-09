@@ -3,6 +3,8 @@ use super::{
     plan::{Cache, Merge},
     Leaf,
 };
+#[cfg(test)]
+pub(super) mod local_sum;
 #[cfg(not(target_arch = "wasm32"))]
 mod queries;
 
@@ -272,9 +274,7 @@ impl<'a> Evaluator<'a> {
 
     fn visit(&mut self, index: usize, address: u128) -> Tensor<'a> {
         if let Some(leaf) = self.leaves.get(index) {
-            let len = 1 << leaf.axes.len();
-            let start = usize::from(address & leaf.mask != 0) * len;
-            return Tensor::Leaf(&leaf.values[start..start + len]);
+            return Tensor::Leaf(leaf.row(address));
         }
         let offset = index - self.leaves.len();
         let merge = &self.merges[offset];
@@ -322,6 +322,42 @@ impl<'a> Evaluator<'a> {
             .map(|&a| self.visit(root, a).values()[0])
             .collect()
     }
+}
+
+/// Contract two fixed-output leaves, preserving the evaluator's axis order.
+pub(super) fn merge_scalar(left: &Leaf, right: &Leaf) -> Leaf {
+    let axes = left
+        .axes
+        .iter()
+        .filter(|e| !right.axes.contains(e))
+        .chain(right.axes.iter().filter(|e| !left.axes.contains(e)))
+        .copied()
+        .collect();
+    Leaf {
+        axes,
+        mask: 0,
+        values: Contraction::new(&left.axes, &right.axes).apply(&left.values, &right.values, 1),
+    }
+}
+
+// Process one slice group at a time under the sliced tree's workspace limit.
+// Large contractions within the group still use the native worker pool.
+pub(super) fn slice_batch(
+    leaves: &[Leaf],
+    merges: &[Merge],
+    assignments: &[u128],
+) -> Vec<Complex64> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let workers = rayon::current_num_threads();
+    #[cfg(target_arch = "wasm32")]
+    let workers = 1;
+    Evaluator::new(
+        leaves,
+        merges,
+        Evaluator::contractions(leaves, merges),
+        workers,
+    )
+    .batch(assignments)
 }
 
 pub(super) fn evaluate(

@@ -18,6 +18,8 @@ Watch the 3D Inspector step through a **53-qubit phase echo**. A gate on q33 lea
 
 Try it under **File → Load Template → Qubit layouts → sycamore echo 53**. Remove the Z on q33 and run it again. [Watch the echo in 2D (29 seconds)](https://benschneider.github.io/quantum_algorithm_simulator/showcase/sycamore-echo-53.mp4) · [Follow a single 1 across the chip (36 seconds)](https://benschneider.github.io/quantum_algorithm_simulator/showcase/sycamore-3d-walkthrough.mp4)
 
+For the **2019 Sycamore random-sampling experiment**, load the 53-qubit template under **Scale experiments**. Follow the published circuit until the budgeted readout turns to **?**. [Checkpoints and experimental data](crates/quantsim_ui/assets/docs/tutorials/template_guide.md#try-the-2019-sycamore-sampling-experiment)
+
 ## Your first experiment
 
 A **qubit** is a unit of quantum information. When you measure one here, you get a single bit, either 0 or 1. Its state before measurement tells you the chance of each answer. A **gate** is an operation that changes the state. A **circuit** is a sequence of gates.

@@ -36,7 +36,7 @@ impl<'a> ProductComponent<'a> {
             if !supported
                 || op.matrix.is_some()
                 || op.qubits.len() != meta.arity.as_usize()
-                || op.params.len() != usize::from(meta.is_parametric)
+                || op.params.len() != meta.parameter_labels().len()
                 || op.params.iter().any(|Param::Scalar(p)| !p.is_finite())
                 || op
                     .qubits

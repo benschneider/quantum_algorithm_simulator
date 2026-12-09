@@ -5,8 +5,12 @@ pub fn handle_info_panel_message(
     message: Message,
     _messages: &mut [Message],
 ) {
+    let message = match message {
+        Message::UpdateGateAngle(angle) => Message::UpdateGateParameter(0, angle),
+        other => other,
+    };
     match message {
-        Message::UpdateGateAngle(new_angle) => {
+        Message::UpdateGateParameter(index, new_angle) => {
             if let Some((row, col)) = state.ui_state.selected_gate_for_editing {
                 let circuit = &mut state.circuit_state.circuit;
                 if let Some(op) = circuit
@@ -14,16 +18,18 @@ pub fn handle_info_panel_message(
                     .get_mut(col)
                     .and_then(|step| step.iter_mut().find(|op| op.qubits.contains(&(row as u32))))
                 {
-                    let parametric = circuit.registry.get_meta(&op.id).is_some_and(|meta| meta.is_parametric);
-                    if op.matrix.is_some() || !parametric {
+                    let count = circuit.registry.get_meta(&op.id).map_or(0, |meta| meta.parameter_labels().len());
+                    if op.matrix.is_some() || index >= count {
                         return;
                     }
                     let value = quantsim_core::core::types::Param::Scalar(new_angle as f32);
-                    match op.params.first_mut() {
-                        Some(param) if *param == value => return,
-                        Some(param) => *param = value,
-                        None => op.params.push(value),
+                    if op.params.get(index) == Some(&value) {
+                        return;
                     }
+                    if op.params.len() < count {
+                        op.params.resize(count, quantsim_core::core::types::Param::Scalar(0.0));
+                    }
+                    op.params[index] = value;
                     super::simulation_handler::invalidate_edited_gate(state, col);
                 }
             }
@@ -47,5 +53,25 @@ pub fn handle_info_panel_message(
         _ => {
             //log::warn!("Unhandled message in info panel handler: {:?}", message);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::QCSimApp;
+    use quantsim_core::types::{Gate, Param};
+
+    #[test]
+    fn placed_fsim_exposes_both_parameters_and_edits_them_independently() {
+        let mut app = QCSimApp::default();
+        app.handle_message(Message::PlaceMultiQubitGate(Gate::FSim, vec![0, 1], 0));
+        let op = &app.state.circuit_state.circuit.steps[0][0];
+        assert_eq!(op.params.as_slice(), &[Param::Scalar(0.0), Param::Scalar(0.0)]);
+        app.handle_message(Message::SelectGateForEditing(0, 0));
+        app.handle_message(Message::UpdateGateParameter(1, 0.4));
+        app.handle_message(Message::UpdateGateAngle(1.5));
+        let op = &app.state.circuit_state.circuit.steps[0][0];
+        assert_eq!(op.params.as_slice(), &[Param::Scalar(1.5), Param::Scalar(0.4)]);
     }
 }

@@ -1,0 +1,531 @@
+{
+  "blas_threads": 1,
+  "worker_limit_bytes": 4294967296,
+  "runs": [
+    {
+      "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+      "mode": "columns",
+      "qubits": 12,
+      "cap": 32,
+      "moments": 81,
+      "gates": 797,
+      "peak_evolution_bytes": 237568000,
+      "seconds": 0.04364933306351304,
+      "diagnostics": {},
+      "score": {
+        "squared_overlap": 1.0,
+        "expected_xeb": 1.0036514830929866,
+        "max_abs_amplitude_error": 6.687060872803515e-16
+      },
+      "scored_outputs": 4096,
+      "final_state_bytes": 73728,
+      "peak_with_scoring_bytes": 237568000,
+      "wall_seconds_including_worker_startup": 1.8966012501623482
+    },
+    {
+      "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+      "mode": "moving",
+      "qubits": 12,
+      "cap": 32,
+      "moments": 81,
+      "gates": 797,
+      "peak_evolution_bytes": 237207552,
+      "seconds": 0.03878033393993974,
+      "diagnostics": {
+        "cuts_by_window": [
+          [],
+          [
+            0
+          ],
+          [
+            0
+          ],
+          [
+            0
+          ],
+          [
+            0
+          ],
+          [
+            0
+          ],
+          [
+            0
+          ],
+          [
+            0
+          ],
+          [
+            0
+          ],
+          [
+            0
+          ],
+          [
+            0
+          ]
+        ],
+        "hidden_crossings": 20,
+        "original_crossings": 40,
+        "split_count": 1,
+        "max_single_regroup_loss": 0.0,
+        "regroup_seconds": 0.0007521251682192087,
+        "max_merged_site_bytes": 67108864,
+        "largest_window_state_bytes": 69632,
+        "score_before_return_to_columns": {
+          "squared_overlap": 1.0000000000000004,
+          "expected_xeb": 1.0036514830929861,
+          "max_abs_amplitude_error": 4.686996837498476e-16
+        }
+      },
+      "score": {
+        "squared_overlap": 1.0000000000000009,
+        "expected_xeb": 1.0036514830929866,
+        "max_abs_amplitude_error": 4.908899637340721e-16
+      },
+      "scored_outputs": 4096,
+      "final_state_bytes": 73728,
+      "peak_with_scoring_bytes": 237207552,
+      "wall_seconds_including_worker_startup": 2.005974957952276
+    },
+    {
+      "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+      "mode": "static",
+      "qubits": 12,
+      "cap": 32,
+      "moments": 81,
+      "gates": 797,
+      "peak_evolution_bytes": 239222784,
+      "seconds": 0.0367123750038445,
+      "diagnostics": {
+        "cuts_by_window": [
+          [
+            0
+          ],
+          [
+            0
+          ],
+          [
+            0
+          ],
+          [
+            0
+          ],
+          [
+            0
+          ],
+          [
+            0
+          ],
+          [
+            0
+          ],
+          [
+            0
+          ],
+          [
+            0
+          ],
+          [
+            0
+          ],
+          [
+            0
+          ]
+        ],
+        "hidden_crossings": 20,
+        "original_crossings": 40,
+        "split_count": 1,
+        "max_single_regroup_loss": 0.0,
+        "regroup_seconds": 0.0006442500744014978,
+        "max_merged_site_bytes": 67108864,
+        "largest_window_state_bytes": 69632,
+        "score_before_return_to_columns": {
+          "squared_overlap": 1.0000000000000009,
+          "expected_xeb": 1.0036514830929892,
+          "max_abs_amplitude_error": 4.89539456691769e-16
+        }
+      },
+      "score": {
+        "squared_overlap": 1.0000000000000009,
+        "expected_xeb": 1.0036514830929884,
+        "max_abs_amplitude_error": 4.751907597826257e-16
+      },
+      "scored_outputs": 4096,
+      "final_state_bytes": 73728,
+      "peak_with_scoring_bytes": 239222784,
+      "wall_seconds_including_worker_startup": 2.022591209039092
+    },
+    {
+      "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+      "mode": "columns",
+      "qubits": 20,
+      "cap": 32,
+      "moments": 81,
+      "gates": 1345,
+      "peak_evolution_bytes": 237289472,
+      "seconds": 0.4219633750617504,
+      "diagnostics": {},
+      "score": {
+        "squared_overlap": 1.7446429788408364e-07,
+        "expected_xeb": 0.0007664536860239046,
+        "max_abs_amplitude_error": 0.005641360225184589
+      },
+      "scored_outputs": 1048576,
+      "final_state_bytes": 532480,
+      "peak_with_scoring_bytes": 294141952,
+      "wall_seconds_including_worker_startup": 6.36290920805186
+    },
+    {
+      "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+      "mode": "moving",
+      "qubits": 20,
+      "cap": 32,
+      "moments": 81,
+      "gates": 1345,
+      "peak_evolution_bytes": 260161536,
+      "seconds": 0.9845440001226962,
+      "diagnostics": {
+        "cuts_by_window": [
+          [],
+          [
+            0,
+            2
+          ],
+          [
+            0,
+            2
+          ],
+          [
+            0,
+            2
+          ],
+          [
+            0,
+            2
+          ],
+          [
+            0,
+            2
+          ],
+          [
+            0,
+            2
+          ],
+          [
+            0,
+            2
+          ],
+          [
+            0,
+            2
+          ],
+          [
+            0,
+            2
+          ],
+          [
+            0,
+            2
+          ]
+        ],
+        "hidden_crossings": 40,
+        "original_crossings": 80,
+        "split_count": 2,
+        "max_single_regroup_loss": 0.6088579465577633,
+        "regroup_seconds": 0.04561316571198404,
+        "max_merged_site_bytes": 67108864,
+        "largest_window_state_bytes": 2232320,
+        "score_before_return_to_columns": {
+          "squared_overlap": 1.1690646782719655e-05,
+          "expected_xeb": 0.0005067233344657751,
+          "max_abs_amplitude_error": 0.005959716430363753
+        }
+      },
+      "score": {
+        "squared_overlap": 4.6411319092804746e-06,
+        "expected_xeb": 0.0013620048483906633,
+        "max_abs_amplitude_error": 0.006935386609207299
+      },
+      "scored_outputs": 1048576,
+      "final_state_bytes": 532480,
+      "peak_with_scoring_bytes": 312082432,
+      "wall_seconds_including_worker_startup": 6.631640249863267
+    },
+    {
+      "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+      "mode": "static",
+      "qubits": 20,
+      "cap": 32,
+      "moments": 81,
+      "gates": 1345,
+      "peak_evolution_bytes": 260702208,
+      "seconds": 0.9781134168151766,
+      "diagnostics": {
+        "cuts_by_window": [
+          [
+            0,
+            2
+          ],
+          [
+            0,
+            2
+          ],
+          [
+            0,
+            2
+          ],
+          [
+            0,
+            2
+          ],
+          [
+            0,
+            2
+          ],
+          [
+            0,
+            2
+          ],
+          [
+            0,
+            2
+          ],
+          [
+            0,
+            2
+          ],
+          [
+            0,
+            2
+          ],
+          [
+            0,
+            2
+          ],
+          [
+            0,
+            2
+          ]
+        ],
+        "hidden_crossings": 40,
+        "original_crossings": 80,
+        "split_count": 2,
+        "max_single_regroup_loss": 0.6088579465578188,
+        "regroup_seconds": 0.045197207713499665,
+        "max_merged_site_bytes": 67108864,
+        "largest_window_state_bytes": 2232320,
+        "score_before_return_to_columns": {
+          "squared_overlap": 1.1690646782678127e-05,
+          "expected_xeb": 0.000506723334435133,
+          "max_abs_amplitude_error": 0.005959716430360437
+        }
+      },
+      "score": {
+        "squared_overlap": 4.641131909118058e-06,
+        "expected_xeb": 0.001362004848334708,
+        "max_abs_amplitude_error": 0.006935386609180075
+      },
+      "scored_outputs": 1048576,
+      "final_state_bytes": 532480,
+      "peak_with_scoring_bytes": 312475648,
+      "wall_seconds_including_worker_startup": 6.972358791157603
+    },
+    {
+      "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+      "mode": "columns",
+      "qubits": 24,
+      "cap": 32,
+      "moments": 81,
+      "gates": 1604,
+      "peak_evolution_bytes": 237273088,
+      "seconds": 0.6044092089869082,
+      "diagnostics": {},
+      "score": {
+        "squared_overlap": 1.7706719684274072e-07,
+        "expected_xeb": -0.00011885426685820377,
+        "max_abs_amplitude_error": 0.0017722518479197623
+      },
+      "scored_outputs": 16777216,
+      "final_state_bytes": 794624,
+      "peak_with_scoring_bytes": 504348672,
+      "wall_seconds_including_worker_startup": 2.680356333963573
+    },
+    {
+      "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+      "mode": "moving",
+      "qubits": 24,
+      "cap": 32,
+      "moments": 81,
+      "gates": 1604,
+      "peak_evolution_bytes": 290537472,
+      "seconds": 2.54545258381404,
+      "diagnostics": {
+        "cuts_by_window": [
+          [],
+          [
+            0,
+            2,
+            4
+          ],
+          [
+            0,
+            2,
+            4
+          ],
+          [
+            0,
+            2,
+            4
+          ],
+          [
+            0,
+            2,
+            4
+          ],
+          [
+            0,
+            2,
+            4
+          ],
+          [
+            0,
+            2,
+            4
+          ],
+          [
+            0,
+            2,
+            4
+          ],
+          [
+            0,
+            2,
+            4
+          ],
+          [
+            0,
+            2,
+            4
+          ],
+          [
+            0,
+            2,
+            4
+          ]
+        ],
+        "hidden_crossings": 60,
+        "original_crossings": 100,
+        "split_count": 3,
+        "max_single_regroup_loss": 0.5107920317044834,
+        "regroup_seconds": 0.13543529133312404,
+        "max_merged_site_bytes": 67108864,
+        "largest_window_state_bytes": 4456448,
+        "score_before_return_to_columns": {
+          "squared_overlap": 9.118058040575443e-08,
+          "expected_xeb": 0.00022403628704870115,
+          "max_abs_amplitude_error": 0.002005549424488751
+        }
+      },
+      "score": {
+        "squared_overlap": 3.6045428128535715e-08,
+        "expected_xeb": 0.00092239295767782,
+        "max_abs_amplitude_error": 0.001980367788970964
+      },
+      "scored_outputs": 16777216,
+      "final_state_bytes": 794624,
+      "peak_with_scoring_bytes": 571932672,
+      "wall_seconds_including_worker_startup": 5.796827958896756
+    },
+    {
+      "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+      "mode": "static",
+      "qubits": 24,
+      "cap": 32,
+      "moments": 81,
+      "gates": 1604,
+      "peak_evolution_bytes": 284393472,
+      "seconds": 2.0523957079276443,
+      "diagnostics": {
+        "cuts_by_window": [
+          [
+            0,
+            2,
+            4
+          ],
+          [
+            0,
+            2,
+            4
+          ],
+          [
+            0,
+            2,
+            4
+          ],
+          [
+            0,
+            2,
+            4
+          ],
+          [
+            0,
+            2,
+            4
+          ],
+          [
+            0,
+            2,
+            4
+          ],
+          [
+            0,
+            2,
+            4
+          ],
+          [
+            0,
+            2,
+            4
+          ],
+          [
+            0,
+            2,
+            4
+          ],
+          [
+            0,
+            2,
+            4
+          ],
+          [
+            0,
+            2,
+            4
+          ]
+        ],
+        "hidden_crossings": 60,
+        "original_crossings": 100,
+        "split_count": 3,
+        "max_single_regroup_loss": 0.51079203170453,
+        "regroup_seconds": 0.12617575004696846,
+        "max_merged_site_bytes": 67108864,
+        "largest_window_state_bytes": 4456448,
+        "score_before_return_to_columns": {
+          "squared_overlap": 9.118058040616357e-08,
+          "expected_xeb": 0.0002240362870493673,
+          "max_abs_amplitude_error": 0.00200554942448857
+        }
+      },
+      "score": {
+        "squared_overlap": 3.6045428128904214e-08,
+        "expected_xeb": 0.0009223929576811507,
+        "max_abs_amplitude_error": 0.001980367788973554
+      },
+      "scored_outputs": 16777216,
+      "final_state_bytes": 794624,
+      "peak_with_scoring_bytes": 569589760,
+      "wall_seconds_including_worker_startup": 5.3517431248910725
+    }
+  ]
+}

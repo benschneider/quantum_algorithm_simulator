@@ -59,6 +59,7 @@ pub enum Message {
 
     // Info Panel Messages
     UpdateGateAngle(f64),
+    UpdateGateParameter(usize, f64),
     SwapControlAndTarget,
 
     // Custom Gate Definition Editor Messages

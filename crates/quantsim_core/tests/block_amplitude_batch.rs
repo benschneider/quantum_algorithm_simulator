@@ -105,3 +105,69 @@ fn idle_wires_do_not_turn_a_small_factor_into_a_block_workload() {
         assert_eq!(Some(z), original.amplitude_wide(a));
     }
 }
+
+#[test]
+fn calibrated_grid_amplitude_uses_native_blocks_with_its_physical_phase() {
+    let c = quantsim_core::circuits::load_template("sycamore_sampling_53").unwrap();
+    let depth = 32;
+    assert!(matches!(
+        c.plan_compact_prefix(depth).unwrap().method(),
+        quantsim_core::core::compact::CompactMethod::Grouped
+            | quantsim_core::core::compact::CompactMethod::ProductOrGrouped
+    ));
+    let result = c.amplitudes_prefix(depth, &[BasisIndex::ZERO]).unwrap();
+    assert_eq!(result.method(), AmplitudeBatchMethod::Blocks);
+    // Independent complex128 contraction of the published gates, with their
+    // parameters rounded once to the editor's f32 input precision.
+    let reference = Complex64::new(6.910979202561113e-9, 4.691452506700493e-9);
+    assert!((result.amplitudes()[0] - reference).norm() / reference.norm() < 1e-11);
+}
+
+#[test]
+#[ignore = "measure one 53-wire scalar in a fresh process using QUANTSIM_BENCH_STEP"]
+fn native_sliced_sycamore_amplitude() {
+    let step = std::env::var("QUANTSIM_BENCH_STEP")
+        .unwrap_or_else(|_| "36".into())
+        .parse()
+        .unwrap();
+    // Independent complex128 contractions at the stored f32 input angles.
+    let (re, im) = match step {
+        16 => (1.049053081734941e-08, -2.9892431337818335e-10),
+        24 => (-2.3645876295245837e-09, -1.0571905903349191e-09),
+        32 => (6.910979202561113e-09, 4.691452506700493e-09),
+        36 => (-1.2331894451825117e-08, -1.3483932186176834e-09),
+        40 => (-3.4364072607881587e-09, 7.999040751234787e-09),
+        44 => (7.362171150588313e-09, 4.820350349188861e-09),
+        _ => panic!("No independently verified amplitude at step {step}"),
+    };
+    let circuit = quantsim_core::circuits::load_template("sycamore_sampling_53").unwrap();
+    let start = std::time::Instant::now();
+    let batch = circuit
+        .amplitudes_prefix(step, &[BasisIndex::ZERO])
+        .unwrap();
+    let elapsed = start.elapsed();
+    let z = batch.amplitudes()[0];
+    let reference = Complex64::new(re, im);
+    let relative = (z - reference).norm() / reference.norm();
+    eprintln!(
+        "step={step} seconds={:.9} re={} im={} relative={relative:e}",
+        elapsed.as_secs_f64(),
+        z.re,
+        z.im
+    );
+    assert_eq!(batch.method(), AmplitudeBatchMethod::Blocks);
+    assert!(relative < 1e-11);
+}
+
+#[test]
+#[ignore = "independent Cirq check for a nonzero 53-wire output at step 36"]
+fn native_sliced_sycamore_all_ones() {
+    let circuit = quantsim_core::circuits::load_template("sycamore_sampling_53").unwrap();
+    let address = BasisIndex::from((1u128 << 53) - 1);
+    let batch = circuit.amplitudes_prefix(36, &[address]).unwrap();
+    assert_eq!(batch.method(), AmplitudeBatchMethod::Blocks);
+    let reference = Complex64::new(-6.79055270923576e-9, 1.1660752610530831e-8);
+    let relative = (batch.amplitudes()[0] - reference).norm() / reference.norm();
+    eprintln!("all ones at step 36: {relative:e} relative error");
+    assert!(relative < 1e-11);
+}

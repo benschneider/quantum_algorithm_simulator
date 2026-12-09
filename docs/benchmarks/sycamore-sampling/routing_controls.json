@@ -1,0 +1,365 @@
+{
+  "first14": {
+    "original_indices": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13
+    ],
+    "routes": {
+      "restore": {
+        "wires": 14,
+        "moments": 81,
+        "one_wire_gates": 714,
+        "two_wire_gates": 85,
+        "ideal_self_linear_xeb": 1.116734284906089,
+        "approximation_results": [
+          {
+            "bond_cap": 8,
+            "routing_swaps": 220,
+            "truncations_above_1e_14": 164,
+            "total_variation": 0.594743469268777,
+            "expected_linear_xeb": 0.1075824291909977,
+            "pure_state_overlap_squared": 0.0003517334133068974
+          },
+          {
+            "bond_cap": 32,
+            "routing_swaps": 220,
+            "truncations_above_1e_14": 75,
+            "total_variation": 0.5290649551743094,
+            "expected_linear_xeb": 0.24831756813817663,
+            "pure_state_overlap_squared": 0.040037152111747375
+          },
+          {
+            "bond_cap": 64,
+            "routing_swaps": 220,
+            "truncations_above_1e_14": 27,
+            "total_variation": 0.2986313428464288,
+            "expected_linear_xeb": 0.9304134123309704,
+            "pure_state_overlap_squared": 0.645036166318424
+          }
+        ]
+      },
+      "retain": {
+        "wires": 14,
+        "moments": 81,
+        "one_wire_gates": 714,
+        "two_wire_gates": 85,
+        "ideal_self_linear_xeb": 1.116734284906089,
+        "approximation_results": [
+          {
+            "bond_cap": 8,
+            "routing_swaps": 224,
+            "truncations_above_1e_14": 143,
+            "total_variation": 0.5471215805217471,
+            "expected_linear_xeb": 0.13504651339943896,
+            "pure_state_overlap_squared": 0.000634883569162309
+          },
+          {
+            "bond_cap": 32,
+            "routing_swaps": 224,
+            "truncations_above_1e_14": 56,
+            "total_variation": 0.4781505091610306,
+            "expected_linear_xeb": 0.3196966011301239,
+            "pure_state_overlap_squared": 0.11626916899921642
+          },
+          {
+            "bond_cap": 64,
+            "routing_swaps": 224,
+            "truncations_above_1e_14": 12,
+            "total_variation": 0.17444586828914993,
+            "expected_linear_xeb": 0.9706849003905627,
+            "pure_state_overlap_squared": 0.8760976010368143
+          }
+        ]
+      },
+      "planned": {
+        "wires": 14,
+        "moments": 81,
+        "one_wire_gates": 714,
+        "two_wire_gates": 85,
+        "ideal_self_linear_xeb": 1.116734284906089,
+        "approximation_results": [
+          {
+            "bond_cap": 8,
+            "routing_swaps": 93,
+            "truncations_above_1e_14": 92,
+            "total_variation": 0.6002426954264986,
+            "expected_linear_xeb": 0.14864431545659218,
+            "pure_state_overlap_squared": 0.0003907242031282723
+          },
+          {
+            "bond_cap": 32,
+            "routing_swaps": 93,
+            "truncations_above_1e_14": 34,
+            "total_variation": 0.49812328324436256,
+            "expected_linear_xeb": 0.3539135949389949,
+            "pure_state_overlap_squared": 0.13403725467608243
+          },
+          {
+            "bond_cap": 64,
+            "routing_swaps": 93,
+            "truncations_above_1e_14": 13,
+            "total_variation": 0.2177275981118755,
+            "expected_linear_xeb": 0.9768077306716474,
+            "pure_state_overlap_squared": 0.8059208806770752
+          }
+        ]
+      }
+    }
+  },
+  "last14": {
+    "original_indices": [
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      51,
+      52
+    ],
+    "routes": {
+      "restore": {
+        "wires": 14,
+        "moments": 81,
+        "one_wire_gates": 724,
+        "two_wire_gates": 90,
+        "ideal_self_linear_xeb": 0.9919850595038313,
+        "approximation_results": [
+          {
+            "bond_cap": 8,
+            "routing_swaps": 300,
+            "truncations_above_1e_14": 227,
+            "total_variation": 0.5731232731171596,
+            "expected_linear_xeb": 0.001526462253303995,
+            "pure_state_overlap_squared": 0.00011285658031055107
+          },
+          {
+            "bond_cap": 32,
+            "routing_swaps": 300,
+            "truncations_above_1e_14": 96,
+            "total_variation": 0.51573853402187,
+            "expected_linear_xeb": -0.011715733517675964,
+            "pure_state_overlap_squared": 0.0008077873723050705
+          },
+          {
+            "bond_cap": 64,
+            "routing_swaps": 300,
+            "truncations_above_1e_14": 31,
+            "total_variation": 0.47308503286428427,
+            "expected_linear_xeb": 0.10740269567660765,
+            "pure_state_overlap_squared": 0.1127825001363935
+          }
+        ]
+      },
+      "retain": {
+        "wires": 14,
+        "moments": 81,
+        "one_wire_gates": 724,
+        "two_wire_gates": 90,
+        "ideal_self_linear_xeb": 0.9919850595038313,
+        "approximation_results": [
+          {
+            "bond_cap": 8,
+            "routing_swaps": 295,
+            "truncations_above_1e_14": 219,
+            "total_variation": 0.5820885466874568,
+            "expected_linear_xeb": -0.0006622348398100941,
+            "pure_state_overlap_squared": 9.414870207990593e-06
+          },
+          {
+            "bond_cap": 32,
+            "routing_swaps": 295,
+            "truncations_above_1e_14": 95,
+            "total_variation": 0.5178903102474457,
+            "expected_linear_xeb": -0.006132190422616812,
+            "pure_state_overlap_squared": 0.0017138366393720712
+          },
+          {
+            "bond_cap": 64,
+            "routing_swaps": 295,
+            "truncations_above_1e_14": 27,
+            "total_variation": 0.46627059763397294,
+            "expected_linear_xeb": 0.1354929185127769,
+            "pure_state_overlap_squared": 0.13578773796122887
+          }
+        ]
+      },
+      "planned": {
+        "wires": 14,
+        "moments": 81,
+        "one_wire_gates": 724,
+        "two_wire_gates": 90,
+        "ideal_self_linear_xeb": 0.9919850595038313,
+        "approximation_results": [
+          {
+            "bond_cap": 8,
+            "routing_swaps": 159,
+            "truncations_above_1e_14": 135,
+            "total_variation": 0.5380409174813388,
+            "expected_linear_xeb": -0.002852153999551521,
+            "pure_state_overlap_squared": 2.726045178734924e-05
+          },
+          {
+            "bond_cap": 32,
+            "routing_swaps": 159,
+            "truncations_above_1e_14": 57,
+            "total_variation": 0.4978826768820931,
+            "expected_linear_xeb": 0.022480131377845103,
+            "pure_state_overlap_squared": 0.006761923973964646
+          },
+          {
+            "bond_cap": 64,
+            "routing_swaps": 159,
+            "truncations_above_1e_14": 20,
+            "total_variation": 0.43894323065259033,
+            "expected_linear_xeb": 0.22718975560994958,
+            "pure_state_overlap_squared": 0.22623605407508493
+          }
+        ]
+      }
+    }
+  },
+  "center4x5": {
+    "original_indices": [
+      12,
+      13,
+      14,
+      15,
+      16,
+      21,
+      22,
+      23,
+      24,
+      25,
+      31,
+      32,
+      33,
+      34,
+      35,
+      39,
+      40,
+      41,
+      42,
+      43
+    ],
+    "routes": {
+      "restore": {
+        "wires": 20,
+        "moments": 81,
+        "one_wire_gates": 1190,
+        "two_wire_gates": 155,
+        "ideal_self_linear_xeb": 0.9997724038279499,
+        "approximation_results": [
+          {
+            "bond_cap": 8,
+            "routing_swaps": 600,
+            "truncations_above_1e_14": 538,
+            "total_variation": 0.6380532404733855,
+            "expected_linear_xeb": -0.004573007730702128,
+            "pure_state_overlap_squared": 1.1469559792038045e-06
+          },
+          {
+            "bond_cap": 32,
+            "routing_swaps": 600,
+            "truncations_above_1e_14": 378,
+            "total_variation": 0.5334249856494973,
+            "expected_linear_xeb": -0.0014210458120686997,
+            "pure_state_overlap_squared": 1.0157944634589953e-07
+          },
+          {
+            "bond_cap": 64,
+            "routing_swaps": 600,
+            "truncations_above_1e_14": 287,
+            "total_variation": 0.5195898285131264,
+            "expected_linear_xeb": 0.0024485502967475092,
+            "pure_state_overlap_squared": 1.3967177289474418e-06
+          }
+        ]
+      },
+      "retain": {
+        "wires": 20,
+        "moments": 81,
+        "one_wire_gates": 1190,
+        "two_wire_gates": 155,
+        "ideal_self_linear_xeb": 0.9997724038279499,
+        "approximation_results": [
+          {
+            "bond_cap": 8,
+            "routing_swaps": 719,
+            "truncations_above_1e_14": 591,
+            "total_variation": 0.5757497295491061,
+            "expected_linear_xeb": 0.003646651832141412,
+            "pure_state_overlap_squared": 3.9954183477458164e-07
+          },
+          {
+            "bond_cap": 32,
+            "routing_swaps": 719,
+            "truncations_above_1e_14": 430,
+            "total_variation": 0.5327447781303385,
+            "expected_linear_xeb": -0.0005202074712834515,
+            "pure_state_overlap_squared": 2.0516859656785673e-07
+          },
+          {
+            "bond_cap": 64,
+            "routing_swaps": 719,
+            "truncations_above_1e_14": 328,
+            "total_variation": 0.5093864092292407,
+            "expected_linear_xeb": -0.001267835250083671,
+            "pure_state_overlap_squared": 3.492994128763876e-06
+          }
+        ]
+      },
+      "planned": {
+        "wires": 20,
+        "moments": 81,
+        "one_wire_gates": 1190,
+        "two_wire_gates": 155,
+        "ideal_self_linear_xeb": 0.9997724038279499,
+        "approximation_results": [
+          {
+            "bond_cap": 8,
+            "routing_swaps": 349,
+            "truncations_above_1e_14": 348,
+            "total_variation": 0.6428499867767697,
+            "expected_linear_xeb": 0.003015315905046112,
+            "pure_state_overlap_squared": 3.7542634020356296e-07
+          },
+          {
+            "bond_cap": 32,
+            "routing_swaps": 349,
+            "truncations_above_1e_14": 253,
+            "total_variation": 0.5227800367766573,
+            "expected_linear_xeb": 0.0001716143963013117,
+            "pure_state_overlap_squared": 8.801147711304328e-07
+          },
+          {
+            "bond_cap": 64,
+            "routing_swaps": 349,
+            "truncations_above_1e_14": 193,
+            "total_variation": 0.508550753747353,
+            "expected_linear_xeb": -0.0003924799913428423,
+            "pure_state_overlap_squared": 9.721361435040173e-07
+          }
+        ]
+      }
+    }
+  }
+}

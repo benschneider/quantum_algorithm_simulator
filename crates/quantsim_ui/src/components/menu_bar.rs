@@ -88,7 +88,8 @@ fn template_category(file: &str) -> &'static str {
         | "ring_interferometer_8"
         | "tree_ghz_7" => "Qubit layouts",
         "bell_256" | "ghz_50" | "ghz_workspace_bridge" | "grouped_blocks_1024" | "phase_echo_512"
-        | "ising_chain_1000" | "hubbard_dimer_quench" | "butterfly_scrambler_32" => SCALE_EXPERIMENTS,
+        | "ising_chain_1000" | "hubbard_dimer_quench" | "butterfly_scrambler_32"
+        | "sycamore_sampling_53" => SCALE_EXPERIMENTS,
         _ => "Other circuits",
     }
 }
@@ -121,6 +122,7 @@ fn template_picker(ui: &mut egui::Ui, state: &mut AppState, messages: &mut Vec<M
                             "Lattice surgery (two logical qubits)".into()
                         }
                         "error_correction_steane.json" => "Steane code (7 data qubits)".into(),
+                        "sycamore_sampling_53.json" => "Sycamore random sampling (53 qubits)".into(),
                         "sycamore_patch_16.json" => "Sycamore 2×8 patch".into(),
                         "ring_interferometer_8.json" => "Ring interferometer (8 qubits)".into(),
                         "tree_ghz_7.json" => "Binary tree GHZ (7 qubits)".into(),

@@ -92,7 +92,7 @@ fn check_gate(circuit: &Circuit, op: &Operation) -> Result<(), String> {
         if op.id == Gate::Custom || op.qubits.len() != meta.arity.as_usize() {
             return Err("missing gate matrix or incorrect operand count".into());
         }
-        if op.params.len() != usize::from(meta.is_parametric)
+        if op.params.len() != meta.parameter_labels().len()
             || op.params.iter().any(|Param::Scalar(v)| !v.is_finite())
         {
             return Err("incorrect or nonfinite gate parameters".into());

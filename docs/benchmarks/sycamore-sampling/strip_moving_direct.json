@@ -1,0 +1,321 @@
+{
+  "rss_limit_bytes": 4294967296,
+  "thread_env": {
+    "VECLIB_MAXIMUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1"
+  },
+  "runs": [
+    {
+      "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+      "reference_file_sha256": null,
+      "cap": 64,
+      "qubits": 12,
+      "original_wire_order": [
+        14,
+        23,
+        33,
+        41,
+        15,
+        24,
+        34,
+        42,
+        16,
+        25,
+        35,
+        43
+      ],
+      "gates": 797,
+      "crossings": 0,
+      "moments": 81,
+      "outputs_checked": 4096,
+      "layouts": [
+        "columns",
+        "rows",
+        "rows",
+        "columns",
+        "columns",
+        "rows",
+        "rows",
+        "columns",
+        "columns",
+        "rows",
+        "rows"
+      ],
+      "conversions": [
+        {
+          "after_moments": 8,
+          "fit_seconds": 0.00030462490394711494,
+          "verify_seconds": 0.0002611670643091202,
+          "squared_overlap_with_incoming": 0.9999999999999996,
+          "projection_loss": 4.440892098500626e-16
+        },
+        {
+          "after_moments": 24,
+          "fit_seconds": 0.0003942498005926609,
+          "verify_seconds": 0.00024020811542868614,
+          "squared_overlap_with_incoming": 0.9999999999999976,
+          "projection_loss": 2.4424906541753444e-15
+        },
+        {
+          "after_moments": 40,
+          "fit_seconds": 0.0002825420815497637,
+          "verify_seconds": 0.00028133299201726913,
+          "squared_overlap_with_incoming": 0.9999999999999976,
+          "projection_loss": 2.4424906541753444e-15
+        },
+        {
+          "after_moments": 56,
+          "fit_seconds": 0.00035320804454386234,
+          "verify_seconds": 0.00020179199054837227,
+          "squared_overlap_with_incoming": 0.9999999999999969,
+          "projection_loss": 3.1086244689504383e-15
+        },
+        {
+          "after_moments": 72,
+          "fit_seconds": 0.00029858294874429703,
+          "verify_seconds": 0.00020820810459554195,
+          "squared_overlap_with_incoming": 0.9999999999999989,
+          "projection_loss": 1.1102230246251565e-15
+        },
+        {
+          "after_moments": 81,
+          "fit_seconds": 0.0005447498988360167,
+          "verify_seconds": 0.00022241612896323204,
+          "squared_overlap_with_incoming": 1.0000000000000004,
+          "projection_loss": 0.0
+        }
+      ],
+      "native_layout": "rows",
+      "evolution_and_conversion_seconds": 0.02698000054806471,
+      "seconds_including_fit_diagnostics": 0.02839512494392693,
+      "peak_evolution_bytes": 242548736,
+      "peak_through_scoring_bytes": 242548736,
+      "native_score": {
+        "squared_overlap": 0.9999999999999987,
+        "expected_xeb": 1.0036514830929844,
+        "max_abs_amplitude_error": 1.6602672173190167e-16
+      },
+      "column_score": {
+        "squared_overlap": 1.0000000000000009,
+        "expected_xeb": 1.0036514830929884,
+        "max_abs_amplitude_error": 1.5513739974880612e-16
+      },
+      "wall_seconds_including_worker_startup": 2.164444416994229
+    },
+    {
+      "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+      "reference_file_sha256": null,
+      "cap": 32,
+      "qubits": 20,
+      "original_wire_order": [
+        12,
+        21,
+        31,
+        39,
+        13,
+        22,
+        32,
+        40,
+        14,
+        23,
+        33,
+        41,
+        15,
+        24,
+        34,
+        42,
+        16,
+        25,
+        35,
+        43
+      ],
+      "gates": 1345,
+      "crossings": 0,
+      "moments": 81,
+      "outputs_checked": 1048576,
+      "layouts": [
+        "columns",
+        "rows",
+        "rows",
+        "columns",
+        "columns",
+        "rows",
+        "rows",
+        "columns",
+        "columns",
+        "rows",
+        "rows"
+      ],
+      "conversions": [
+        {
+          "after_moments": 8,
+          "fit_seconds": 0.7379053751938045,
+          "verify_seconds": 0.013885541819036007,
+          "squared_overlap_with_incoming": 0.33105234636356956,
+          "projection_loss": 0.6689476536364305
+        },
+        {
+          "after_moments": 24,
+          "fit_seconds": 0.052607459016144276,
+          "verify_seconds": 0.014309083111584187,
+          "squared_overlap_with_incoming": 0.0834315712810023,
+          "projection_loss": 0.9165684287189977
+        },
+        {
+          "after_moments": 40,
+          "fit_seconds": 0.5704391251783818,
+          "verify_seconds": 0.014244667021557689,
+          "squared_overlap_with_incoming": 0.12395011432443606,
+          "projection_loss": 0.876049885675564
+        },
+        {
+          "after_moments": 56,
+          "fit_seconds": 0.05353962490335107,
+          "verify_seconds": 0.01444379216991365,
+          "squared_overlap_with_incoming": 0.05690685406475238,
+          "projection_loss": 0.9430931459352476
+        },
+        {
+          "after_moments": 72,
+          "fit_seconds": 0.6022605421021581,
+          "verify_seconds": 0.012359290849417448,
+          "squared_overlap_with_incoming": 0.12170422591586369,
+          "projection_loss": 0.8782957740841363
+        },
+        {
+          "after_moments": 81,
+          "fit_seconds": 0.0490107499063015,
+          "verify_seconds": 0.013876999961212277,
+          "squared_overlap_with_incoming": 0.06425579176989324,
+          "projection_loss": 0.9357442082301067
+        }
+      ],
+      "native_layout": "rows",
+      "evolution_and_conversion_seconds": 2.162795083131641,
+      "seconds_including_fit_diagnostics": 2.2459144580643624,
+      "peak_evolution_bytes": 300630016,
+      "peak_through_scoring_bytes": 309559296,
+      "native_score": {
+        "squared_overlap": 2.2913556229276504e-05,
+        "expected_xeb": -0.0002651796565514841,
+        "max_abs_amplitude_error": 0.005425548107873409
+      },
+      "column_score": {
+        "squared_overlap": 2.522239986304785e-06,
+        "expected_xeb": 0.000153263790430902,
+        "max_abs_amplitude_error": 0.005547632569462163
+      },
+      "wall_seconds_including_worker_startup": 8.521244083996862
+    },
+    {
+      "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+      "reference_file_sha256": "bc60b98bb46736050347b7178756dc98ef7211e70f8b771531d313edc6f21479",
+      "cap": 32,
+      "qubits": 24,
+      "original_wire_order": [
+        11,
+        20,
+        30,
+        38,
+        12,
+        21,
+        31,
+        39,
+        13,
+        22,
+        32,
+        40,
+        14,
+        23,
+        33,
+        41,
+        15,
+        24,
+        34,
+        42,
+        16,
+        25,
+        35,
+        43
+      ],
+      "gates": 1604,
+      "crossings": 0,
+      "moments": 81,
+      "outputs_checked": 16777216,
+      "layouts": [
+        "columns",
+        "rows",
+        "rows",
+        "columns",
+        "columns",
+        "rows",
+        "rows",
+        "columns",
+        "columns",
+        "rows",
+        "rows"
+      ],
+      "conversions": [
+        {
+          "after_moments": 8,
+          "fit_seconds": 7.2569959161337465,
+          "verify_seconds": 0.22942808386869729,
+          "squared_overlap_with_incoming": 0.21963204235429507,
+          "projection_loss": 0.780367957645705
+        },
+        {
+          "after_moments": 24,
+          "fit_seconds": 0.5311313751153648,
+          "verify_seconds": 0.2218907498754561,
+          "squared_overlap_with_incoming": 0.022239841244606016,
+          "projection_loss": 0.977760158755394
+        },
+        {
+          "after_moments": 40,
+          "fit_seconds": 7.175850208150223,
+          "verify_seconds": 0.22345379181206226,
+          "squared_overlap_with_incoming": 0.02736233381185845,
+          "projection_loss": 0.9726376661881415
+        },
+        {
+          "after_moments": 56,
+          "fit_seconds": 0.5064638750627637,
+          "verify_seconds": 0.20551708294078708,
+          "squared_overlap_with_incoming": 0.009387934736266448,
+          "projection_loss": 0.9906120652637336
+        },
+        {
+          "after_moments": 72,
+          "fit_seconds": 7.57559970789589,
+          "verify_seconds": 0.2536794589832425,
+          "squared_overlap_with_incoming": 0.02163570828666326,
+          "projection_loss": 0.9783642917133367
+        },
+        {
+          "after_moments": 81,
+          "fit_seconds": 0.5346810829360038,
+          "verify_seconds": 0.35778074990957975,
+          "squared_overlap_with_incoming": 0.0616433022256103,
+          "projection_loss": 0.9383566977743897
+        }
+      ],
+      "native_layout": "rows",
+      "evolution_and_conversion_seconds": 23.75804445776157,
+      "seconds_including_fit_diagnostics": 25.249794375151396,
+      "peak_evolution_bytes": 1276870656,
+      "peak_through_scoring_bytes": 1545322496,
+      "native_score": {
+        "squared_overlap": 1.7398692928710832e-07,
+        "expected_xeb": 0.0002778277231136883,
+        "max_abs_amplitude_error": 0.001746471202011841
+      },
+      "column_score": {
+        "squared_overlap": 1.0050045065104703e-08,
+        "expected_xeb": 5.706925933268714e-05,
+        "max_abs_amplitude_error": 0.0026187137982273657
+      },
+      "wall_seconds_including_worker_startup": 28.002114582806826
+    }
+  ]
+}

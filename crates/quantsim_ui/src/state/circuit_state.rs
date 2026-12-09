@@ -348,11 +348,7 @@ impl CircuitState {
                 }
             }
 
-            let params = if meta.is_parametric {
-                smallvec![quantsim_core::core::types::Param::Scalar(0.0)]
-            } else {
-                smallvec![]
-            };
+            let params = smallvec![quantsim_core::core::types::Param::Scalar(0.0); meta.parameter_labels().len()];
 
             let op = quantsim_core::core::types::Operation {
                 id: gate_id.clone(),
@@ -408,11 +404,7 @@ impl CircuitState {
                 }
             }
 
-            let params = if meta.is_parametric {
-                smallvec![quantsim_core::core::types::Param::Scalar(0.0)]
-            } else {
-                smallvec![]
-            };
+            let params = smallvec![quantsim_core::core::types::Param::Scalar(0.0); meta.parameter_labels().len()];
 
             let op = quantsim_core::core::types::Operation {
                 id: gate_id.clone(),

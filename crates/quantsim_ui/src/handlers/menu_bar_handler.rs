@@ -18,7 +18,8 @@ pub fn handle_menu_bar_message(state: &mut AppState, message: Message, _messages
                         "ising_chain_1000.json"
                         | "ghz_workspace_bridge.json"
                         | "hubbard_dimer_quench.json"
-                        | "butterfly_scrambler_32.json" => {
+                        | "butterfly_scrambler_32.json"
+                        | "sycamore_sampling_53.json" => {
                             ui.active_central_tab = CentralPanelTab::Circuit;
                             ui.layout_view = LayoutView::Follow;
                             let default_bytes = if template_name == "ising_chain_1000.json" {
@@ -83,6 +84,9 @@ pub fn handle_menu_bar_message(state: &mut AppState, message: Message, _messages
 
 #[cfg(test)]
 mod showcase_tests;
+
+#[cfg(test)]
+mod sycamore_sampling_tests;
 
 #[cfg(test)]
 mod hubbard_tests;

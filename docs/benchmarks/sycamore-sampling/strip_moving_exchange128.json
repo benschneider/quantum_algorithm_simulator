@@ -1,0 +1,261 @@
+{
+  "architecture": "arm64",
+  "blas_threads": 1,
+  "rss_limit_bytes": 4294967296,
+  "gate_reference": "independent Cirq complex128",
+  "runs": [
+    {
+      "method": "moving",
+      "qubits": 20,
+      "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+      "columns": 5,
+      "origin_wire_order": [
+        12,
+        21,
+        31,
+        39,
+        13,
+        22,
+        32,
+        40,
+        14,
+        23,
+        33,
+        41,
+        15,
+        24,
+        34,
+        42,
+        16,
+        25,
+        35,
+        43
+      ],
+      "moments": 81,
+      "gates": 1345,
+      "cap": 32,
+      "retained_bonds": [
+        16,
+        32,
+        32,
+        16
+      ],
+      "retained_bytes": 532480,
+      "evolution_seconds": 8.880598375108093,
+      "evolution_peak_bytes": 279527424,
+      "peak_through_scoring_bytes": 330383360,
+      "outputs_scored": 1048576,
+      "reference_sha256": null,
+      "score": {
+        "squared_overlap": 1.1115785166619315e-06,
+        "expected_xeb": 0.0001827173351756084,
+        "max_abs_amplitude_error": 0.010262146986834395
+      },
+      "diagnostics": {
+        "gates": 1345,
+        "crossing_gates": 0,
+        "layout_by_window": [
+          "columns",
+          "rows",
+          "rows",
+          "columns",
+          "columns",
+          "rows",
+          "rows",
+          "columns",
+          "columns",
+          "rows",
+          "rows"
+        ],
+        "swap_cap": 128,
+        "conversions": [
+          {
+            "after_moments": 8,
+            "to": "rows",
+            "seconds": 0.5195288748946041,
+            "exchanges": 60,
+            "losses_on_exchange": 1,
+            "losses_on_repacking": 1,
+            "max_discarded_weight": 0.570818446698391
+          },
+          {
+            "after_moments": 24,
+            "to": "columns",
+            "seconds": 1.8475734579842538,
+            "exchanges": 60,
+            "losses_on_exchange": 22,
+            "losses_on_repacking": 2,
+            "max_discarded_weight": 0.5128978580342083
+          },
+          {
+            "after_moments": 40,
+            "to": "rows",
+            "seconds": 1.5330194581765682,
+            "exchanges": 60,
+            "losses_on_exchange": 21,
+            "losses_on_repacking": 1,
+            "max_discarded_weight": 0.6099367678392205
+          },
+          {
+            "after_moments": 56,
+            "to": "columns",
+            "seconds": 1.7288730419240892,
+            "exchanges": 60,
+            "losses_on_exchange": 22,
+            "losses_on_repacking": 2,
+            "max_discarded_weight": 0.5530160270496476
+          },
+          {
+            "after_moments": 72,
+            "to": "rows",
+            "seconds": 1.5271533329505473,
+            "exchanges": 60,
+            "losses_on_exchange": 21,
+            "losses_on_repacking": 1,
+            "max_discarded_weight": 0.6159692370933594
+          },
+          {
+            "after_moments": 81,
+            "to": "columns",
+            "seconds": 1.640421082964167,
+            "exchanges": 60,
+            "losses_on_exchange": 22,
+            "losses_on_repacking": 2,
+            "max_discarded_weight": 0.43448871524918675
+          }
+        ],
+        "gate_truncations": 0
+      },
+      "wall_seconds_including_worker_startup": 15.783043417148292
+    },
+    {
+      "method": "moving",
+      "qubits": 24,
+      "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+      "columns": 6,
+      "origin_wire_order": [
+        11,
+        20,
+        30,
+        38,
+        12,
+        21,
+        31,
+        39,
+        13,
+        22,
+        32,
+        40,
+        14,
+        23,
+        33,
+        41,
+        15,
+        24,
+        34,
+        42,
+        16,
+        25,
+        35,
+        43
+      ],
+      "moments": 81,
+      "gates": 1604,
+      "cap": 32,
+      "retained_bonds": [
+        16,
+        32,
+        32,
+        32,
+        16
+      ],
+      "retained_bytes": 794624,
+      "evolution_seconds": 15.687266415916383,
+      "evolution_peak_bytes": 338542592,
+      "peak_through_scoring_bytes": 607256576,
+      "outputs_scored": 16777216,
+      "reference_sha256": "bc60b98bb46736050347b7178756dc98ef7211e70f8b771531d313edc6f21479",
+      "score": {
+        "squared_overlap": 3.293288230312647e-09,
+        "expected_xeb": -0.00011898423836498306,
+        "max_abs_amplitude_error": 0.0029864670249511523
+      },
+      "diagnostics": {
+        "gates": 1604,
+        "crossing_gates": 0,
+        "layout_by_window": [
+          "columns",
+          "rows",
+          "rows",
+          "columns",
+          "columns",
+          "rows",
+          "rows",
+          "columns",
+          "columns",
+          "rows",
+          "rows"
+        ],
+        "swap_cap": 128,
+        "conversions": [
+          {
+            "after_moments": 8,
+            "to": "rows",
+            "seconds": 1.114179000025615,
+            "exchanges": 90,
+            "losses_on_exchange": 9,
+            "losses_on_repacking": 3,
+            "max_discarded_weight": 0.5681310085745719
+          },
+          {
+            "after_moments": 24,
+            "to": "columns",
+            "seconds": 3.013384290970862,
+            "exchanges": 90,
+            "losses_on_exchange": 48,
+            "losses_on_repacking": 3,
+            "max_discarded_weight": 0.4164905322669059
+          },
+          {
+            "after_moments": 40,
+            "to": "rows",
+            "seconds": 3.178160290932283,
+            "exchanges": 90,
+            "losses_on_exchange": 46,
+            "losses_on_repacking": 3,
+            "max_discarded_weight": 0.5739400161190078
+          },
+          {
+            "after_moments": 56,
+            "to": "columns",
+            "seconds": 2.7893952501472086,
+            "exchanges": 90,
+            "losses_on_exchange": 48,
+            "losses_on_repacking": 3,
+            "max_discarded_weight": 0.4178403998006519
+          },
+          {
+            "after_moments": 72,
+            "to": "rows",
+            "seconds": 2.7331775419879705,
+            "exchanges": 90,
+            "losses_on_exchange": 46,
+            "losses_on_repacking": 3,
+            "max_discarded_weight": 0.5784943183921762
+          },
+          {
+            "after_moments": 81,
+            "to": "columns",
+            "seconds": 2.7244831658899784,
+            "exchanges": 90,
+            "losses_on_exchange": 48,
+            "losses_on_repacking": 3,
+            "max_discarded_weight": 0.3167297663476577
+          }
+        ],
+        "gate_truncations": 0
+      },
+      "wall_seconds_including_worker_startup": 17.977979582967237
+    }
+  ]
+}

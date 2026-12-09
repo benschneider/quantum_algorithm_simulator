@@ -400,3 +400,42 @@ fn ccnot_accepts_a_palette_preview_and_reports_incomplete_or_extra_wires() {
         assert!(result.diagnostics.iter().any(|e| e.message.contains("requires 3 qubits")));
     }
 }
+
+#[test]
+fn calibrated_gate_parameters_match_exchange_and_axis_phase_conventions() {
+    let registry = GateRegistry::default();
+    let (theta, phi) = (-0.51_f32, 0.23_f32);
+    let expected = DMatrix::from_diagonal(&ket(&[
+        c(1.0, 0.0), c(theta.cos(), 0.0), c(theta.cos(), 0.0), Complex::from_polar(1.0, -phi)
+    ]));
+    for wires in [[0, 1], [1, 0]] {
+        let mut expected = expected.clone();
+        expected[(1, 2)] = c(0.0, -theta.sin());
+        expected[(2, 1)] = expected[(1, 2)];
+        let actual = registry_matrix(&registry, Gate::FSim, &[theta, phi], &wires);
+        assert_matrices_close(&actual, &expected);
+    }
+    let actual = registry_matrix(&registry, Gate::PhasedXPow, &[0.25, -0.5], &[0]);
+    let z = registry_matrix(&registry, Gate::ZPow, &[0.25], &[0]);
+    let x = registry_matrix(&registry, Gate::XPow, &[-0.5], &[0]);
+    assert_matrices_close(&actual, &(&z * x * z.adjoint()));
+}
+
+#[test]
+fn calibrated_gate_validation_reaches_dense_grouped_and_auto_routes() {
+    for (gate, wires) in [(Gate::FSim, vec![0, 1]), (Gate::PhasedXPow, vec![1])] {
+        for params in [vec![], vec![0.25], vec![0.25, 0.5, 1.0], vec![0.25, f32::NAN]] {
+            let mut c = Circuit::new(2);
+            c.steps.push(vec![Operation::new(gate.clone(), wires.clone(), params)]);
+            assert!(c.run_grouped_prefix(1).is_err());
+            assert!(c.run_compact_prefix(1).is_err());
+            assert!(!c.prepare_for_execution().is_empty());
+        }
+        let wrong_wires = if wires.len() == 2 { vec![0] } else { vec![0, 1] };
+        let mut c = Circuit::new(2);
+        c.steps.push(vec![Operation::new(gate, wrong_wires, vec![0.25, 0.5])]);
+        assert!(c.run_grouped_prefix(1).is_err());
+        assert!(c.run_compact_prefix(1).is_err());
+        assert!(!c.prepare_for_execution().is_empty());
+    }
+}

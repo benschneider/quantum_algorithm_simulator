@@ -1,0 +1,202 @@
+[
+  {
+    "kernel": "reduced",
+    "evolution_cap": 32,
+    "readout_cap": 32,
+    "evolution_seconds": 0.13455445901490748,
+    "readout_compression_seconds": 1.0958174243569374e-05,
+    "evolution_tensor_bytes": 532480,
+    "readout_tensor_bytes": 532480,
+    "process_peak_through_evolution_bytes": 239517696,
+    "before_compression": {
+      "squared_overlap": 0.017491440110549313,
+      "expected_xeb": 0.027936609401747692
+    },
+    "after_compression": {
+      "squared_overlap": 0.017491440110549313,
+      "expected_xeb": 0.027936609401747692
+    },
+    "moments": 41
+  },
+  {
+    "kernel": "reduced",
+    "evolution_cap": 32,
+    "readout_cap": 32,
+    "evolution_seconds": 0.18159612477757037,
+    "readout_compression_seconds": 9.457813575863838e-06,
+    "evolution_tensor_bytes": 532480,
+    "readout_tensor_bytes": 532480,
+    "process_peak_through_evolution_bytes": 236830720,
+    "before_compression": {
+      "squared_overlap": 0.017491440110549313,
+      "expected_xeb": 0.027936609401747692
+    },
+    "after_compression": {
+      "squared_overlap": 0.017491440110549313,
+      "expected_xeb": 0.027936609401747692
+    },
+    "moments": 41,
+    "bond_allocation": {
+      "pilot_cap": 16,
+      "ranks": [
+        16,
+        32,
+        32,
+        16
+      ],
+      "uniform_payload_budget": 532480,
+      "planned_payload_bytes": 532480,
+      "pilot_seconds": 0.048516167094931006
+    }
+  },
+  {
+    "kernel": "reduced",
+    "evolution_cap": 128,
+    "readout_cap": 32,
+    "evolution_seconds": 1.587798124877736,
+    "readout_compression_seconds": 0.02952308300882578,
+    "evolution_tensor_bytes": 5251072,
+    "readout_tensor_bytes": 532480,
+    "process_peak_through_evolution_bytes": 279461888,
+    "before_compression": {
+      "squared_overlap": 0.21574566589898375,
+      "expected_xeb": 0.2282071049240173
+    },
+    "after_compression": {
+      "squared_overlap": 0.04204864206624745,
+      "expected_xeb": 0.054962411053920635
+    },
+    "moments": 41
+  },
+  {
+    "kernel": "reduced",
+    "evolution_cap": 128,
+    "readout_cap": 32,
+    "evolution_seconds": 1.970389666967094,
+    "readout_compression_seconds": 0.026948667131364346,
+    "evolution_tensor_bytes": 5248768,
+    "readout_tensor_bytes": 532480,
+    "process_peak_through_evolution_bytes": 294256640,
+    "before_compression": {
+      "squared_overlap": 0.21663544822057754,
+      "expected_xeb": 0.22907523242642225
+    },
+    "after_compression": {
+      "squared_overlap": 0.04225322816248606,
+      "expected_xeb": 0.05570585084030477
+    },
+    "moments": 41,
+    "bond_allocation": {
+      "pilot_cap": 64,
+      "ranks": [
+        16,
+        131,
+        125,
+        16
+      ],
+      "uniform_payload_budget": 5251072,
+      "planned_payload_bytes": 5248768,
+      "pilot_seconds": 0.5476352921687067
+    }
+  },
+  {
+    "kernel": "reduced",
+    "evolution_cap": 32,
+    "readout_cap": 32,
+    "evolution_seconds": 0.4107843330129981,
+    "readout_compression_seconds": 6.417045369744301e-06,
+    "evolution_tensor_bytes": 532480,
+    "readout_tensor_bytes": 532480,
+    "process_peak_through_evolution_bytes": 235372544,
+    "before_compression": {
+      "squared_overlap": 1.221397066398658e-06,
+      "expected_xeb": -0.0004359777925947439
+    },
+    "after_compression": {
+      "squared_overlap": 1.221397066398658e-06,
+      "expected_xeb": -0.0004359777925947439
+    },
+    "moments": 81
+  },
+  {
+    "kernel": "reduced",
+    "evolution_cap": 32,
+    "readout_cap": 32,
+    "evolution_seconds": 0.529204708058387,
+    "readout_compression_seconds": 6.1248429119586945e-06,
+    "evolution_tensor_bytes": 532480,
+    "readout_tensor_bytes": 532480,
+    "process_peak_through_evolution_bytes": 235520000,
+    "before_compression": {
+      "squared_overlap": 1.221397066398658e-06,
+      "expected_xeb": -0.0004359777925947439
+    },
+    "after_compression": {
+      "squared_overlap": 1.221397066398658e-06,
+      "expected_xeb": -0.0004359777925947439
+    },
+    "moments": 81,
+    "bond_allocation": {
+      "pilot_cap": 16,
+      "ranks": [
+        16,
+        32,
+        32,
+        16
+      ],
+      "uniform_payload_budget": 532480,
+      "planned_payload_bytes": 532480,
+      "pilot_seconds": 0.1259482919704169
+    }
+  },
+  {
+    "kernel": "reduced",
+    "evolution_cap": 128,
+    "readout_cap": 32,
+    "evolution_seconds": 5.534088124986738,
+    "readout_compression_seconds": 0.029518791008740664,
+    "evolution_tensor_bytes": 5251072,
+    "readout_tensor_bytes": 532480,
+    "process_peak_through_evolution_bytes": 281460736,
+    "before_compression": {
+      "squared_overlap": 0.0005187797511105229,
+      "expected_xeb": 0.0003912657805364983
+    },
+    "after_compression": {
+      "squared_overlap": 6.522410153393589e-05,
+      "expected_xeb": -0.0003035135118010235
+    },
+    "moments": 81
+  },
+  {
+    "kernel": "reduced",
+    "evolution_cap": 128,
+    "readout_cap": 32,
+    "evolution_seconds": 6.674523583147675,
+    "readout_compression_seconds": 0.026103416923433542,
+    "evolution_tensor_bytes": 5250048,
+    "readout_tensor_bytes": 532480,
+    "process_peak_through_evolution_bytes": 294256640,
+    "before_compression": {
+      "squared_overlap": 0.0005160540678486644,
+      "expected_xeb": 0.0012738464997139598
+    },
+    "after_compression": {
+      "squared_overlap": 7.089377677179108e-05,
+      "expected_xeb": -0.0006363534053415165
+    },
+    "moments": 81,
+    "bond_allocation": {
+      "pilot_cap": 64,
+      "ranks": [
+        16,
+        130,
+        126,
+        16
+      ],
+      "uniform_payload_budget": 5251072,
+      "planned_payload_bytes": 5250048,
+      "pilot_seconds": 1.7648592081386596
+    }
+  }
+]

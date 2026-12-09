@@ -6,7 +6,7 @@ use rand::{rngs::StdRng, RngCore, SeedableRng};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
-const MAX_RANK: usize = 20;
+pub(super) const MAX_RANK: usize = 20;
 pub(super) const CACHE_BYTES: usize = 32 << 20;
 pub(super) const MAX_LIVE_BYTES: usize = 64 << 20;
 // A streamed entry persists while other subtrees run; both limits apply.
@@ -381,6 +381,7 @@ fn order(
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Decline {
     Structure,
+    NoOrder { spent_ns: f64 },
     Cost { spent_ns: f64 },
 }
 
@@ -448,7 +449,7 @@ pub(super) fn search(
         .unwrap_or(96);
     let bits = usize::BITS - (addresses.len() - 1).leading_zeros();
     if original && failure::known(leaves, bits, attempts) {
-        return Err(Decline::Structure);
+        return Err(Decline::NoOrder { spent_ns: 0.0 });
     }
     let mut projections = Projections::new(addresses);
     if let Some(decision) = memo::get(leaves, &projections, addresses.len(), pass, budget) {
@@ -505,7 +506,9 @@ pub(super) fn search(
             spent_ns: pass.spent() + attempts as f64 * ns_per_tree,
         }
     } else {
-        Decline::Structure
+        Decline::NoOrder {
+            spent_ns: pass.spent() + attempts as f64 * ns_per_tree,
+        }
     });
     if completed || !original {
         memo::remember(

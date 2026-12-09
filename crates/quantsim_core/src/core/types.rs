@@ -222,6 +222,7 @@ pub enum Gate {
     CXPow, CYPow, CZPow,
     XPow, YPow, ZPow,
     CCZPow,
+    FSim, PhasedXPow,
     Custom,
 }
 

@@ -1,0 +1,1294 @@
+[
+  {
+    "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+    "columns": 5,
+    "qubits": 20,
+    "moments": 81,
+    "cap": 128,
+    "work_cap": 128,
+    "window": 0,
+    "sweeps": 0,
+    "readout_cap": 32,
+    "evolution_seconds": 4.7113401661626995,
+    "evolution_peak_bytes": 281853952,
+    "peak_through_scoring_bytes": 332808192,
+    "before_readout_compression": {
+      "squared_overlap": 0.0005791870252243774,
+      "expected_xeb": -0.0005490340457977583,
+      "max_abs_amplitude_error": 0.0050854118252030445
+    },
+    "final": {
+      "squared_overlap": 9.898251762644076e-05,
+      "expected_xeb": -0.0003019308386903452,
+      "max_abs_amplitude_error": 0.00586427746161733
+    },
+    "windows": [],
+    "count_crossings": false,
+    "readout_target_fits": []
+  },
+  {
+    "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+    "columns": 5,
+    "qubits": 20,
+    "moments": 81,
+    "cap": 128,
+    "work_cap": 192,
+    "window": 8,
+    "sweeps": 0,
+    "readout_cap": 32,
+    "evolution_seconds": 7.986147041199729,
+    "evolution_peak_bytes": 352501760,
+    "peak_through_scoring_bytes": 386629632,
+    "before_readout_compression": {
+      "squared_overlap": 0.006322499338903947,
+      "expected_xeb": 0.008386697670377696,
+      "max_abs_amplitude_error": 0.005256846369750827
+    },
+    "final": {
+      "squared_overlap": 0.0008984968678197229,
+      "expected_xeb": 0.001192188994321608,
+      "max_abs_amplitude_error": 0.005526209995693314
+    },
+    "windows": [
+      {
+        "first_moment": 1,
+        "last_moment": 8,
+        "target_truncations": 0,
+        "target_splits": 0,
+        "target_max_discarded_weight": 0.0,
+        "target_bytes": 1280,
+        "retained_bytes": 1280,
+        "fit_squared_overlaps": [
+          1.0
+        ],
+        "evolution_seconds": 0.002209792146459222,
+        "compression_and_diagnostics_seconds": 1.5042023733258247e-05
+      },
+      {
+        "first_moment": 9,
+        "last_moment": 16,
+        "target_truncations": 2,
+        "target_splits": 16,
+        "target_max_discarded_weight": 1.6924003014827138e-10,
+        "target_bytes": 11018240,
+        "retained_bytes": 5251072,
+        "fit_squared_overlaps": [
+          0.9999999943939373
+        ],
+        "evolution_seconds": 0.3192362079862505,
+        "compression_and_diagnostics_seconds": 0.13907908299006522
+      },
+      {
+        "first_moment": 17,
+        "last_moment": 24,
+        "target_truncations": 8,
+        "target_splits": 16,
+        "target_max_discarded_weight": 0.11856315278451117,
+        "target_bytes": 11018240,
+        "retained_bytes": 5251072,
+        "fit_squared_overlaps": [
+          0.6406577064271868
+        ],
+        "evolution_seconds": 1.7255868329666555,
+        "compression_and_diagnostics_seconds": 0.1387047921307385
+      },
+      {
+        "first_moment": 25,
+        "last_moment": 32,
+        "target_truncations": 0,
+        "target_splits": 0,
+        "target_max_discarded_weight": 0.0,
+        "target_bytes": 5251072,
+        "retained_bytes": 5251072,
+        "fit_squared_overlaps": [
+          1.0
+        ],
+        "evolution_seconds": 0.026539457961916924,
+        "compression_and_diagnostics_seconds": 2.1792016923427582e-05
+      },
+      {
+        "first_moment": 33,
+        "last_moment": 40,
+        "target_truncations": 0,
+        "target_splits": 0,
+        "target_max_discarded_weight": 0.0,
+        "target_bytes": 5251072,
+        "retained_bytes": 5251072,
+        "fit_squared_overlaps": [
+          1.0
+        ],
+        "evolution_seconds": 0.023520749993622303,
+        "compression_and_diagnostics_seconds": 1.854216679930687e-05
+      },
+      {
+        "first_moment": 41,
+        "last_moment": 48,
+        "target_truncations": 8,
+        "target_splits": 16,
+        "target_max_discarded_weight": 0.12756469332461523,
+        "target_bytes": 11018240,
+        "retained_bytes": 5251072,
+        "fit_squared_overlaps": [
+          0.6164266592661622
+        ],
+        "evolution_seconds": 1.7180938750971109,
+        "compression_and_diagnostics_seconds": 0.13946366705931723
+      },
+      {
+        "first_moment": 49,
+        "last_moment": 56,
+        "target_truncations": 8,
+        "target_splits": 16,
+        "target_max_discarded_weight": 0.1237095660143604,
+        "target_bytes": 11018240,
+        "retained_bytes": 5251072,
+        "fit_squared_overlaps": [
+          0.6168218573274089
+        ],
+        "evolution_seconds": 1.7125592499505728,
+        "compression_and_diagnostics_seconds": 0.13854129216633737
+      },
+      {
+        "first_moment": 57,
+        "last_moment": 64,
+        "target_truncations": 0,
+        "target_splits": 0,
+        "target_max_discarded_weight": 0.0,
+        "target_bytes": 5251072,
+        "retained_bytes": 5251072,
+        "fit_squared_overlaps": [
+          1.0
+        ],
+        "evolution_seconds": 0.023904958041384816,
+        "compression_and_diagnostics_seconds": 1.8541933968663216e-05
+      },
+      {
+        "first_moment": 65,
+        "last_moment": 72,
+        "target_truncations": 0,
+        "target_splits": 0,
+        "target_max_discarded_weight": 0.0,
+        "target_bytes": 5251072,
+        "retained_bytes": 5251072,
+        "fit_squared_overlaps": [
+          1.0
+        ],
+        "evolution_seconds": 0.023701875004917383,
+        "compression_and_diagnostics_seconds": 1.4499993994832039e-05
+      },
+      {
+        "first_moment": 73,
+        "last_moment": 80,
+        "target_truncations": 8,
+        "target_splits": 16,
+        "target_max_discarded_weight": 0.11832538727457856,
+        "target_bytes": 11018240,
+        "retained_bytes": 5251072,
+        "fit_squared_overlaps": [
+          0.6177205360515837
+        ],
+        "evolution_seconds": 1.7127189999446273,
+        "compression_and_diagnostics_seconds": 0.1382784580346197
+      },
+      {
+        "first_moment": 81,
+        "last_moment": 81,
+        "target_truncations": 0,
+        "target_splits": 0,
+        "target_max_discarded_weight": 0.0,
+        "target_bytes": 5251072,
+        "retained_bytes": 5251072,
+        "fit_squared_overlaps": [
+          1.0
+        ],
+        "evolution_seconds": 0.003849708940833807,
+        "compression_and_diagnostics_seconds": 1.8208054825663567e-05
+      }
+    ],
+    "count_crossings": false,
+    "readout_target_fits": []
+  },
+  {
+    "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+    "columns": 5,
+    "qubits": 20,
+    "moments": 81,
+    "cap": 128,
+    "work_cap": 192,
+    "window": 8,
+    "sweeps": 1,
+    "readout_cap": 32,
+    "evolution_seconds": 8.640569875016809,
+    "evolution_peak_bytes": 334659584,
+    "peak_through_scoring_bytes": 368836608,
+    "before_readout_compression": {
+      "squared_overlap": 0.006425845081212397,
+      "expected_xeb": 0.006784320339265015,
+      "max_abs_amplitude_error": 0.005225328332554745
+    },
+    "final": {
+      "squared_overlap": 0.0008879290585078355,
+      "expected_xeb": 0.002562896032891615,
+      "max_abs_amplitude_error": 0.005567523996979855
+    },
+    "windows": [
+      {
+        "first_moment": 1,
+        "last_moment": 8,
+        "target_truncations": 0,
+        "target_splits": 0,
+        "target_max_discarded_weight": 0.0,
+        "target_bytes": 1280,
+        "retained_bytes": 1280,
+        "fit_squared_overlaps": [
+          1.0
+        ],
+        "evolution_seconds": 0.0021895410027354956,
+        "compression_and_diagnostics_seconds": 1.5292083844542503e-05
+      },
+      {
+        "first_moment": 9,
+        "last_moment": 16,
+        "target_truncations": 2,
+        "target_splits": 16,
+        "target_max_discarded_weight": 1.6924003014827138e-10,
+        "target_bytes": 11018240,
+        "retained_bytes": 5251072,
+        "fit_squared_overlaps": [
+          0.9999999943939373,
+          0.9999999943939404
+        ],
+        "evolution_seconds": 0.3240481249522418,
+        "compression_and_diagnostics_seconds": 0.27276204200461507
+      },
+      {
+        "first_moment": 17,
+        "last_moment": 24,
+        "target_truncations": 8,
+        "target_splits": 16,
+        "target_max_discarded_weight": 0.11856315278638535,
+        "target_bytes": 11018240,
+        "retained_bytes": 5251072,
+        "fit_squared_overlaps": [
+          0.6406577064268195,
+          0.6440344104335253
+        ],
+        "evolution_seconds": 1.7118451660498977,
+        "compression_and_diagnostics_seconds": 0.275962500134483
+      },
+      {
+        "first_moment": 25,
+        "last_moment": 32,
+        "target_truncations": 0,
+        "target_splits": 0,
+        "target_max_discarded_weight": 0.0,
+        "target_bytes": 5251072,
+        "retained_bytes": 5251072,
+        "fit_squared_overlaps": [
+          1.0
+        ],
+        "evolution_seconds": 0.023946583969518542,
+        "compression_and_diagnostics_seconds": 2.1458137780427933e-05
+      },
+      {
+        "first_moment": 33,
+        "last_moment": 40,
+        "target_truncations": 0,
+        "target_splits": 0,
+        "target_max_discarded_weight": 0.0,
+        "target_bytes": 5251072,
+        "retained_bytes": 5251072,
+        "fit_squared_overlaps": [
+          1.0
+        ],
+        "evolution_seconds": 0.02342354110442102,
+        "compression_and_diagnostics_seconds": 1.4083925634622574e-05
+      },
+      {
+        "first_moment": 41,
+        "last_moment": 48,
+        "target_truncations": 8,
+        "target_splits": 16,
+        "target_max_discarded_weight": 0.12760561556428104,
+        "target_bytes": 11018240,
+        "retained_bytes": 5251072,
+        "fit_squared_overlaps": [
+          0.6166703647776345,
+          0.6204365426335136
+        ],
+        "evolution_seconds": 1.7111406659241766,
+        "compression_and_diagnostics_seconds": 0.270788166904822
+      },
+      {
+        "first_moment": 49,
+        "last_moment": 56,
+        "target_truncations": 8,
+        "target_splits": 16,
+        "target_max_discarded_weight": 0.122956208079186,
+        "target_bytes": 11018240,
+        "retained_bytes": 5251072,
+        "fit_squared_overlaps": [
+          0.6162436246559891,
+          0.6199859889680551
+        ],
+        "evolution_seconds": 1.7176077500917017,
+        "compression_and_diagnostics_seconds": 0.27140258299186826
+      },
+      {
+        "first_moment": 57,
+        "last_moment": 64,
+        "target_truncations": 0,
+        "target_splits": 0,
+        "target_max_discarded_weight": 0.0,
+        "target_bytes": 5251072,
+        "retained_bytes": 5251072,
+        "fit_squared_overlaps": [
+          1.0
+        ],
+        "evolution_seconds": 0.024049959145486355,
+        "compression_and_diagnostics_seconds": 2.3250002413988113e-05
+      },
+      {
+        "first_moment": 65,
+        "last_moment": 72,
+        "target_truncations": 0,
+        "target_splits": 0,
+        "target_max_discarded_weight": 0.0,
+        "target_bytes": 5251072,
+        "retained_bytes": 5251072,
+        "fit_squared_overlaps": [
+          1.0
+        ],
+        "evolution_seconds": 0.02357179205864668,
+        "compression_and_diagnostics_seconds": 1.4457851648330688e-05
+      },
+      {
+        "first_moment": 73,
+        "last_moment": 80,
+        "target_truncations": 8,
+        "target_splits": 16,
+        "target_max_discarded_weight": 0.12008807870571662,
+        "target_bytes": 11018240,
+        "retained_bytes": 5251072,
+        "fit_squared_overlaps": [
+          0.6191278790636444,
+          0.6227126335853992
+        ],
+        "evolution_seconds": 1.7128684998024255,
+        "compression_and_diagnostics_seconds": 0.27097850013524294
+      },
+      {
+        "first_moment": 81,
+        "last_moment": 81,
+        "target_truncations": 0,
+        "target_splits": 0,
+        "target_max_discarded_weight": 0.0,
+        "target_bytes": 5251072,
+        "retained_bytes": 5251072,
+        "fit_squared_overlaps": [
+          1.0
+        ],
+        "evolution_seconds": 0.0038272920064628124,
+        "compression_and_diagnostics_seconds": 1.770816743373871e-05
+      }
+    ],
+    "count_crossings": false,
+    "readout_target_fits": []
+  },
+  {
+    "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+    "columns": 5,
+    "qubits": 20,
+    "moments": 81,
+    "cap": 128,
+    "work_cap": 192,
+    "window": 16,
+    "sweeps": 1,
+    "readout_cap": 32,
+    "evolution_seconds": 8.699850541073829,
+    "evolution_peak_bytes": 347340800,
+    "peak_through_scoring_bytes": 381468672,
+    "before_readout_compression": {
+      "squared_overlap": 0.006425845081216467,
+      "expected_xeb": 0.0067843203394153395,
+      "max_abs_amplitude_error": 0.00522532833254711
+    },
+    "final": {
+      "squared_overlap": 0.0008879290585011744,
+      "expected_xeb": 0.002562896032806128,
+      "max_abs_amplitude_error": 0.00556752399686161
+    },
+    "windows": [
+      {
+        "first_moment": 1,
+        "last_moment": 16,
+        "target_truncations": 2,
+        "target_splits": 16,
+        "target_max_discarded_weight": 1.6924003014827138e-10,
+        "target_bytes": 11018240,
+        "retained_bytes": 5251072,
+        "fit_squared_overlaps": [
+          0.9999999943939373,
+          0.9999999943939404
+        ],
+        "evolution_seconds": 0.3224530001170933,
+        "compression_and_diagnostics_seconds": 0.27538975002244115
+      },
+      {
+        "first_moment": 17,
+        "last_moment": 32,
+        "target_truncations": 8,
+        "target_splits": 16,
+        "target_max_discarded_weight": 0.11856315278638535,
+        "target_bytes": 11018240,
+        "retained_bytes": 5251072,
+        "fit_squared_overlaps": [
+          0.6406577064268185,
+          0.6440344104335244
+        ],
+        "evolution_seconds": 1.7624117080122232,
+        "compression_and_diagnostics_seconds": 0.2713178750127554
+      },
+      {
+        "first_moment": 33,
+        "last_moment": 48,
+        "target_truncations": 8,
+        "target_splits": 16,
+        "target_max_discarded_weight": 0.12760561556428104,
+        "target_bytes": 11018240,
+        "retained_bytes": 5251072,
+        "fit_squared_overlaps": [
+          0.6166703647776334,
+          0.620436542633513
+        ],
+        "evolution_seconds": 1.7368258750066161,
+        "compression_and_diagnostics_seconds": 0.27210295805707574
+      },
+      {
+        "first_moment": 49,
+        "last_moment": 64,
+        "target_truncations": 8,
+        "target_splits": 16,
+        "target_max_discarded_weight": 0.12295620807918642,
+        "target_bytes": 11018240,
+        "retained_bytes": 5251072,
+        "fit_squared_overlaps": [
+          0.6162436246559873,
+          0.6199859889680537
+        ],
+        "evolution_seconds": 1.7700959998182952,
+        "compression_and_diagnostics_seconds": 0.2712141671217978
+      },
+      {
+        "first_moment": 65,
+        "last_moment": 80,
+        "target_truncations": 8,
+        "target_splits": 16,
+        "target_max_discarded_weight": 0.1200880787057354,
+        "target_bytes": 11018240,
+        "retained_bytes": 5251072,
+        "fit_squared_overlaps": [
+          0.6191278790636547,
+          0.6227126335854023
+        ],
+        "evolution_seconds": 1.7403287088964134,
+        "compression_and_diagnostics_seconds": 0.2737730829976499
+      },
+      {
+        "first_moment": 81,
+        "last_moment": 81,
+        "target_truncations": 0,
+        "target_splits": 0,
+        "target_max_discarded_weight": 0.0,
+        "target_bytes": 5251072,
+        "retained_bytes": 5251072,
+        "fit_squared_overlaps": [
+          1.0
+        ],
+        "evolution_seconds": 0.0038705000188201666,
+        "compression_and_diagnostics_seconds": 1.6999896615743637e-05
+      }
+    ],
+    "count_crossings": false,
+    "readout_target_fits": []
+  },
+  {
+    "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+    "columns": 5,
+    "qubits": 20,
+    "moments": 81,
+    "cap": 192,
+    "work_cap": 192,
+    "window": 0,
+    "sweeps": 0,
+    "readout_cap": 32,
+    "evolution_seconds": 8.242620916804299,
+    "evolution_peak_bytes": 314720256,
+    "peak_through_scoring_bytes": 355155968,
+    "before_readout_compression": {
+      "squared_overlap": 0.028587775059084095,
+      "expected_xeb": 0.02923621947186339,
+      "max_abs_amplitude_error": 0.004766226964550133
+    },
+    "final": {
+      "squared_overlap": 0.002550386865725122,
+      "expected_xeb": 0.0035575719421607754,
+      "max_abs_amplitude_error": 0.0056796210397483116
+    },
+    "windows": [],
+    "count_crossings": false,
+    "readout_target_fits": []
+  },
+  {
+    "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+    "columns": 6,
+    "qubits": 24,
+    "moments": 81,
+    "cap": 128,
+    "work_cap": 128,
+    "window": 0,
+    "sweeps": 0,
+    "readout_cap": 32,
+    "evolution_seconds": 9.58501095790416,
+    "evolution_peak_bytes": 336166912,
+    "peak_through_scoring_bytes": 605487104,
+    "before_readout_compression": {
+      "squared_overlap": 4.850186068842006e-07,
+      "expected_xeb": -0.0004412536379334586,
+      "max_abs_amplitude_error": 0.0015301408193208615
+    },
+    "final": {
+      "squared_overlap": 1.3819264693517663e-08,
+      "expected_xeb": -7.040000514657585e-06,
+      "max_abs_amplitude_error": 0.0017499584086701516
+    },
+    "windows": [],
+    "count_crossings": false,
+    "readout_target_fits": []
+  },
+  {
+    "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+    "columns": 6,
+    "qubits": 24,
+    "moments": 81,
+    "cap": 128,
+    "work_cap": 192,
+    "window": 8,
+    "sweeps": 0,
+    "readout_cap": 32,
+    "evolution_seconds": 18.41252833395265,
+    "evolution_peak_bytes": 542294016,
+    "peak_through_scoring_bytes": 811073536,
+    "before_readout_compression": {
+      "squared_overlap": 1.3029613134622822e-06,
+      "expected_xeb": 0.00014289279993673354,
+      "max_abs_amplitude_error": 0.0014432060739258939
+    },
+    "final": {
+      "squared_overlap": 1.284356407552293e-08,
+      "expected_xeb": -0.0006675438621025487,
+      "max_abs_amplitude_error": 0.0016396856215473133
+    },
+    "windows": [
+      {
+        "first_moment": 1,
+        "last_moment": 8,
+        "target_truncations": 0,
+        "target_splits": 0,
+        "target_max_discarded_weight": 0.0,
+        "target_bytes": 1536,
+        "retained_bytes": 1536,
+        "fit_squared_overlaps": [
+          1.0
+        ],
+        "evolution_seconds": 0.002650375012308359,
+        "compression_and_diagnostics_seconds": 1.7999904230237007e-05
+      },
+      {
+        "first_moment": 9,
+        "last_moment": 16,
+        "target_truncations": 3,
+        "target_splits": 20,
+        "target_max_discarded_weight": 8.597093034932671e-10,
+        "target_bytes": 20455424,
+        "retained_bytes": 9445376,
+        "fit_squared_overlaps": [
+          0.9999999901759136
+        ],
+        "evolution_seconds": 0.5121387089602649,
+        "compression_and_diagnostics_seconds": 0.26187591603957117
+      },
+      {
+        "first_moment": 17,
+        "last_moment": 24,
+        "target_truncations": 12,
+        "target_splits": 20,
+        "target_max_discarded_weight": 0.4950959516090012,
+        "target_bytes": 20455424,
+        "retained_bytes": 9445376,
+        "fit_squared_overlaps": [
+          0.6285426613498535
+        ],
+        "evolution_seconds": 4.133052875055,
+        "compression_and_diagnostics_seconds": 0.2636039589997381
+      },
+      {
+        "first_moment": 25,
+        "last_moment": 32,
+        "target_truncations": 0,
+        "target_splits": 0,
+        "target_max_discarded_weight": 0.0,
+        "target_bytes": 9445376,
+        "retained_bytes": 9445376,
+        "fit_squared_overlaps": [
+          1.0
+        ],
+        "evolution_seconds": 0.04093608306720853,
+        "compression_and_diagnostics_seconds": 2.3041851818561554e-05
+      },
+      {
+        "first_moment": 33,
+        "last_moment": 40,
+        "target_truncations": 0,
+        "target_splits": 0,
+        "target_max_discarded_weight": 0.0,
+        "target_bytes": 9445376,
+        "retained_bytes": 9445376,
+        "fit_squared_overlaps": [
+          1.0
+        ],
+        "evolution_seconds": 0.04104787507094443,
+        "compression_and_diagnostics_seconds": 1.9458122551441193e-05
+      },
+      {
+        "first_moment": 41,
+        "last_moment": 48,
+        "target_truncations": 12,
+        "target_splits": 20,
+        "target_max_discarded_weight": 0.4354270881358681,
+        "target_bytes": 20455424,
+        "retained_bytes": 9445376,
+        "fit_squared_overlaps": [
+          0.5681357244121228
+        ],
+        "evolution_seconds": 4.093073791125789,
+        "compression_and_diagnostics_seconds": 0.2610512499231845
+      },
+      {
+        "first_moment": 49,
+        "last_moment": 56,
+        "target_truncations": 12,
+        "target_splits": 20,
+        "target_max_discarded_weight": 0.48815536700267476,
+        "target_bytes": 20455424,
+        "retained_bytes": 9445376,
+        "fit_squared_overlaps": [
+          0.5489409874573988
+        ],
+        "evolution_seconds": 4.081015332834795,
+        "compression_and_diagnostics_seconds": 0.2572309591341764
+      },
+      {
+        "first_moment": 57,
+        "last_moment": 64,
+        "target_truncations": 0,
+        "target_splits": 0,
+        "target_max_discarded_weight": 0.0,
+        "target_bytes": 9445376,
+        "retained_bytes": 9445376,
+        "fit_squared_overlaps": [
+          1.0
+        ],
+        "evolution_seconds": 0.04155737510882318,
+        "compression_and_diagnostics_seconds": 2.6667024940252304e-05
+      },
+      {
+        "first_moment": 65,
+        "last_moment": 72,
+        "target_truncations": 0,
+        "target_splits": 0,
+        "target_max_discarded_weight": 0.0,
+        "target_bytes": 9445376,
+        "retained_bytes": 9445376,
+        "fit_squared_overlaps": [
+          1.0
+        ],
+        "evolution_seconds": 0.04100437508895993,
+        "compression_and_diagnostics_seconds": 2.0666979253292084e-05
+      },
+      {
+        "first_moment": 73,
+        "last_moment": 80,
+        "target_truncations": 12,
+        "target_splits": 20,
+        "target_max_discarded_weight": 0.48417602065198717,
+        "target_bytes": 20455424,
+        "retained_bytes": 9445376,
+        "fit_squared_overlaps": [
+          0.5430326055742906
+        ],
+        "evolution_seconds": 4.114107833011076,
+        "compression_and_diagnostics_seconds": 0.26137416693381965
+      },
+      {
+        "first_moment": 81,
+        "last_moment": 81,
+        "target_truncations": 0,
+        "target_splits": 0,
+        "target_max_discarded_weight": 0.0,
+        "target_bytes": 9445376,
+        "retained_bytes": 9445376,
+        "fit_squared_overlaps": [
+          1.0
+        ],
+        "evolution_seconds": 0.006613749777898192,
+        "compression_and_diagnostics_seconds": 2.3042084649205208e-05
+      }
+    ],
+    "count_crossings": false,
+    "readout_target_fits": []
+  },
+  {
+    "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+    "columns": 6,
+    "qubits": 24,
+    "moments": 81,
+    "cap": 128,
+    "work_cap": 192,
+    "window": 8,
+    "sweeps": 1,
+    "readout_cap": 32,
+    "evolution_seconds": 19.590734208002687,
+    "evolution_peak_bytes": 540606464,
+    "peak_through_scoring_bytes": 745947136,
+    "before_readout_compression": {
+      "squared_overlap": 1.8031508430801613e-06,
+      "expected_xeb": 0.00026084657883718165,
+      "max_abs_amplitude_error": 0.0014762365187805959
+    },
+    "final": {
+      "squared_overlap": 4.239849622397179e-08,
+      "expected_xeb": 0.0003850526219637551,
+      "max_abs_amplitude_error": 0.0017595735254299426
+    },
+    "windows": [
+      {
+        "first_moment": 1,
+        "last_moment": 8,
+        "target_truncations": 0,
+        "target_splits": 0,
+        "target_max_discarded_weight": 0.0,
+        "target_bytes": 1536,
+        "retained_bytes": 1536,
+        "fit_squared_overlaps": [
+          1.0
+        ],
+        "evolution_seconds": 0.002660625148564577,
+        "compression_and_diagnostics_seconds": 1.7042038962244987e-05
+      },
+      {
+        "first_moment": 9,
+        "last_moment": 16,
+        "target_truncations": 3,
+        "target_splits": 20,
+        "target_max_discarded_weight": 8.597093034932671e-10,
+        "target_bytes": 20455424,
+        "retained_bytes": 9445376,
+        "fit_squared_overlaps": [
+          0.9999999901759136,
+          0.9999999901759127
+        ],
+        "evolution_seconds": 0.5075316249858588,
+        "compression_and_diagnostics_seconds": 0.5137627921067178
+      },
+      {
+        "first_moment": 17,
+        "last_moment": 24,
+        "target_truncations": 12,
+        "target_splits": 20,
+        "target_max_discarded_weight": 0.49509595160749353,
+        "target_bytes": 20455424,
+        "retained_bytes": 9445376,
+        "fit_squared_overlaps": [
+          0.6285426613415224,
+          0.6329815557330046
+        ],
+        "evolution_seconds": 4.088524916907772,
+        "compression_and_diagnostics_seconds": 0.5063867920543998
+      },
+      {
+        "first_moment": 25,
+        "last_moment": 32,
+        "target_truncations": 0,
+        "target_splits": 0,
+        "target_max_discarded_weight": 0.0,
+        "target_bytes": 9445376,
+        "retained_bytes": 9445376,
+        "fit_squared_overlaps": [
+          1.0
+        ],
+        "evolution_seconds": 0.04130754107609391,
+        "compression_and_diagnostics_seconds": 2.4916836991906166e-05
+      },
+      {
+        "first_moment": 33,
+        "last_moment": 40,
+        "target_truncations": 0,
+        "target_splits": 0,
+        "target_max_discarded_weight": 0.0,
+        "target_bytes": 9445376,
+        "retained_bytes": 9445376,
+        "fit_squared_overlaps": [
+          1.0
+        ],
+        "evolution_seconds": 0.041028874926269054,
+        "compression_and_diagnostics_seconds": 2.0832987502217293e-05
+      },
+      {
+        "first_moment": 41,
+        "last_moment": 48,
+        "target_truncations": 12,
+        "target_splits": 20,
+        "target_max_discarded_weight": 0.43607402882416646,
+        "target_bytes": 20455424,
+        "retained_bytes": 9445376,
+        "fit_squared_overlaps": [
+          0.5677815466661912,
+          0.5735167615649966
+        ],
+        "evolution_seconds": 4.07139787520282,
+        "compression_and_diagnostics_seconds": 0.5081568330060691
+      },
+      {
+        "first_moment": 49,
+        "last_moment": 56,
+        "target_truncations": 12,
+        "target_splits": 20,
+        "target_max_discarded_weight": 0.48966821912079805,
+        "target_bytes": 20455424,
+        "retained_bytes": 9445376,
+        "fit_squared_overlaps": [
+          0.5486431010641988,
+          0.5543294726080841
+        ],
+        "evolution_seconds": 4.137626374838874,
+        "compression_and_diagnostics_seconds": 0.5059542499948293
+      },
+      {
+        "first_moment": 57,
+        "last_moment": 64,
+        "target_truncations": 0,
+        "target_splits": 0,
+        "target_max_discarded_weight": 0.0,
+        "target_bytes": 9445376,
+        "retained_bytes": 9445376,
+        "fit_squared_overlaps": [
+          1.0
+        ],
+        "evolution_seconds": 0.041361666982993484,
+        "compression_and_diagnostics_seconds": 2.5499844923615456e-05
+      },
+      {
+        "first_moment": 65,
+        "last_moment": 72,
+        "target_truncations": 0,
+        "target_splits": 0,
+        "target_max_discarded_weight": 0.0,
+        "target_bytes": 9445376,
+        "retained_bytes": 9445376,
+        "fit_squared_overlaps": [
+          1.0
+        ],
+        "evolution_seconds": 0.04087616619654,
+        "compression_and_diagnostics_seconds": 2.4041859433054924e-05
+      },
+      {
+        "first_moment": 73,
+        "last_moment": 80,
+        "target_truncations": 12,
+        "target_splits": 20,
+        "target_max_discarded_weight": 0.48263961065314387,
+        "target_bytes": 20455424,
+        "retained_bytes": 9445376,
+        "fit_squared_overlaps": [
+          0.5435288032286525,
+          0.5493603000723085
+        ],
+        "evolution_seconds": 4.069527707993984,
+        "compression_and_diagnostics_seconds": 0.5077839579898864
+      },
+      {
+        "first_moment": 81,
+        "last_moment": 81,
+        "target_truncations": 0,
+        "target_splits": 0,
+        "target_max_discarded_weight": 0.0,
+        "target_bytes": 9445376,
+        "retained_bytes": 9445376,
+        "fit_squared_overlaps": [
+          1.0
+        ],
+        "evolution_seconds": 0.006653999909758568,
+        "compression_and_diagnostics_seconds": 2.3707980290055275e-05
+      }
+    ],
+    "count_crossings": false,
+    "readout_target_fits": []
+  },
+  {
+    "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+    "columns": 6,
+    "qubits": 24,
+    "moments": 81,
+    "cap": 128,
+    "work_cap": 192,
+    "window": 16,
+    "sweeps": 1,
+    "readout_cap": 32,
+    "evolution_seconds": 22.200611415784806,
+    "evolution_peak_bytes": 546586624,
+    "peak_through_scoring_bytes": 799834112,
+    "before_readout_compression": {
+      "squared_overlap": 1.803150843062325e-06,
+      "expected_xeb": 0.00026084657882963214,
+      "max_abs_amplitude_error": 0.0014762365188263865
+    },
+    "final": {
+      "squared_overlap": 4.239849624431837e-08,
+      "expected_xeb": 0.00038505262197929824,
+      "max_abs_amplitude_error": 0.0017595735254324763
+    },
+    "windows": [
+      {
+        "first_moment": 1,
+        "last_moment": 16,
+        "target_truncations": 3,
+        "target_splits": 20,
+        "target_max_discarded_weight": 8.597093034932671e-10,
+        "target_bytes": 20455424,
+        "retained_bytes": 9445376,
+        "fit_squared_overlaps": [
+          0.9999999901759136,
+          0.9999999901759127
+        ],
+        "evolution_seconds": 0.5468707918189466,
+        "compression_and_diagnostics_seconds": 0.524625375168398
+      },
+      {
+        "first_moment": 17,
+        "last_moment": 32,
+        "target_truncations": 12,
+        "target_splits": 20,
+        "target_max_discarded_weight": 0.49509595160749353,
+        "target_bytes": 20455424,
+        "retained_bytes": 9445376,
+        "fit_squared_overlaps": [
+          0.6285426613415218,
+          0.632981555733003
+        ],
+        "evolution_seconds": 4.760491790948436,
+        "compression_and_diagnostics_seconds": 0.5143736249301583
+      },
+      {
+        "first_moment": 33,
+        "last_moment": 48,
+        "target_truncations": 12,
+        "target_splits": 20,
+        "target_max_discarded_weight": 0.43607402882416657,
+        "target_bytes": 20455424,
+        "retained_bytes": 9445376,
+        "fit_squared_overlaps": [
+          0.5677815466661905,
+          0.5735167615649965
+        ],
+        "evolution_seconds": 4.633403625106439,
+        "compression_and_diagnostics_seconds": 0.5771420409437269
+      },
+      {
+        "first_moment": 49,
+        "last_moment": 64,
+        "target_truncations": 12,
+        "target_splits": 20,
+        "target_max_discarded_weight": 0.48966821912079744,
+        "target_bytes": 20455424,
+        "retained_bytes": 9445376,
+        "fit_squared_overlaps": [
+          0.5486431010641991,
+          0.5543294726080827
+        ],
+        "evolution_seconds": 4.840548291103914,
+        "compression_and_diagnostics_seconds": 0.5136941669043154
+      },
+      {
+        "first_moment": 65,
+        "last_moment": 80,
+        "target_truncations": 12,
+        "target_splits": 20,
+        "target_max_discarded_weight": 0.48263961065311134,
+        "target_bytes": 20455424,
+        "retained_bytes": 9445376,
+        "fit_squared_overlaps": [
+          0.5435288032286844,
+          0.5493603000723409
+        ],
+        "evolution_seconds": 4.773420833051205,
+        "compression_and_diagnostics_seconds": 0.5092905419878662
+      },
+      {
+        "first_moment": 81,
+        "last_moment": 81,
+        "target_truncations": 0,
+        "target_splits": 0,
+        "target_max_discarded_weight": 0.0,
+        "target_bytes": 9445376,
+        "retained_bytes": 9445376,
+        "fit_squared_overlaps": [
+          1.0
+        ],
+        "evolution_seconds": 0.006658708909526467,
+        "compression_and_diagnostics_seconds": 2.3416010662913322e-05
+      }
+    ],
+    "readout_seconds": 0.04680408397689462,
+    "readout_target_fits": [],
+    "count_crossings": false
+  },
+  {
+    "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+    "columns": 6,
+    "qubits": 24,
+    "moments": 81,
+    "cap": 192,
+    "work_cap": 192,
+    "window": 0,
+    "sweeps": 0,
+    "readout_cap": 32,
+    "evolution_seconds": 19.82781445910223,
+    "evolution_peak_bytes": 445349888,
+    "peak_through_scoring_bytes": 727400448,
+    "before_readout_compression": {
+      "squared_overlap": 6.518913556680247e-06,
+      "expected_xeb": 0.00010442249795272751,
+      "max_abs_amplitude_error": 0.0014374763221596048
+    },
+    "final": {
+      "squared_overlap": 2.2615285058393656e-07,
+      "expected_xeb": -0.00022434625781597717,
+      "max_abs_amplitude_error": 0.0018214313098596044
+    },
+    "windows": [],
+    "readout_seconds": 0.06537262513302267,
+    "readout_target_fits": [],
+    "count_crossings": false
+  },
+  {
+    "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+    "columns": 5,
+    "qubits": 20,
+    "moments": 81,
+    "cap": 128,
+    "work_cap": 192,
+    "window": 4,
+    "sweeps": 1,
+    "count_crossings": true,
+    "readout_cap": 32,
+    "evolution_seconds": 9.057148749940097,
+    "evolution_peak_bytes": 349241344,
+    "peak_through_scoring_bytes": 383352832,
+    "before_readout_compression": {
+      "squared_overlap": 0.009045096192418358,
+      "expected_xeb": 0.00922641294556903,
+      "max_abs_amplitude_error": 0.004701239669070354
+    },
+    "final": {
+      "squared_overlap": 0.0012659892834868487,
+      "expected_xeb": 0.0021326660392142482,
+      "max_abs_amplitude_error": 0.005219584827248087
+    },
+    "windows": [
+      {
+        "first_moment": 1,
+        "last_moment": 23,
+        "target_truncations": 10,
+        "target_splits": 32,
+        "target_max_discarded_weight": 0.1185631184326797,
+        "target_bytes": 11018240,
+        "retained_bytes": 5251072,
+        "fit_squared_overlaps": [
+          0.6406577146955201,
+          0.6440344380856419
+        ],
+        "evolution_seconds": 2.433485917048529,
+        "compression_and_diagnostics_seconds": 0.3193637910299003
+      },
+      {
+        "first_moment": 24,
+        "last_moment": 55,
+        "target_truncations": 16,
+        "target_splits": 32,
+        "target_max_discarded_weight": 0.12760391078193267,
+        "target_bytes": 11018240,
+        "retained_bytes": 5251072,
+        "fit_squared_overlaps": [
+          0.6172115902849703,
+          0.6210059613595245
+        ],
+        "evolution_seconds": 3.847120416117832,
+        "compression_and_diagnostics_seconds": 0.27824445883743465
+      },
+      {
+        "first_moment": 56,
+        "last_moment": 81,
+        "target_truncations": 8,
+        "target_splits": 16,
+        "target_max_discarded_weight": 0.11946373925399048,
+        "target_bytes": 11018240,
+        "retained_bytes": 5251072,
+        "fit_squared_overlaps": [
+          0.6166784921792243,
+          0.6204312399094853
+        ],
+        "evolution_seconds": 1.8892505001276731,
+        "compression_and_diagnostics_seconds": 0.2892569999676198
+      }
+    ],
+    "readout_seconds": 0.029778124997392297,
+    "readout_target_fits": []
+  },
+  {
+    "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+    "columns": 6,
+    "qubits": 24,
+    "moments": 81,
+    "cap": 128,
+    "work_cap": 192,
+    "window": 4,
+    "sweeps": 1,
+    "count_crossings": true,
+    "readout_cap": 32,
+    "evolution_seconds": 21.521507082972676,
+    "evolution_peak_bytes": 515358720,
+    "peak_through_scoring_bytes": 784105472,
+    "before_readout_compression": {
+      "squared_overlap": 3.562009122757965e-06,
+      "expected_xeb": -0.00031867588379752565,
+      "max_abs_amplitude_error": 0.001452586484325683
+    },
+    "final": {
+      "squared_overlap": 1.6130046014335355e-07,
+      "expected_xeb": -0.00011597155738851672,
+      "max_abs_amplitude_error": 0.0017441134343859294
+    },
+    "windows": [
+      {
+        "first_moment": 1,
+        "last_moment": 23,
+        "target_truncations": 15,
+        "target_splits": 40,
+        "target_max_discarded_weight": 0.49509595067409073,
+        "target_bytes": 20455424,
+        "retained_bytes": 9445376,
+        "fit_squared_overlaps": [
+          0.628542707808148,
+          0.6329816091068852
+        ],
+        "evolution_seconds": 5.67601150018163,
+        "compression_and_diagnostics_seconds": 0.5545427498873323
+      },
+      {
+        "first_moment": 24,
+        "last_moment": 55,
+        "target_truncations": 24,
+        "target_splits": 40,
+        "target_max_discarded_weight": 0.525657333467164,
+        "target_bytes": 20455424,
+        "retained_bytes": 9445376,
+        "fit_squared_overlaps": [
+          0.5456002969396907,
+          0.5512268510587937
+        ],
+        "evolution_seconds": 9.89466783287935,
+        "compression_and_diagnostics_seconds": 0.5634478330612183
+      },
+      {
+        "first_moment": 56,
+        "last_moment": 81,
+        "target_truncations": 12,
+        "target_splits": 20,
+        "target_max_discarded_weight": 0.48401857569169565,
+        "target_bytes": 20455424,
+        "retained_bytes": 9445376,
+        "fit_squared_overlaps": [
+          0.5431326452813007,
+          0.5490234479952323
+        ],
+        "evolution_seconds": 4.310448582982644,
+        "compression_and_diagnostics_seconds": 0.5219062089454383
+      }
+    ],
+    "readout_seconds": 0.04674300015904009,
+    "readout_target_fits": []
+  },
+  {
+    "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+    "columns": 5,
+    "qubits": 20,
+    "moments": 81,
+    "cap": 192,
+    "work_cap": 192,
+    "window": 0,
+    "sweeps": 0,
+    "readout_cap": 32,
+    "evolution_seconds": 8.282002999912947,
+    "evolution_peak_bytes": 314900480,
+    "peak_through_scoring_bytes": 356892672,
+    "before_readout_compression": {
+      "squared_overlap": 0.028587775059084095,
+      "expected_xeb": 0.02923621947186339,
+      "max_abs_amplitude_error": 0.004766226964550133
+    },
+    "final": {
+      "squared_overlap": 0.0028018142856811004,
+      "expected_xeb": 0.0029903458266651306,
+      "max_abs_amplitude_error": 0.005450225049514065
+    },
+    "windows": [],
+    "readout_seconds": 0.060544207924976945,
+    "readout_target_fits": [
+      0.08782794549809228,
+      0.09697010930087685
+    ],
+    "count_crossings": false
+  },
+  {
+    "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+    "columns": 6,
+    "qubits": 24,
+    "moments": 81,
+    "cap": 192,
+    "work_cap": 192,
+    "window": 0,
+    "sweeps": 0,
+    "readout_cap": 32,
+    "evolution_seconds": 21.332934249890968,
+    "evolution_peak_bytes": 441696256,
+    "peak_through_scoring_bytes": 709443584,
+    "before_readout_compression": {
+      "squared_overlap": 6.518913556680247e-06,
+      "expected_xeb": 0.00010442249795272751,
+      "max_abs_amplitude_error": 0.0014374763221596048
+    },
+    "final": {
+      "squared_overlap": 3.093047680648611e-07,
+      "expected_xeb": -1.3629592899300214e-05,
+      "max_abs_amplitude_error": 0.001740171803920727
+    },
+    "windows": [],
+    "readout_seconds": 0.08886675001122057,
+    "readout_target_fits": [
+      0.04210630233999889,
+      0.051961004787568106
+    ],
+    "count_crossings": false
+  }
+]

@@ -23,6 +23,8 @@ fn gate_semantics_text(gate: &Gate) -> &'static str {
         Gate::CY => "Controlled-Y gate.\n\nMatrix in big-endian computational basis |00>, |01>, |10>, |11>:\n    block-diag(I, Y)\n\nAction:\n- Leaves |00>, |01> unchanged.\n- Applies Y to the target when the control is |1>.\n\nConvention:\n- Qubit list is interpreted as [control, target].\n- Basis ordering shown here is big-endian.",
         Gate::CZ => "Controlled-Z gate.\n\nMatrix in big-endian computational basis |00>, |01>, |10>, |11>:\n    diag(1, 1, 1, -1)\n\nAction:\n- |00> -> |00>\n- |01> -> |01>\n- |10> -> |10>\n- |11> -> -|11>\n\nConvention:\n- First qubit is the control / most significant qubit.\n- Basis ordering is big-endian.",
         Gate::SWAP => "SWAP gate.\n\nMatrix in big-endian computational basis |00>, |01>, |10>, |11>:\n    [[1, 0, 0, 0],\n     [0, 0, 1, 0],\n     [0, 1, 0, 0],\n     [0, 0, 0, 1]]\n\nAction:\n- |01> <-> |10>\n- |00> and |11> are unchanged.",
+        Gate::FSim => "The exchange angle mixes |01> and |10>. The phase angle multiplies |11> by exp(-i phi). Both angles are in radians.",
+        Gate::PhasedXPow => "The first half-turn exponent sets the axis in the XY plane. The second turns the qubit about that axis, with the Cirq XPow global phase.",
         Gate::SYC => "Ideal Sycamore two-qubit gate, fSim(π/2, π/6). It exchanges |01⟩ and |10⟩ with a phase of −i, multiplies |11⟩ by exp(−iπ/6), and leaves |00⟩ unchanged.",
         Gate::MOVE => "Logical MOVE gate.\n\nAction:\n- |00> -> |00>\n- |01> -> -i|10>\n- |10> -> -i|01>\n- |11> -> |11>\n\nConvention:\n- This is an idealized logical state-transfer abstraction with a -i transfer phase.\n- It is not a calibrated physical Jaynes-Cummings MOVE pulse.\n- Basis ordering is big-endian: |00>, |01>, |10>, |11>.",
         Gate::CCNOT => "Toffoli gate (CCNOT).\n\nAction:\n- Flips the target qubit iff both control qubits are |1>.\n\nConvention:\n- Qubit list is interpreted as [control1, control2, target].",
@@ -39,22 +41,20 @@ fn gate_semantics_text(gate: &Gate) -> &'static str {
     }
 }
 
-fn parametric_gate_editor(ui: &mut egui::Ui, op: &Operation, messages: &mut Vec<Message>) {
-    let &Param::Scalar(value) = op.params.first().unwrap_or(&Param::Scalar(0.0));
-    let is_angle = matches!(op.id, Gate::Rx | Gate::Ry | Gate::Rz | Gate::CRz);
-    let (label, mut displayed, speed) = if is_angle {
-        ("Angle (degrees)", value.to_degrees(), 1.0)
-    } else {
-        ("Exponent", value, 0.01)
-    };
-    ui.label(label);
-    if ui.add(DragValue::new(&mut displayed).speed(speed)).changed() {
-        let value = if is_angle {
-            displayed.to_radians()
+fn parametric_gate_editor(ui: &mut egui::Ui, op: &Operation, labels: &[&str], messages: &mut Vec<Message>) {
+    let degrees = matches!(op.id, Gate::Rx | Gate::Ry | Gate::Rz | Gate::CRz);
+    for (index, &label) in labels.iter().enumerate() {
+        let &Param::Scalar(value) = op.params.get(index).unwrap_or(&Param::Scalar(0.0));
+        let (label, mut displayed, speed) = if degrees {
+            ("Angle (degrees)", value.to_degrees(), 1.0)
         } else {
-            displayed
+            (label, value, 0.01)
         };
-        messages.push(Message::UpdateGateAngle(f64::from(value)));
+        ui.label(label);
+        if ui.add(DragValue::new(&mut displayed).speed(speed)).changed() {
+            let value = if degrees { displayed.to_radians() } else { displayed };
+            messages.push(Message::UpdateGateParameter(index, f64::from(value)));
+        }
     }
 }
 
@@ -210,11 +210,7 @@ pub fn gate_editor_panel(state: &mut AppState, ui: &mut egui::Ui, messages: &mut
     } else if let Some(gate_id) = state.ui_state.palette_gate_for_editing.clone() {
         let gate_meta = state.circuit_state.circuit.registry.get_meta(&gate_id);
         if let Some(gate_meta) = gate_meta {
-            let params = if gate_meta.is_parametric {
-                vec![0.0]
-            } else {
-                vec![]
-            };
+            let params = vec![0.0; gate_meta.parameter_labels().len()];
             let mut preview = Operation::new_for_editing(gate_id.clone(), params, gate_meta.arity);
             if gate_id == Gate::Custom {
                 preview.matrix = Some(Box::new(GateMatrix::BigEndian(
@@ -268,7 +264,7 @@ pub fn gate_editor_panel(state: &mut AppState, ui: &mut egui::Ui, messages: &mut
                                     ui.add_space(4.0);
                                     let placed = state.ui_state.selected_gate_for_editing.is_some();
                                     ui.add_enabled_ui(placed, |ui| {
-                                        parametric_gate_editor(ui, &op, messages);
+                                        parametric_gate_editor(ui, &op, gate_meta.parameter_labels(), messages);
                                     });
                                 });
                             ui.add_space(8.0);

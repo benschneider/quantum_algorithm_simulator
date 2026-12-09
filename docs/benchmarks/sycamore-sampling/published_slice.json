@@ -1,0 +1,71 @@
+{
+  "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+  "reference_git_revision": "0fa882fcece3b0569753df1304594972c4b3ae4a",
+  "reference_archive_sha256": "b54c6dad4df3573ce635d7254d349d627a300e84c727df00f77d379237447cd1",
+  "qubits": 53,
+  "moments": 81,
+  "one_wire_gates": 2833,
+  "two_wire_gates": 430,
+  "open_wires_zero_based_q0_first": [
+    11,
+    12,
+    13,
+    19,
+    20,
+    21,
+    22,
+    23,
+    28,
+    29,
+    30,
+    31,
+    32,
+    37,
+    38,
+    39,
+    40,
+    41,
+    44,
+    45,
+    46
+  ],
+  "remaining_wires_fixed_to": 0,
+  "configurations_checked": 2097152,
+  "reference_slice_mass": 2.3261502343079096e-10,
+  "reference_conditional_self_linear_xeb": 0.9986503478731539,
+  "bond_cap": 32,
+  "results": {
+    "restore": {
+      "routing_swaps": 2660,
+      "mps_slice_mass": 2.0090835895111083e-10,
+      "conditional_expected_linear_xeb": 0.0008196725335714028,
+      "conditional_probability_pearson_r": 0.00046942740733498276,
+      "conditional_overlap_real": 0.0003743297032951128,
+      "conditional_overlap_imag": -1.5887235249259192e-05,
+      "conditional_squared_state_overlap": 1.4037513101287248e-07
+    },
+    "retain": {
+      "routing_swaps": 3915,
+      "mps_slice_mass": 1.824411127306931e-10,
+      "conditional_expected_linear_xeb": -0.0003259031521432032,
+      "conditional_probability_pearson_r": -0.00014336257826057738,
+      "conditional_overlap_real": 0.0003897467202565043,
+      "conditional_overlap_imag": 0.00014533415394009803,
+      "conditional_squared_state_overlap": 1.7302452225218594e-07
+    },
+    "planned": {
+      "routing_swaps": 1861,
+      "mps_slice_mass": 5.210086682319994e-10,
+      "conditional_expected_linear_xeb": -0.0006981108117187773,
+      "conditional_probability_pearson_r": -0.0002595658740046602,
+      "conditional_overlap_real": 8.864022426696336e-06,
+      "conditional_overlap_imag": 0.0002946102289170355,
+      "conditional_squared_state_overlap": 8.687375787612905e-08
+    }
+  },
+  "full_distribution_xeb": null,
+  "peak_process_rss_bytes": 422084608,
+  "python": "3.13.2",
+  "numpy": "2.5.5",
+  "cirq": "1.7.0"
+}

@@ -95,6 +95,19 @@ fn one_wire(circuit: &Circuit, op: &Operation) -> Option<One> {
         (Gate::ZPow, [Param::Scalar(t)]) if t.is_finite() => {
             Some(One::new(Complex64::ONE, z, z, z_eigenvalue((*t).into())))
         }
+        (Gate::XPow | Gate::YPow, [Param::Scalar(a)]) if a.is_finite() => {
+            let axis = if op.id == Gate::YPow {
+                Complex64::I
+            } else {
+                Complex64::ONE
+            };
+            Some(phased_x_power(axis, f64::from(*a)))
+        }
+        (Gate::PhasedXPow, [Param::Scalar(p), Param::Scalar(a)])
+            if p.is_finite() && a.is_finite() =>
+        {
+            Some(phased_x_power(z_eigenvalue(f64::from(*p)), f64::from(*a)))
+        }
         (Gate::X | Gate::Y | Gate::Z | Gate::SqrtX | Gate::SqrtY | Gate::SqrtZ, []) => {
             let values = circuit.registry.single_qubit_coefficients(op)?;
             Some(One::from_row_slice(&values.map(widen)))
@@ -103,9 +116,19 @@ fn one_wire(circuit: &Circuit, op: &Operation) -> Option<One> {
     }
 }
 
+// I and the equatorial Pauli have eigenprojectors (I ± P)/2.
+// Keeping the identity term preserves the global phase of a power gate.
+fn phased_x_power(axis: Complex64, exponent: f64) -> One {
+    let e = z_eigenvalue(exponent);
+    let diagonal = (Complex64::ONE + e) * 0.5;
+    let off = (Complex64::ONE - e) * 0.5;
+    One::new(diagonal, off * axis.conj(), off * axis, diagonal)
+}
+
 fn two_wire(circuit: &Circuit, op: &Operation) -> Option<Two> {
     match (&op.id, op.params.as_slice()) {
-        (Gate::CX | Gate::CY | Gate::CZ | Gate::MOVE, []) => {
+        (Gate::CX | Gate::CY | Gate::CZ | Gate::MOVE | Gate::SYC, [])
+        | (Gate::CXPow | Gate::CYPow, [Param::Scalar(_)]) => {
             // The registry's ascending labels give a matrix whose first axis is
             // the first operand. The actual labels are already in our edge list.
             let GateMatrix::BigEndian(m) = circuit.registry.eval(&op.id, &op.params, &[0, 1])?
@@ -113,6 +136,18 @@ fn two_wire(circuit: &Circuit, op: &Operation) -> Option<Two> {
                 return None;
             };
             Some(Two::from_fn(|r, c| widen(m[(r, c)])))
+        }
+        (Gate::FSim, [Param::Scalar(theta), Param::Scalar(phi)])
+            if theta.is_finite() && phi.is_finite() =>
+        {
+            let (s, c) = f64::from(*theta).sin_cos();
+            let mut m = Two::identity();
+            m[(1, 1)] = c.into();
+            m[(2, 2)] = c.into();
+            m[(1, 2)] = -Complex64::I * s;
+            m[(2, 1)] = -Complex64::I * s;
+            m[(3, 3)] = Complex64::from_polar(1., -f64::from(*phi));
+            Some(m)
         }
         (Gate::CZPow | Gate::CRz, [Param::Scalar(a)]) if a.is_finite() => {
             let mut m = Two::identity();

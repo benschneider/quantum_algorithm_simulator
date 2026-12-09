@@ -17,9 +17,7 @@ struct Batch<'a> {
 impl Batch<'_> {
     fn visit<'a>(&'a self, index: usize, address: u128, current: &'a Slot) -> Cow<'a, [Complex64]> {
         if let Some(leaf) = self.leaves.get(index) {
-            let len = 1 << leaf.axes.len();
-            let start = usize::from(address & leaf.mask != 0) * len;
-            return Cow::Borrowed(&leaf.values[start..start + len]);
+            return Cow::Borrowed(leaf.row(address));
         }
         let step = index - self.leaves.len();
         let merge = &self.merges[step];

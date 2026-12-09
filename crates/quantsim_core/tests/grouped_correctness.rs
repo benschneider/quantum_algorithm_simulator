@@ -21,16 +21,20 @@ fn amplitudes_and_marginals_match_dense_evolution_at_each_prefix() {
     builder.ccnot(3, 0, 2).next_step();
     builder.add_gate(Gate::CXPow, &[2, 1], &[-0.7]).next_step();
     builder.add_gate(Gate::SYC, &[4, 1], &[]).next_step();
+    builder.add_gate(Gate::PhasedXPow, &[3], &[0.25, 0.5]).next_step();
+    builder.add_gate(Gate::FSim, &[4, 2], &[1.49, -0.46]).next_step();
     builder.swap(0, 2).next_step();
     let circuit = builder.build();
     for prefix in 0..=circuit.steps.len() {
         let groups = circuit.run_grouped_prefix(prefix).unwrap();
+        let readout = circuit.prepare_amplitude_prefix(prefix).unwrap();
         let dense = circuit.run_prefix(prefix, &Default::default());
         assert!(dense.diagnostics.is_empty());
         let vector = dense.final_state_vector.unwrap();
         for (index, expected) in vector.iter().enumerate() {
             let expected = Complex64::new(expected.re.into(), expected.im.into());
             let actual = groups.amplitude(index as u128).unwrap();
+            assert!((readout.amplitude(index as u128).unwrap() - expected).norm() < 2e-6);
             assert!(
                 (actual - expected).norm() < 2e-6,
                 "prefix {prefix}, index {index}: {actual} vs {expected}"

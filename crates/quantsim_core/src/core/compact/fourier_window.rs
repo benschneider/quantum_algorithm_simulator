@@ -163,7 +163,7 @@ fn phase_intervals(
             }
             let meta = circuit.registry.get_meta(&op.id)?;
             if meta.arity.as_usize() != 1
-                || op.params.len() != usize::from(meta.is_parametric)
+                || op.params.len() != meta.parameter_labels().len()
                 || op.params.iter().any(|Param::Scalar(p)| !p.is_finite())
             {
                 return None;

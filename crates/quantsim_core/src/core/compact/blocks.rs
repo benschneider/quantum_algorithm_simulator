@@ -3,15 +3,39 @@ mod evaluate;
 mod network;
 mod pin;
 mod plan;
+mod sliced;
 
 use super::Circuit;
 use crate::core::grouped::estimated_factor_visits;
 use num_complex::Complex64;
 
+#[derive(Clone)]
 struct Leaf {
     axes: Vec<usize>,
     mask: u128,
     values: Vec<Complex64>,
+}
+
+impl Leaf {
+    /// Rows are ordered by the selected address bits, least significant first.
+    fn row(&self, address: u128) -> &[Complex64] {
+        let len = 1 << self.axes.len();
+        let mut mask = self.mask;
+        let mut row = usize::from(address & mask != 0);
+        if mask.count_ones() > 1 {
+            row = 0;
+            let mut bit = 1;
+            while mask != 0 {
+                let next = mask & mask.wrapping_neg();
+                if address & next != 0 {
+                    row |= bit;
+                }
+                mask ^= next;
+                bit <<= 1;
+            }
+        }
+        &self.values[row * len..(row + 1) * len]
+    }
 }
 
 pub(super) const MAX_QUERIES: usize = 4096;
@@ -36,15 +60,23 @@ pub(super) fn try_batch(
     if budget_ns < 1_000_000.0 {
         return None;
     }
-    let spent_ns = match plan::search(&leaves, addresses, budget_ns, plan::Pass::Original) {
-        Ok((merges, peak)) => return Some(evaluate::evaluate(&leaves, &merges, addresses, peak)),
-        Err(plan::Decline::Structure) => return None,
-        Err(plan::Decline::Cost { spent_ns }) => spent_ns,
-    };
+    let (spent_ns, original_had_order) =
+        match plan::search(&leaves, addresses, budget_ns, plan::Pass::Original) {
+            Ok((merges, peak)) => {
+                return Some(evaluate::evaluate(&leaves, &merges, addresses, peak))
+            }
+            Err(plan::Decline::Structure) => return None,
+            Err(plan::Decline::Cost { spent_ns }) => (spent_ns, true),
+            Err(plan::Decline::NoOrder { spent_ns }) => (spent_ns, false),
+        };
     let Some(boundary) =
         network::peel(circuit, depth, addresses).filter(|b| b.leaves.len() < leaves.len())
     else {
-        return pinned(leaves, addresses, budget_ns, spent_ns);
+        return if original_had_order {
+            pinned(leaves, addresses, budget_ns, spent_ns)
+        } else {
+            sliced::try_value(leaves, addresses, budget_ns, spent_ns)
+        };
     };
     drop(leaves);
     let mut values = match plan::search(
@@ -57,6 +89,9 @@ pub(super) fn try_batch(
             evaluate::evaluate(&boundary.leaves, &merges, &boundary.addresses, peak)
         }
         Err(plan::Decline::Structure) => return None,
+        Err(plan::Decline::NoOrder { spent_ns }) => {
+            sliced::try_value(boundary.leaves, &boundary.addresses, budget_ns, spent_ns)?
+        }
         Err(plan::Decline::Cost { spent_ns }) => {
             pinned(boundary.leaves, &boundary.addresses, budget_ns, spent_ns)?
         }
@@ -84,4 +119,72 @@ fn pinned(
     )
     .ok()?;
     Some(evaluate::evaluate(&leaves, &merges, addresses, peak))
+}
+
+#[cfg(test)]
+mod readout_probe {
+    use super::*;
+
+    #[test]
+    #[ignore = "bounded block probe; QUANTSIM_BENCH_STEP selects the prefix"]
+    fn sycamore_bounded_prefix() {
+        let depth: usize = std::env::var("QUANTSIM_BENCH_STEP")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let c = crate::circuits::load_template("sycamore_sampling_53").unwrap();
+        let start = std::time::Instant::now();
+        let value = try_batch(&c, depth, &[0]);
+        eprintln!(
+            "step={depth} seconds={:.9} result={value:?}",
+            start.elapsed().as_secs_f64()
+        );
+    }
+
+    #[test]
+    #[ignore = "release measurement of the native block planner on the 53-wire template"]
+    fn sycamore_indexed_prefix() {
+        let c = crate::circuits::load_template("sycamore_sampling_53").unwrap();
+        let references = [
+            (16, 1.049052859959821e-8, -2.9892007838906367e-10),
+            (24, -2.3645856933019516e-9, -1.0571924201625507e-9),
+            (32, 6.910973520410556e-9, 4.691452217512293e-9),
+            (36, -1.2331893667154857e-8, -1.3484021631173242e-9),
+            (40, -3.4364081194239055e-9, 7.999046951067237e-9),
+            (44, 7.362167646531572e-9, 4.820346852519894e-9),
+        ];
+        for (depth, re, im) in references {
+            let original = network::compile(&c, depth).unwrap();
+            let reduced = network::peel(&c, depth, &[0]).unwrap();
+            let begin = std::time::Instant::now();
+            // A declined block plan must not start an unrestricted grouped fallback in this probe.
+            let value = try_batch(&c, depth, &[0]);
+            let elapsed = begin.elapsed();
+            let error = value.map(|v| {
+                let expected = Complex64::new(re, im);
+                let error = (v[0] - expected).norm() / expected.norm();
+                assert!(error < 2e-6, "step {depth}: {error:e}");
+                error
+            });
+            // Compare the two topologies with the same search policy and cutoff.
+            let cutoff = 1.15 * estimated_factor_visits(&c, depth);
+            let candidate = |leaves: &[Leaf], address| {
+                let (merges, peak) = plan::select(leaves, &[address], cutoff)?;
+                let start = std::time::Instant::now();
+                let value = evaluate::evaluate(leaves, &merges, &[address], peak)[0];
+                Some((value, peak, start.elapsed()))
+            };
+            let full = candidate(&original, 0);
+            let peeled = candidate(&reduced.leaves, reduced.addresses[0]);
+            if let (Some((a, ..)), Some((b, ..))) = (full, peeled) {
+                assert!((a - b * reduced.factors[0]).norm() < 2e-19);
+            }
+            eprintln!(
+                "step {depth}: tensors {} -> {}, {:?}, relative error {error:?}, original {full:?}, reduced {peeled:?}",
+                original.len(),
+                reduced.leaves.len(),
+                elapsed
+            );
+        }
+    }
 }

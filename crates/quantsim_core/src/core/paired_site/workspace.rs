@@ -113,7 +113,7 @@ impl<'a> WireMarginalPlan<'a> {
             let meta = circuit.registry.get_meta(&op.id)?;
             if op.id == Gate::Custom
                 || op.matrix.is_some()
-                || op.params.len() != usize::from(meta.is_parametric)
+                || op.params.len() != meta.parameter_labels().len()
                 || op.params.iter().any(|Param::Scalar(a)| !a.is_finite())
                 || op.qubits.len() != meta.arity.as_usize()
             {

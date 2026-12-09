@@ -38,6 +38,14 @@ Set **Workspace per group** to **896 B**. At step 6 the roots show **?**, while 
 
 Raise the budget to **936 B** to recover every wire through step 7, or **968 B** to recover the final step as well. Alternatively, delete the CZ at step 6 and run again. All 29 final probabilities fit at 896 B when the two trees are separate.
 
+## Try the 2019 Sycamore sampling experiment
+
+Open **File → Load Template → Scale experiments → Sycamore random sampling (53 qubits)**. This is the published seed-0 circuit with all 20 cycles and no couplers removed. Its 81 editor columns include the calibrated rotations around each layer of fSim gates. The final column sets the measurement basis. [Experimental circuits and measured bit strings](https://doi.org/10.5061/dryad.k6t1rj8) · [Source gate list in wire order](https://github.com/Fanerst/simulate_sycamore/blob/6100f5c0b506c6677417dfd0535f9e3072de40e4/data/circuit_n53_m20_s0_e0_pABCDCDAB.py)
+
+1. At step 1, each spin has a 50% chance of reading 1. Select q3. Its first coupler changes that probability to 48.10% at step 3. Can you predict step 4? A Z rotation changes the phase and leaves the probability at 48.10%.
+2. At step 8, q3 reads 1 with probability 85.51%. The third coupler layer at step 11 connects all 53 wires. To read q3, the planner follows just the six wires that can affect its answer. It reads 1 with probability 53.30%. The default 1 MiB walkthrough resolves every wire through step 14. At step 15 some wire histories exceed its memory or work allowance. Follow q3 to step 24 to see a probability that still fits. A **?** marks a skipped calculation.
+3. The hardware experiment recorded strings of 53 measured bits. An individual string has no pass/fail answer. The researchers checked sampling statistically using ideal output probabilities and smaller verification circuits. [Original paper](https://doi.org/10.1038/s41586-019-1666-5)
+
 ## Find the first unreadable step in a scrambler
 
 Open **File → Load Template → Scale experiments → 32-qubit butterfly scrambler**. At step 1, even wires read 25% and odd wires read 75%. Fractional controlled-X gates couple wires one, two, four and then eight places apart. Local X- and Y-axis rotations between these layers turn phase differences into visible probability changes.

@@ -24,6 +24,7 @@ pub fn install(runner: &WebRunner, doc: &Document) -> Result<(), JsValue> {
     let gate: HtmlSelectElement = element(doc, "keyboard-gate")?;
     let wires: HtmlInputElement = element(doc, "keyboard-wires")?;
     let parameter: HtmlInputElement = element(doc, "keyboard-parameter")?;
+    let parameter2: HtmlInputElement = element(doc, "keyboard-parameter2")?;
     let step: HtmlInputElement = element(doc, "keyboard-step")?;
     let wire: HtmlInputElement = element(doc, "keyboard-wire")?;
     let json: HtmlTextAreaElement = element(doc, "keyboard-json")?;
@@ -45,8 +46,8 @@ pub fn install(runner: &WebRunner, doc: &Document) -> Result<(), JsValue> {
         for (id, meta) in gates {
             let option = doc.create_element("option").unwrap();
             option.set_attribute("value", &id.to_string()).unwrap();
-            if meta.is_parametric {
-                option.set_attribute("data-parameter", "").unwrap();
+            for (index, label) in meta.parameter_labels().iter().enumerate() {
+                option.set_attribute(&format!("data-parameter-{index}"), label).unwrap();
             }
             option.set_text_content(Some(&format!("{id} – {}", meta.label)));
             menu.append_child(&option).unwrap();
@@ -97,7 +98,7 @@ pub fn install(runner: &WebRunner, doc: &Document) -> Result<(), JsValue> {
                 &gate.value(),
                 &wires.value(),
                 &step.value(),
-                &parameter.value(),
+                &[parameter.value(), parameter2.value()],
             ),
             "keyboard-previous" | "keyboard-read" | "keyboard-next" | "keyboard-run" => {
                 let count = app.state.circuit_state.circuit.steps.len();
@@ -134,7 +135,7 @@ fn place(
     gate: &str,
     wires: &str,
     step: &str,
-    parameter: &str,
+    parameters: &[String],
 ) -> Result<String, String> {
     let circuit = &app.state.circuit_state.circuit;
     let (id, meta) = circuit
@@ -165,17 +166,10 @@ fn place(
         .and_then(|s| s.checked_sub(1))
         .filter(|&s| s < circuit.steps.len())
         .ok_or_else(|| format!("Choose a placement step from 1 to {}.", circuit.steps.len()))?;
-    let parameter = if meta.is_parametric {
-        Some(
-            parameter
-                .parse::<f32>()
-                .ok()
-                .filter(|x| x.is_finite())
-                .ok_or("Enter a finite gate parameter.")?,
-        )
-    } else {
-        None
-    };
+    let values = parameters[..meta.parameter_labels().len()].iter()
+        .map(|s| s.parse::<f32>().ok().filter(|v| v.is_finite())
+            .ok_or("Enter a finite value for each gate parameter."))
+        .collect::<Result<Vec<_>, _>>()?;
     let first = rows[0];
     let before = circuit.steps[col].len();
     let action = if rows.len() == 1 {
@@ -187,9 +181,11 @@ fn place(
     if app.state.circuit_state.circuit.steps[col].len() == before {
         return Err("That placement conflicts with an existing gate.".to_owned());
     }
-    if let Some(parameter) = parameter {
+    if !values.is_empty() {
         app.handle_message(Message::SelectGateForEditing(first, col));
-        app.handle_message(Message::UpdateGateAngle(f64::from(parameter)));
+        for (index, parameter) in values.into_iter().enumerate() {
+            app.handle_message(Message::UpdateGateParameter(index, f64::from(parameter)));
+        }
     }
     Ok(format!("Placed {gate} on {wires} at step {step}."))
 }

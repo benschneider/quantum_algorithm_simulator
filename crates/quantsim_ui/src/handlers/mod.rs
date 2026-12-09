@@ -56,6 +56,7 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
             | Message::MoveGate(..)
             | Message::DeleteGate(..)
             | Message::UpdateGateAngle(_)
+            | Message::UpdateGateParameter(_, _)
             | Message::SwapControlAndTarget
             | Message::UpdateCircuitFromJson(_)
             | Message::ApplyInitialStateFromEditor(_)
@@ -82,6 +83,7 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
             | Message::MoveGate(..)
             | Message::DeleteGate(..)
             | Message::UpdateGateAngle(_)
+            | Message::UpdateGateParameter(_, _)
             | Message::SwapControlAndTarget
             | Message::EditMoleculeCircuit
             | Message::EditWaterCircuit
@@ -149,7 +151,7 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
         | Message::SelectGateForEditing(_, _) => {
             circuit_grid_handler::handle_circuit_grid_message(state, message, messages)
         }
-        Message::UpdateGateAngle(_) | Message::SwapControlAndTarget => {
+        Message::UpdateGateAngle(_) | Message::UpdateGateParameter(_, _) | Message::SwapControlAndTarget => {
             info_panel_handler::handle_info_panel_message(state, message, messages)
         }
         Message::UpdateJsonFromCircuit

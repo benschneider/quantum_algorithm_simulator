@@ -148,8 +148,11 @@
             <input id="keyboard-wires" value="0" aria-describedby="wire-hint">
         </label>
         <small id="wire-hint">For a controlled gate, enter control then target, separated by a comma.</small>
-        <label id="keyboard-parameter-label" hidden>Gate parameter (radians for rotations, exponent for powers)
+        <label id="keyboard-parameter-label" hidden><span></span>
             <input id="keyboard-parameter" type="number" step="any" value="0">
+        </label>
+        <label id="keyboard-parameter2-label" hidden><span></span>
+            <input id="keyboard-parameter2" type="number" step="any" value="0">
         </label>
         <label>Placement step <input id="keyboard-step" type="number" min="1" value="1"></label>
         <button type="button" id="keyboard-place">Place gate</button>
@@ -185,8 +188,12 @@
     <script>
         const gateMenu = document.getElementById('keyboard-gate');
         gateMenu.addEventListener('change', () => {
-            const parametric = gateMenu.selectedOptions[0]?.hasAttribute('data-parameter');
-            document.getElementById('keyboard-parameter-label').hidden = !parametric;
+            ['keyboard-parameter-label', 'keyboard-parameter2-label'].forEach((id, index) => {
+                const label = document.getElementById(id);
+                const name = gateMenu.selectedOptions[0]?.getAttribute('data-parameter-' + index);
+                label.hidden = !name;
+                label.querySelector('span').textContent = name || '';
+            });
         });
         // The canvas handles Tab internally. This also works while it has focus.
         document.addEventListener('keydown', event => {
