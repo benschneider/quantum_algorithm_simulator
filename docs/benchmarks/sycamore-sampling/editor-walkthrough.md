@@ -21,7 +21,7 @@ The template was also compared gate by gate against the SHA-256-pinned published
 
 ## Sampling after the last gate
 
-The separate bond-32 strip-MPS benchmark evolved all 20 cycles and generated one million 53-bit draws from its approximate state. The 2026-12-09 rerun took 92.1 s including startup and read-back, with 341.2 MiB peak process RSS. With the benchmark seed the entire output file matched the previous replay by SHA-256. Across all 53 wires the largest absolute difference between a sampled frequency and its generating state's probability was 0.001144. The ideal unrestricted XEB of these draws is unknown. [Sampler and reproduction](strip_moving.md#unrestricted-draws) · [Independent hardware-output comparison](factor_conversion.md#independent-hardware-output-check)
+The separate bond-32 strip-MPS benchmark evolved all 20 cycles and generated one million 53-bit draws from its approximate state. The 2026-12-09 rerun took 92.1 s including startup and read-back, with 341.2 MiB peak process RSS. With the benchmark seed the entire output file matched the previous replay by SHA-256. Across all 53 wires the largest absolute difference between a sampled frequency and its generating state's probability was 0.001144. The ideal unrestricted XEB of these draws is unknown. [Sampler and reproduction](https://github.com/benschneider/quantum_algorithm_simulator/blob/3d0310e8de397280a0a52de7dd646d1603847596/docs/benchmarks/sycamore-sampling/strip_moving.md#unrestricted-draws) · [Independent hardware-output comparison](https://github.com/benschneider/quantum_algorithm_simulator/blob/3d0310e8de397280a0a52de7dd646d1603847596/docs/benchmarks/sycamore-sampling/factor_conversion.md#independent-hardware-output-check)
 
 ## Exact readout beyond the editor cutoff
 

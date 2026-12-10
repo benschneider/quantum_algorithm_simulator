@@ -1,2 +1,0 @@
-qubits,core,gates,queries,open_bits,largest_block_bytes,full_state_complex128_bytes,cache_bytes,contractions,cache_hits,estimated_eval_ms,planning_ms,eval_ms,total_ms,peak_mib_before_oracle,min_abs_reference,max_abs_reference,max_abs_error,max_relative_error
-100,8,302,256,7,2048,20282409603651670423947251286016,142368,6528,6350,31.50287717999998,25.279957801103592,25.386667111888528,50.66662491299212,29.765625,4.9492147545671644e-17,3.0973980009412773e-15,4.989194435121222e-30,2.1806426375041375e-14

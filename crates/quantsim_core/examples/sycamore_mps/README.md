@@ -48,9 +48,9 @@ cargo run --release --locked --manifest-path crates/quantsim_core/Cargo.toml \
   --example sycamore_mps -- --cut-caps 4,16,32,128,32,16,4 8
 ```
 
-The second command reuses the eight-round plan in a single pass. The CSV gives the forward fidelity against all 65,536 dense amplitudes. A different circuit or depth can concentrate loss on different cuts. [Measured fidelity, memory, time and reversal](../../../../docs/benchmarks/README.md#paired-gates-and-a-tensor-budget)
+The second command reuses the eight-round plan in a single pass. The CSV gives the forward fidelity against all 65,536 dense amplitudes. A different circuit or depth can concentrate loss on different cuts. [Measured fidelity, memory, time and reversal](https://github.com/benschneider/quantum_algorithm_simulator/blob/3d0310e8de397280a0a52de7dd646d1603847596/docs/benchmarks/README.md#paired-gates-and-a-tensor-budget)
 
-The optional Cargo feature `mps-ladder` exposes `quantsim_core::mps_ladder::run_echo(cap)` for the fixed 256-wire, eight-round benchmark. It returns the squared all-zero amplitude after paired forward and adjoint evolution. The native desktop experiment uses this entry point for **Run echo**. [Bond-cap selection and measured return](../../../../docs/benchmarks/README.md#choosing-a-bond-cap)
+The optional Cargo feature `mps-ladder` exposes `quantsim_core::mps_ladder::run_echo(cap)` for the fixed 256-wire, eight-round benchmark. It returns the squared all-zero amplitude after paired forward and adjoint evolution. The native desktop experiment uses this entry point for **Run echo**. [Bond-cap selection and measured return](https://github.com/benschneider/quantum_algorithm_simulator/blob/3d0310e8de397280a0a52de7dd646d1603847596/docs/benchmarks/README.md#choosing-a-bond-cap)
 
 ## Local qubit and coupler readouts
 

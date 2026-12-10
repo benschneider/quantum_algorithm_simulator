@@ -391,7 +391,7 @@ struct Estimate {
 // The error of sequential addition is controlled by the largest absolute
 // prefix, since rounding acts on each partial sum. The tree's own error
 // scales with depth times absolute input mass. See the bound derivation in
-// docs/benchmarks/chemistry-readout/angle-updates.md.
+// https://github.com/benschneider/quantum_algorithm_simulator/blob/3d0310e8de397280a0a52de7dd646d1603847596/docs/benchmarks/chemistry-readout/angle-updates.md.
 fn estimate(branch: &[f64], sums: &mut [Estimate]) -> Option<(f64, f64)> {
     if branch.len() < 32 {
         return None;

@@ -1,9 +1,0 @@
-build,representation,tile,loads_8,loads_16,scalar_mul,scalar_add,vector_mul,vector_add,vector_pairwise_add,instructions
-before,complex,512,0,8,0,0,8,8,4,31
-before,complex,1024,0,8,0,0,8,8,4,31
-before,real,512,8,0,8,16,0,0,0,35
-before,real,1024,8,0,8,16,0,0,0,35
-after,complex,512,0,8,0,0,8,8,4,31
-after,complex,1024,0,8,0,0,8,8,4,31
-after,real,512,0,8,0,0,8,16,0,45
-after,real,1024,0,8,0,0,8,16,0,45

@@ -1,2 +1,0 @@
-qubits,backend,status,compute_s,process_s,peak_rss_bytes,max_abs_error,wall_budget_s,rss_budget_bytes
-30000,ddsim,ok,358.41927800001577,358.97488429094665,286326784,1.155697759713803e-11,360,4294967296

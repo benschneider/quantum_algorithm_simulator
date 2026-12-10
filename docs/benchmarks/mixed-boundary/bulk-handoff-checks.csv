@@ -1,5 +1,0 @@
-qubits,seed,method,vector_length,prefix_mismatches,prefix_bit_mismatches,prefix_max_abs_error,final_mismatches,final_bit_mismatches,final_max_abs_error,shot_seed,ordered_shots_matched,shots,grouped_ordered_shots_matched
-18,53,affine,262144,0,0,0e0,0,0,0e0,42,256,256,0
-18,53,quadratic,262144,0,0,0e0,0,0,0e0,42,256,256,0
-22,53,affine,4194304,0,0,0e0,0,0,0e0,42,256,256,0
-22,53,quadratic,4194304,0,0,0e0,0,0,0e0,42,256,256,0

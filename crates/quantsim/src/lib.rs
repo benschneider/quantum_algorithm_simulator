@@ -9,7 +9,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! quantsim = "0.4.5"
+//! quantsim = "0.4.6"
 //! ```
 //!
 //! ## Re-exports

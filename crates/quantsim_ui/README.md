@@ -41,7 +41,7 @@ through its five preparation gates. The editor keeps your current circuit
 until you confirm a replacement.
 
 The lesson runs locally in Rust on desktop and web. See the
-[model and validation notes](../../docs/benchmarks/chemistry-readout/WATER_VIEW.md)
+[model and validation notes](https://github.com/benschneider/quantum_algorithm_simulator/blob/3d0310e8de397280a0a52de7dd646d1603847596/docs/benchmarks/chemistry-readout/WATER_VIEW.md)
 for the assumptions behind the curve.
 
 ## Max-Cut

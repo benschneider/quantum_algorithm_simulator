@@ -262,6 +262,47 @@ mod tests {
     }
 
     #[test]
+    fn inverted_control_preserves_odd_parity_after_exchange() {
+        for (control, target) in [(0, 1), (1, 0)] {
+            let mut c = Circuit::new(2);
+            push(&mut c, Gate::H, &[control], &[]);
+            push(&mut c, Gate::X, &[control], &[]);
+            push(&mut c, Gate::CX, &[control, target], &[]);
+            push(&mut c, Gate::X, &[control], &[]);
+            push(&mut c, Gate::Rz, &[target], &[0.371]);
+            push(&mut c, Gate::FSim, &[target, control], &[0.731, -0.213]);
+            assert_eq!(checks(&c, c.steps.len()), [(3, true)]);
+            assert_eq!(compare_dense(&c, c.steps.len()), 2);
+            push(&mut c, Gate::Ry, &[target], &[0.61]);
+            assert!(checks(&c, c.steps.len()).is_empty());
+            let dense = c.run_prefix(c.steps.len(), &RunOptions::default());
+            assert!(dense
+                .final_state_vector
+                .unwrap()
+                .iter()
+                .all(|z| z.norm() > 0.01));
+        }
+    }
+
+    #[test]
+    fn nearly_clifford_power_cannot_certify_a_tiny_nonzero_amplitude() {
+        let mut c = Circuit::new(1);
+        push(&mut c, Gate::H, &[0], &[]);
+        push(&mut c, Gate::ZPow, &[0], &[1.0]);
+        push(&mut c, Gate::H, &[0], &[]);
+        assert_eq!(checks(&c, 3), [(1, true)]);
+        for bits in [1f32.to_bits() - 1, 1f32.to_bits() + 1] {
+            let p = f32::from_bits(bits);
+            c.steps[1][0].params[0] = Param::Scalar(p);
+            assert!(checks(&c, 3).is_empty());
+            // The zero-output amplitude is (1 + exp(i*pi*p))/2. It is
+            // smaller than the random dense test tolerance but is observable.
+            let magnitude = (f64::from(p) * std::f64::consts::FRAC_PI_2).cos().abs();
+            assert!(magnitude > 1e-8 && magnitude < 2e-7);
+        }
+    }
+
+    #[test]
     fn exchange_preserves_signed_pair_parity_above_word_boundary() {
         let mut c = Circuit::new(128);
         c.initial_preps[127] = Some(QubitPrep::One);

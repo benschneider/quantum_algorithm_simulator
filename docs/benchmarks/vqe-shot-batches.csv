@@ -1,7 +1,0 @@
-qubits,theta,batches_per_basis,shots_per_batch,z_backend,x_backend,exact_energy,max_exact_basis_error,sampled_energy,standard_error,error_in_standard_errors
-8,0.37,8,256,grouped,grouped,1.0675283583,3.218e-8,0.9427734375,0.0847177606,-1.47259
-8,0.91,8,256,grouped,grouped,-0.0724455543,5.331e-8,-0.2020507813,0.0781604363,-1.65819
-8,1.4,8,256,grouped,grouped,0.7369626105,9.530e-8,0.5499023437,0.0733433962,-2.55047
-64,0.37,8,256,paired-site,paired-site,-25.6365438080,3.334e-7,-25.2953125000,0.2138244530,1.59585
-64,0.91,8,256,paired-site,paired-site,-27.4813445859,3.690e-7,-27.0887695312,0.2096870664,1.87219
-64,1.4,8,256,paired-site,paired-site,-27.0146263508,4.172e-7,-26.7874023437,0.2130286687,1.06664

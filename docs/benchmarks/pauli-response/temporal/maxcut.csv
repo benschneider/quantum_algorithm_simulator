@@ -1,9 +1,0 @@
-seed,id,multiplicity,wires,gates,rotations,active,rank,free,consistent,nodes,paths,plan_ns,reason
-809,273,1,114,449,335,335,113,222,1,0,-1,5540625,Pauli response elimination scope exceeds budget
-809,335,1,114,449,335,335,113,222,1,0,-1,5464375,Pauli response elimination scope exceeds budget
-1259,253,1,100,402,302,302,99,203,1,0,-1,7232459,Pauli response elimination scope exceeds budget
-1259,255,1,98,397,299,299,97,202,1,0,-1,6240041,Pauli response elimination scope exceeds budget
-1259,257,1,102,411,309,309,101,208,1,0,-1,4944291,Pauli response elimination scope exceeds budget
-1259,262,1,108,434,326,326,107,219,1,0,-1,5649625,Pauli response elimination scope exceeds budget
-1259,263,1,108,434,326,326,107,219,1,0,-1,5735000,Pauli response elimination scope exceeds budget
-1259,264,1,109,436,327,327,108,219,1,0,-1,5883625,Pauli response elimination scope exceeds budget
