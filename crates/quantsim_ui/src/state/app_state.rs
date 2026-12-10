@@ -22,7 +22,8 @@ pub struct AppState {
     pub initial_state_editor_state: InitialStateEditorState,
     /// The state of the custom gate editor.
     pub custom_gate_editor_state: CustomGateEditorState,
-    /// A list of template circuits that can be loaded.
+    /// Filenames and editable JSON. Compiled molecular templates begin with empty
+    /// content and resolve through the core catalog when opened.
     pub template_circuits: Vec<(String, String)>,
 }
 
@@ -72,15 +73,16 @@ impl AppState {
 
     /// Creates a new `AppState` with default values.
     pub fn new() -> Self {
-        // Load the built-in circuit templates from the `quantsim_core` library.
-        // `get_circuit_names` provides the list of available template filenames,
-        // and `get_circuit` retrieves the JSON content for each one.
-        // This populates the dropdown menu in the UI for loading example circuits.
+        // Generate large chemistry propagators only when their template is opened.
         let templates = circuits::get_circuit_names()
             .into_iter()
             .map(|name| {
-                let content = circuits::get_circuit(&name).unwrap_or_default();
-                (name, content)
+                let json = if circuits::is_compiled_template(&name) {
+                    String::new()
+                } else {
+                    circuits::get_circuit(&name).unwrap_or_default()
+                };
+                (name, json)
             })
             .collect();
 

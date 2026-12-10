@@ -299,11 +299,33 @@ fn monomial_readout(
     }
 }
 
-/// Admission check only. No dense state vectors or MPS tensors are constructed.
-pub(super) fn step_availability(
+// A refresh prices many prefixes synchronously. Bound repeated folded-network
+// searches across that entire pass, charging each for the prefix it scans.
+pub(super) const PREVIEW_FOLDED_SCANS: usize = 16_384;
+
+pub(super) fn preview_availability(
     circuit: &Circuit,
     steps: usize,
     budget: u64,
+    remaining: &mut usize,
+) -> Result<Option<StepPreview>, String> {
+    let mut allowance = cone::Allowance::default();
+    allowance.preview_scans = *remaining;
+    let preview = price_step(circuit, steps, budget, &mut allowance)?;
+    *remaining = allowance.preview_scans;
+    Ok((!allowance.preview_deferred).then_some(preview))
+}
+
+fn step_availability(circuit: &Circuit, steps: usize, budget: u64) -> Result<StepPreview, String> {
+    price_step(circuit, steps, budget, &mut cone::Allowance::default())
+}
+
+/// Admission check only. No dense state vectors or MPS tensors are constructed.
+fn price_step<'a>(
+    circuit: &'a Circuit,
+    steps: usize,
+    budget: u64,
+    allowance: &mut cone::Allowance<'a>,
 ) -> Result<StepPreview, String> {
     let budget = budget.min(usize::MAX as u64);
     if let Some(plan) = monomial_readout(circuit, steps, budget) {
@@ -316,22 +338,19 @@ pub(super) fn step_availability(
     let prefix = plan_prefix(circuit, steps, budget)?;
     let mut skipped = 0;
     let mut required = Some(0);
-    let mut allowance = cone::Allowance::default();
     let mut known = prefix.untouched.len();
     let mut peak_bytes = 0;
     let mut complete = true;
     for group in &prefix.groups {
-        match solver::select(circuit, group, budget).price_inferred_layout(
-            circuit,
-            group,
-            &mut allowance,
-        ) {
+        match solver::select(circuit, group, budget)
+            .price_inferred_layout(circuit, group, allowance)
+        {
             Solver::Cones(plan) => {
                 peak_bytes = peak_bytes.max(plan.bytes);
                 known += group.wires.len();
             }
             Solver::Skip(need) => {
-                let cover = cone::recover(circuit, group, budget, &mut allowance, |_, _| Ok(()))?;
+                let cover = cone::recover(circuit, steps, group, budget, allowance, |_, _| Ok(()))?;
                 peak_bytes = peak_bytes.max(cover.bytes);
                 known += cover.wires;
                 skipped += group.wires.len() - cover.wires;
@@ -571,10 +590,29 @@ pub(super) fn run(
         if !use_dense && wire_one[wires[0]].is_none() {
             let cover = cone::recover(
                 circuit,
+                steps,
                 group,
                 max_bytes,
                 &mut allowance,
-                |cone, outputs| read_cone(circuit, cone, outputs, &mut workspace, &mut wire_one),
+                |plan, outputs| {
+                    let values = match plan {
+                        cone::Readout::Dense(cone) => {
+                            return read_cone(
+                                circuit,
+                                &cone,
+                                outputs,
+                                &mut workspace,
+                                &mut wire_one,
+                            )
+                        }
+                        cone::Readout::Temporal(plan) => plan.probabilities_one(),
+                        cone::Readout::Folded(plan) => plan.probabilities_one(),
+                    };
+                    for (&wire, p) in outputs.iter().zip(values) {
+                        wire_one[wire] = Some(p);
+                    }
+                    Ok(())
+                },
             )?;
             cone_wires += cover.wires;
             if cover.wires == wires.len() {
@@ -636,6 +674,41 @@ mod tests {
 
     fn gate(id: Gate, wires: &[u32]) -> Operation {
         Operation::new(id, wires.to_vec(), vec![])
+    }
+
+    #[test]
+    fn speculative_preview_leaves_expensive_prefixes_pending() {
+        let circuit = quantsim_core::circuits::load_template("sycamore_sampling_53").unwrap();
+        let budget = 1 << 20;
+        let mut remaining = PREVIEW_FOLDED_SCANS;
+        let depth = preview_steps(&circuit);
+        let pending = (1..=depth)
+            .find(|&step| {
+                preview_availability(&circuit, step, budget, &mut remaining)
+                    .unwrap()
+                    .is_none()
+            })
+            .expect("the complete grid exceeds the speculative limit");
+        assert!(pending > 1 && remaining < PREVIEW_FOLDED_SCANS);
+        // The same exhausted allowance can still price a cheap product prefix.
+        let mut empty = 0;
+        let first = preview_availability(&circuit, 1, budget, &mut empty)
+            .unwrap()
+            .unwrap();
+        assert!(first.complete && first.marker.is_none());
+        // Selecting a deferred prefix receives the regular per-step allowance.
+        let selected = run(&circuit, pending, budget, None).unwrap().0;
+        let reference: std::collections::BTreeMap<usize, Vec<Option<f64>>> = serde_json::from_str(
+            include_str!("../../../tests/data/sycamore-53-cone-marginals.json"),
+        )
+        .unwrap();
+        let row = &reference[&pending];
+        assert!(selected.wire_one.iter().any(Option::is_some));
+        for (actual, expected) in selected.wire_one.iter().zip(row) {
+            if let Some(value) = actual {
+                assert!((value - expected.unwrap()).abs() < 2e-6);
+            }
+        }
     }
 
     fn phased_cnot_chain(wires: usize, rounds: usize) -> Circuit {

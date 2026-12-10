@@ -34,9 +34,20 @@ pub(super) fn try_batch(
     if varying.count_ones() > MAX_QUERIES.ilog2() {
         return sparse::try_groups(leaves, addresses, active, varying, budget, workspace);
     }
+    read_region(leaves, addresses, varying, budget, workspace)
+}
+
+/// Contract the entire enclosing output cube, then gather the requested rows.
+pub(super) fn read_region(
+    leaves: Vec<Leaf>,
+    addresses: &[u128],
+    varying: u128,
+    budget: f64,
+    workspace: usize,
+) -> Option<Vec<Complex64>> {
     let cube = prepare(
         leaves,
-        first,
+        *addresses.first()?,
         varying,
         addresses.len(),
         budget,

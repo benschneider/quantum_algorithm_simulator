@@ -126,6 +126,27 @@ fn pack_rows(leaf: &mut Leaf, cuts: &[usize]) {
     leaf.values = evaluate::pack(&leaf.values, &strides, 1);
 }
 
+pub(super) fn try_region(
+    leaves: Vec<Leaf>,
+    addresses: &[u128],
+    varying: u128,
+    budget: f64,
+) -> Option<Vec<Complex64>> {
+    let setup = search_charge(&leaves);
+    let workspace = plan::MAX_LIVE_BYTES.checked_sub(std::mem::size_of_val(addresses))?;
+    if setup > 0.04 * budget {
+        return None;
+    }
+    let active = leaves.iter().fold(0, |bits, leaf| bits | leaf.mask);
+    outputs::read_region(
+        leaves,
+        addresses,
+        varying & active,
+        budget - setup,
+        workspace,
+    )
+}
+
 fn search_charge(leaves: &[Leaf]) -> f64 {
     48_000. * leaves.len() as f64
 }

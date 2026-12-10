@@ -40,7 +40,7 @@ fn dense_prefixes(circuit: &Circuit) -> Vec<Vec<f64>> {
 }
 
 #[test]
-fn butterfly_readout_stops_on_two_successive_register_merges() {
+fn butterfly_readout_crosses_both_register_merges_with_bounded_work() {
     const MIB: u64 = 1 << 20;
     let circuit = load_template("butterfly_scrambler_32").unwrap();
     assert_eq!((circuit.num_qubits, circuit.steps.len()), (32, 19));
@@ -55,47 +55,96 @@ fn butterfly_readout_stops_on_two_successive_register_merges() {
         app.state.ui_state.active_walkthrough_budget_bytes(),
         Some(MIB)
     );
-    for (budget, first_missing) in [(MIB, 8), (2 * MIB, 10)] {
+    // Complex128 Cirq gate tensors contracted against the single-wire
+    // projector after the halves first interact. Only covered wires are listed.
+    let later: std::collections::BTreeMap<usize, Vec<Option<f64>>> = serde_json::from_str(
+        include_str!("../../../tests/data/butterfly-temporal-marginals.json"),
+    )
+    .unwrap();
+    for budget in [MIB, 2 * MIB, 2 * MIB - 1] {
+        // Start each preview at the initial state. A selected late step would
+        // already have an actual result, independently of the preview.
+        app.handle_message(Message::SelectTimestep(0));
         app.handle_message(Message::SetWalkthroughBudgetBytes(Some(budget)));
+        let screened = app.state.circuit_state.walkthrough_preview.steps;
         for step in 0..=19 {
-            let cost = match step {
-                0 => 0,
-                1 => 64,
-                2 | 3 => 128,
-                4 | 5 => 512,
-                6 | 7 => 8192,
-                8 | 9 => 2 * MIB,
-                _ => 128 << 30,
-            };
-            let marker = app.state.circuit_state.walkthrough_steps.get(&step);
-            if step >= first_missing {
-                let marker = marker.expect("unavailable column is marked before selection");
-                assert_eq!(marker.availability, StepAvailability::Unavailable);
-                assert_eq!(marker.required_bytes, Some(cost));
+            let expected = if let Some(row) = reference.get(step) {
+                row.iter().copied().map(Some).collect()
             } else {
-                assert!(marker.is_none());
-            }
+                later.get(&step).cloned().unwrap_or_else(|| vec![None; 32])
+            };
+            let preview = app
+                .state
+                .circuit_state
+                .walkthrough_steps
+                .get(&step)
+                .copied();
             app.handle_message(Message::SelectTimestep(step));
             assert_eq!(app.state.ui_state.error_message, None);
             let trace = app.state.simulation_state.walkthrough.as_ref().unwrap();
-            assert_eq!(trace.required_bytes, Some(cost), "step {step}");
             assert_eq!(trace.wire_one.len(), 32);
-            for (q, &observed) in trace.wire_one.iter().enumerate() {
-                if step < first_missing {
-                    let p = observed.unwrap();
+            let count = trace.wire_one.iter().flatten().count();
+            let marker = match count {
+                32 => None,
+                0 => Some(StepAvailability::Unavailable),
+                _ => Some(StepAvailability::Partial),
+            };
+            assert_eq!(
+                preview.map(|m| m.availability),
+                if step <= screened { marker } else { None },
+                "preview, step {step}, budget {budget}"
+            );
+            assert_eq!(
+                app.state
+                    .circuit_state
+                    .walkthrough_steps
+                    .get(&step)
+                    .map(|m| m.availability),
+                marker
+            );
+            let minimum = match step {
+                0..=13 => 32,
+                14..=15 => 4,
+                _ => 0,
+            };
+            assert!(
+                count >= minimum,
+                "step {step}, budget {budget}, got {count}, minimum {minimum}"
+            );
+            if count == 32 {
+                assert!(trace.required_bytes.unwrap() <= budget);
+            } else {
+                assert_eq!(trace.required_bytes, Some(128 << 30));
+            }
+            for (wire, value) in trace.wire_one.iter().enumerate() {
+                if let Some(value) = value {
+                    let p = expected[wire]
+                        .unwrap_or_else(|| panic!("missing reference at step {step}, q{wire}"));
                     assert!(
-                        (p - reference[step][q]).abs() < 2e-6,
-                        "step {step}, q{q}: {p}"
+                        (value - p).abs() < 2e-6,
+                        "step {step}, q{wire}, budget {budget}"
                     );
-                } else {
-                    assert_eq!(observed, None, "step {step}, q{q}");
                 }
             }
         }
     }
-    app.handle_message(Message::SetWalkthroughBudgetBytes(Some(2 * MIB - 1)));
-    app.handle_message(Message::SelectTimestep(8));
-    let trace = app.state.simulation_state.walkthrough.as_ref().unwrap();
-    assert!(trace.wire_one.iter().all(Option::is_none));
-    assert_eq!(trace.required_bytes, Some(2 * MIB));
+}
+
+#[test]
+#[ignore = "collect budgeted butterfly marginals for comparison with an independent contraction"]
+fn butterfly_walkthrough_reference_sweep() {
+    let mut app = QCSimApp::default();
+    app.handle_message(Message::LoadTemplate("butterfly_scrambler_32.json".into()));
+    for budget in [1 << 20, 2 << 20, (2 << 20) - 1] {
+        app.handle_message(Message::SetWalkthroughBudgetBytes(Some(budget)));
+        for step in 0..=19 {
+            app.handle_message(Message::SelectTimestep(step));
+            assert_eq!(app.state.ui_state.error_message, None);
+            let trace = app.state.simulation_state.walkthrough.as_ref().unwrap();
+            println!(
+                r#"{step},{budget},"{}""#,
+                serde_json::to_string(&trace.wire_one).unwrap()
+            );
+        }
+    }
 }

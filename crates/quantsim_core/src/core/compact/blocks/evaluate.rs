@@ -5,8 +5,10 @@ use super::{
 };
 #[cfg(test)]
 pub(super) mod local_sum;
+mod pages;
 #[cfg(not(target_arch = "wasm32"))]
 mod queries;
+pub(in crate::core::compact) use pages::try_pages;
 
 #[cfg(all(target_os = "macos", feature = "accelerate-gemm"))]
 mod accelerate;
@@ -204,6 +206,21 @@ pub(super) fn operand_pack_bytes(left: &[usize], right: &[usize]) -> (usize, usi
     )
 }
 
+// The hard-budget marginal evaluator supplies the destination and accounts for
+// both packed inputs. This kernel does not request BLAS workspace.
+pub(super) fn contract_bounded(
+    left_axes: &[usize],
+    right_axes: &[usize],
+    left: &[Complex64],
+    right: &[Complex64],
+    result: &mut [Complex64],
+) {
+    let op = Contraction::new(left_axes, right_axes);
+    let a = op.left.matrix(left, 1);
+    let b = op.right.matrix(right, 1);
+    op.multiply_serial(&a, &b, result);
+}
+
 struct Contraction {
     left: MatrixLayout,
     right: MatrixLayout,
@@ -236,8 +253,6 @@ impl Contraction {
 
     fn multiply(&self, a: &[Complex64], b: &[Complex64], workers: usize) -> Vec<Complex64> {
         let (m, k, n) = (self.left.rows, self.left.cols, self.right.cols);
-        let (ar, ac) = (self.left.row_stride, self.left.col_stride);
-        let (br, bc) = (self.right.row_stride, self.right.col_stride);
 
         if k == 1 {
             return a
@@ -250,14 +265,7 @@ impl Contraction {
         }
         let mut result = vec![Complex64::ZERO; m * n];
         if (m * n) <= 256 / k {
-            for row in 0..m {
-                for i in 0..k {
-                    let x = a[row * ar + i * ac];
-                    for col in 0..n {
-                        result[row * n + col] += x * b[i * br + col * bc];
-                    }
-                }
-            }
+            self.multiply_serial(a, b, &mut result);
             return result;
         }
         let output = DMatrixViewMut::from_slice(&mut result, n, m);
@@ -277,6 +285,20 @@ impl Contraction {
             eprintln!("gemm_shape {m} {k} {n} {}", timer.elapsed().as_nanos());
         }
         result
+    }
+
+    fn multiply_serial(&self, a: &[Complex64], b: &[Complex64], result: &mut [Complex64]) {
+        let (m, k, n) = (self.left.rows, self.left.cols, self.right.cols);
+        let (ar, ac) = (self.left.row_stride, self.left.col_stride);
+        let (br, bc) = (self.right.row_stride, self.right.col_stride);
+        for row in 0..m {
+            for i in 0..k {
+                let x = a[row * ar + i * ac];
+                for col in 0..n {
+                    result[row * n + col] += x * b[i * br + col * bc];
+                }
+            }
+        }
     }
 
     // The column-major view represents the transpose of our row-major output.

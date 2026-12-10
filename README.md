@@ -6,7 +6,6 @@
 ![Status](https://img.shields.io/badge/status-active-2ea44f)
 ![Rust](https://img.shields.io/badge/language-Rust-orange?logo=rust)
 ![WASM](https://img.shields.io/badge/Target-WASM-563d7c?logo=webassembly&logoColor=white)
-[![Conventional Commits](https://img.shields.io/badge/Conventional%20Commits-1.0.0-fa6673?logo=conventionalcommits&logoColor=white)](https://www.conventionalcommits.org/en/v1.0.0/)
 
 How can two qubits each have a 50% chance of reading 1, yet agree every time you measure them? You can try that experiment in two steps. This simulator runs in your browser and lets you inspect a circuit after each step. [Open the simulator](https://benschneider.github.io/quantum_algorithm_simulator/)
 
@@ -18,7 +17,9 @@ Watch the 3D Inspector step through a **53-qubit phase echo**. A gate on q33 lea
 
 Try it under **File → Load Template → Qubit layouts → sycamore echo 53**. Remove the Z on q33 and run it again. [Watch the echo in 2D (29 seconds)](https://benschneider.github.io/quantum_algorithm_simulator/showcase/sycamore-echo-53.mp4) · [Follow a single 1 across the chip (36 seconds)](https://benschneider.github.io/quantum_algorithm_simulator/showcase/sycamore-3d-walkthrough.mp4)
 
-For the **2019 Sycamore random-sampling experiment**, choose **File → Load Template → Scale experiments → Sycamore random sampling (53 qubits)**. You can step through all 81 layers. At the default 1 MiB budget, all 53 wire probabilities are available through step 14, some through step 42, and unavailable values appear as **?**. [Checkpoints and experimental data](crates/quantsim_ui/assets/docs/tutorials/template_guide.md#try-the-2019-sycamore-sampling-experiment)
+For the **2019 Sycamore random-sampling experiment**, choose **File → Load Template → Scale experiments → Sycamore random sampling (53 qubits)**. You can step through all 81 layers. At the default 1 MiB budget, all 53 wire probabilities are available through step 27, some through step 46, and unavailable values appear as **?**. [Checkpoints and experimental data](crates/quantsim_ui/assets/docs/tutorials/template_guide.md#try-the-2019-sycamore-sampling-experiment)
+
+To explore a molecular energy calculation, open **File → Load Template → Chemistry → Ruthenium catalyst barrier…** in a build from source. The six-orbital circuits estimate the energy difference between an intermediate and its transition state. For the larger 62- and 65-orbital models, you can step through the first 150 gates. The full barrier remains an open challenge in Quantsim. [Catalyst problem, measured results and reproduction commands](examples/catalyst-energy/README.md)
 
 ## Your first experiment
 
@@ -70,7 +71,7 @@ Try **Scale experiments → bell 256** under **File → Load Template**. Only th
 
 **Est. simulation RAM** beside **Run** follows the planner’s choice for the full circuit. It includes working storage and Results buffers. For example, a grouped state holds one amplitude table per interacting group, while a phase index stores instructions for calculating the amplitudes you view. A solver that may retry gets an allowance for that retry. The browser, interface and allocator also use memory. Open the menu to set a warning threshold or a walkthrough budget. [What the qubit counts mean, with measured examples](https://github.com/benschneider/quantum_algorithm_simulator/blob/3d0310e8de397280a0a52de7dd646d1603847596/docs/benchmarks/README.md#what-the-qubit-counts-mean)
 
-For a memory stress test, try the **32-qubit butterfly scrambler**. By step 10 the gates connect both halves, and the walkthrough estimates 128 GiB for its dense calculation. The 152-wire phase example below fits a 1 MiB walkthrough budget because its phases have a compact description. [Scrambler walkthrough](crates/quantsim_ui/assets/docs/tutorials/template_guide.md#find-the-first-unreadable-step-in-a-scrambler)
+For a memory stress test, try the **32-qubit butterfly scrambler**. The two halves connect at step 10. At 1 MiB the walkthrough still reads every wire through step 13. At step 14 it can read four individual wires even though its dense route would need 128 GiB. The 152-wire phase example below fits a 1 MiB walkthrough budget because its phases have a compact description. [Scrambler walkthrough](crates/quantsim_ui/assets/docs/tutorials/template_guide.md#find-the-first-unreadable-step-in-a-scrambler)
 
 ## How the simulator does the work
 
@@ -116,24 +117,10 @@ Licensed under either of
 - Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or https://www.apache.org/licenses/LICENSE-2.0)
 - MIT license ([LICENSE-MIT](LICENSE-MIT) or https://opensource.org/licenses/MIT)
 
-at your option.
+at your option. The bundled ruthenium data and derivatives use CC BY 4.0. [Data attribution](examples/catalyst-energy/README.md#data-attribution)
 
 ### Contribution
 
 Unless you explicitly state otherwise, any contribution intentionally submitted
 for inclusion in the work by you, as defined in the Apache-2.0 license, shall be
 dual licensed as above, without any additional terms or conditions.
-
-## Publishing the Rust crates
-
-The `cargo-publish` branch prepares the crates.io packages. To publish an update, create a short-lived token with **publish updates** permission for `quantsim_core`, `quantsim_ui` and `quantsim`. Enter it at the local `cargo login --registry crates-io` prompt. [crates.io token settings](https://crates.io/settings/tokens)
-
-From the repository root, publish in dependency order. Wait for each version to appear in the registry before continuing.
-
-```sh
-cargo publish --locked --registry crates-io --manifest-path crates/quantsim_core/Cargo.toml
-cargo publish --locked --registry crates-io --manifest-path crates/quantsim_ui/Cargo.toml
-cargo publish --locked --registry crates-io --manifest-path crates/quantsim/Cargo.toml
-```
-
-Add `--dry-run` to check a package without uploading it. A public-registry dry run of the UI or desktop package needs its new dependencies to be available first. [Cargo publish](https://doc.rust-lang.org/cargo/commands/cargo-publish.html)

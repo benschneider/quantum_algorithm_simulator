@@ -22,3 +22,7 @@ Unless otherwise noted, this project is available under:
 - ([`LICENSE-MIT`](LICENSE-MIT) or http://opensource.org/licenses/MIT)
 
 Visible attribution (e.g., “Includes qcsim by Ben Schneider”) is appreciated but not required.
+
+## Ruthenium catalyst data
+
+The bundled ruthenium molecular integrals and the matrices, circuit prefixes and numerical results derived from them use CC BY 4.0. The catalyst example identifies the authors, source records and transformations. [Attribution](examples/catalyst-energy/README.md#data-attribution) · [Dataset](https://doi.org/10.5281/zenodo.4769113) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)

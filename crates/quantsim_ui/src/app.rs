@@ -92,6 +92,10 @@ impl eframe::App for QCSimApp {
         crate::ui::welcome_screen::render(state, ctx);
         crate::ui::info_panel::render(state, ctx);
         state.ui_state.mps_ladder.show(ctx);
+        state
+            .ui_state
+            .catalyst_challenge
+            .show(ctx, &mut ui_messages);
 
         if let Some(message) =
             crate::components::initial_state_editor::initial_state_editor(state, ctx)

@@ -17,7 +17,7 @@ impl<'a> Solver<'a> {
         self,
         circuit: &Circuit,
         group: &Group<'a>,
-        allowance: &mut cone::Allowance,
+        allowance: &mut cone::Allowance<'_>,
     ) -> Self {
         if let Self::Mps(ref plan, _) = self {
             if plan.uses_inferred_order() {

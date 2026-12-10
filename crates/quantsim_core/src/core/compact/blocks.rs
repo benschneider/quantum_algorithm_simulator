@@ -1,6 +1,9 @@
 //! Local binary tensors for a known batch of output addresses.
 pub(super) mod charge;
 mod evaluate;
+pub(super) use evaluate::try_pages;
+mod folded;
+pub use folded::FoldedMarginalPlan;
 #[cfg(test)]
 mod native_query_bench;
 mod network;

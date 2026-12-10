@@ -80,6 +80,7 @@ fn template_category(file: &str) -> &'static str {
         "deutsch_algorithm" | "grover" | "grover_algorithm" | "period_finding_15"
         | "period_finding_221" => "Algorithms",
         "fourier_wave_50" | "qft" | "qft4" | "qft_50" => "Fourier transforms",
+        name if name.starts_with("ruthenium_") => "Chemistry",
         "plaquette_z_check" => "Error correction",
         name if name.starts_with("error_correction_") => "Error correction",
         "sycamore_53"
@@ -110,8 +111,18 @@ fn template_picker(ui: &mut egui::Ui, state: &mut AppState, messages: &mut Vec<M
     egui::ScrollArea::vertical().show(ui, |ui| {
         for (category, files) in groups {
             ui.collapsing(category, |ui| {
+                if category == "Chemistry" && ui.button("Ruthenium catalyst barrier…").clicked() {
+                    state.ui_state.catalyst_challenge.open = true;
+                    ui.close_kind(egui::UiKind::Menu);
+                }
                 for file in files {
                     let label = match file.as_str() {
+                        "ruthenium_ii_full_prefix.json" => "Ru II · first 150 gates (62 orbitals)".into(),
+                        "ruthenium_ii_iii_full_prefix.json" => "Ru II–III · first 150 gates (65 orbitals)".into(),
+                        "ruthenium_ii.json" => "Ru intermediate II · spectrum".into(),
+                        "ruthenium_ii_iii.json" => "Ru transition state II–III · spectrum".into(),
+                        "ruthenium_ii_refined.json" => "Ru intermediate II · fine phase".into(),
+                        "ruthenium_ii_iii_refined.json" => "Ru transition state II–III · fine phase".into(),
                         "butterfly_scrambler_32.json" => "32-qubit butterfly scrambler".into(),
                         "hubbard_dimer_quench.json" => "Hubbard electron hopping (workspace limit)".into(),
                         "ghz_workspace_bridge.json" => "GHZ bridge (workspace limit)".into(),

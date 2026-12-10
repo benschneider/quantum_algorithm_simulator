@@ -4,6 +4,10 @@ Open **File > Load Template** and expand a category. In the circuit grid, click 
 
 Use the triangle beside a section name to collapse its steps into one column. Click the compressed column to reveal the gates. For a range of your choice, set **First step** and **Last step** under **Sections** and click **Collapse steps**. Folding changes the view only. Playback still visits every numbered step.
 
+## Measure a catalyst barrier
+
+Open **Chemistry → Ruthenium catalyst barrier…**. The largest tier uses the published molecular integrals for two structures along a CO₂ hydrogenation pathway. Open a circuit prefix to inspect the actual occupation and phase wires. For an end-to-end run, select **6 / 6 orbitals**, open each broad spectrum and press **Run**. Under **Results → Ancilla register probabilities**, read the strongest peak for each structure. Repeat with the refined spectra, using the broad energy to unwrap the 0.128 Ha period. You should obtain −7318.0375 and −7318.0020 Ha. Subtracting gives an electronic barrier of 35.5 mHa for the small pair. The full pair has a separate 1 mHa accuracy target.
+
 ## Find a repeating pattern with a quantum circuit
 
 Open **Algorithms → Period finding (modulo 15)**. Keep doubling a number, starting at 1, and take the remainder after dividing by 15. The sequence starts 1, 2, 4, 8, 1. It repeats every four doublings. At step 1 the circuit prepares all 16 counting values at once. At step 3 each count is paired with the residue of 2 raised to that count. Each labeled multiplication gate permutes the entire work register, including residues the lesson never visits.
@@ -43,16 +47,16 @@ Raise the budget to **936 B** to recover every wire through step 7, or **968 B**
 Open **File → Load Template → Scale experiments → Sycamore random sampling (53 qubits)**. This is the published seed-0 circuit with all 20 cycles and no couplers removed. Its 81 editor columns include the calibrated rotations around each layer of fSim gates. The final column sets the measurement basis. [Experimental circuits and measured bit strings](https://doi.org/10.5061/dryad.k6t1rj8) · [Source gate list in wire order](https://github.com/Fanerst/simulate_sycamore/blob/6100f5c0b506c6677417dfd0535f9e3072de40e4/data/circuit_n53_m20_s0_e0_pABCDCDAB.py)
 
 1. At step 1, each spin has a 50% chance of reading 1. Select q3. Its first coupler changes that probability to 48.10% at step 3. Can you predict step 4? A Z rotation changes the phase and leaves the probability at 48.10%.
-2. At step 8, q3 reads 1 with probability 85.51%. The third coupler layer at step 11 connects all 53 wires. To read q3, the planner follows just the six wires that can affect its answer. It reads 1 with probability 53.30%. The default 1 MiB walkthrough resolves every wire through step 14. At step 15 some wire histories exceed its memory or work allowance. Follow q3 to step 24 to see a probability that still fits. A **?** marks a skipped calculation.
+2. At step 8, q3 reads 1 with probability 85.51%. The third coupler layer at step 11 connects all 53 wires. To read q3, the planner follows just the six wires that can affect its answer. It reads 1 with probability 53.30%. Starting at step 15 the planner can split longer histories in time. The default 1 MiB walkthrough resolves all 53 wires through step 27. As the circuit gets deeper, the planner can contract just the gates leading to a requested wire. Three wire probabilities are still available at step 46. A **?** marks a skipped calculation.
 3. The hardware experiment recorded strings of 53 measured bits. An individual string has no pass/fail answer. The researchers checked sampling statistically using ideal output probabilities and smaller verification circuits. [Original paper](https://doi.org/10.1038/s41586-019-1666-5)
 
 ## Find the first unreadable step in a scrambler
 
 Open **File → Load Template → Scale experiments → 32-qubit butterfly scrambler**. At step 1, even wires read 25% and odd wires read 75%. Fractional controlled-X gates couple wires one, two, four and then eight places apart. Local X- and Y-axis rotations between these layers turn phase differences into visible probability changes.
 
-Set **Workspace per group** to **1 MiB** and select step 7. Four independent eight-wire registers supply all 32 probabilities. Step 8 joins them into two 16-wire registers, and every wire shows **?**. Raise the budget to **2 MiB** to recover all 32 readouts at steps 8 and 9. At step 9, q0 reads about 64.64% and q1 about 70.56%.
+Set **Workspace per group** to **1 MiB** and select step 7. Four independent eight-wire registers supply all 32 probabilities. Step 8 joins them into two 16-wire registers. Splitting their gate histories keeps all 32 probabilities readable. At step 9, q0 reads about 64.64% and q1 about 70.56%.
 
-Step 10 couples the two halves. Every readout from steps 10–19 is unavailable at either budget. Five different pairings and their intervening rotations spread the gate history of each final wire across all 32 wires. The walkthrough estimates **128 GiB** for its dense route through this group. Return to step 9 at **2 MiB** to see the last complete readout.
+Step 10 couples the two halves. At 1 MiB you can still inspect every wire through step 13. Steps 14 and 15 each show four wire probabilities. At step 16 every wire shows **?**. Five different pairings and their intervening rotations spread the gate history of each final wire across all 32 wires. The walkthrough estimates **128 GiB** for its dense route through this group. Return to step 13 to see the last complete readout.
 
 ## Watch electrons hop between sites
 

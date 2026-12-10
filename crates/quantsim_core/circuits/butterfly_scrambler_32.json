@@ -3,8 +3,8 @@
   "sections": [
     {"start": 1, "end": 1, "label": "Prepare the wires", "description": "Compare q0 and q1. Y rotations prepare a 25% chance of one on each even wire and 75% on each odd wire."},
     {"start": 2, "end": 7, "label": "Build eight-wire registers", "description": "Fractional controlled-X gates pair wires one, two and then four places apart. Between these layers, rotate the measurement basis. At step 7, four separate eight-wire registers still supply all 32 readouts."},
-    {"start": 8, "end": 9, "label": "Double the register width", "description": "Pairs eight places apart join the four registers into two halves of 16 wires. At 1 MiB every wire shows ?. Set Workspace per group to 2 MiB and compare q0 and q1 again at step 9."},
-    {"start": 10, "end": 19, "label": "Mix across both halves", "description": "Five crossings couple every wire to five different partners in the other half, with local rotations in between. By step 19 the backward gate history of every wire reaches all 32 inputs within these crossings alone. Even at 2 MiB, every wire shows ? from step 10. Step back to 9 to recover all 32 probabilities."}
+    {"start": 8, "end": 9, "label": "Double the register width", "description": "Pairs eight places apart join the four registers into two halves of 16 wires. At 1 MiB the walkthrough splits the gate history to read both halves. Compare q0 and q1 after the step 9 rotations."},
+    {"start": 10, "end": 19, "label": "Mix across both halves", "description": "Five crossings couple every wire to five different partners in the other half, with local rotations in between. By step 19 the backward gate history of every wire reaches all 32 inputs within these crossings alone. At 1 MiB compare the complete readout at step 13 with the four available wires at step 14. At step 16 every wire shows ?."}
   ],
   "steps": [
     [

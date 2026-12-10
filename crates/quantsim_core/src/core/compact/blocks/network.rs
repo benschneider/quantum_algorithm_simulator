@@ -136,6 +136,51 @@ fn fold_fixed_input(wires: &mut [Pending], a: usize, b: usize, gate: &Two) -> bo
     false
 }
 
+// A local Pauli eigenket can stay independent even while its partner has
+// an open bond. Inspect the operator blocks, without inferring a symmetry
+// from cancellation in the resulting amplitudes.
+fn fold_equatorial_input(wires: &mut [Pending], a: usize, b: usize, gate: &Two) -> bool {
+    'candidate: for (wire, other, stride) in [(b, a, 1), (a, b, 2)] {
+        let ket = &wires[wire];
+        if ket.edge.is_some() {
+            continue;
+        }
+        let zero = ket.matrix[(0, 0)];
+        let one = ket.matrix[(1, 0)];
+        let (phase, y_axis) = if one == zero {
+            (Complex64::ONE, false)
+        } else if one == -zero {
+            (-Complex64::ONE, false)
+        } else if one == Complex64::I * zero {
+            (Complex64::I, true)
+        } else if one == -Complex64::I * zero {
+            (-Complex64::I, true)
+        } else {
+            continue;
+        };
+        // For each input/output of the partner, this 2x2 block must
+        // commute with X or Y. Its action on [1, phase] is then scalar.
+        let partner_stride = 3 - stride;
+        let mut action = One::zeros();
+        for i in 0..2 {
+            for j in 0..2 {
+                let (r, c) = (i * partner_stride, j * partner_stride);
+                let diag = gate[(r, c)];
+                let off = gate[(r, c + stride)];
+                if gate[(r + stride, c + stride)] != diag
+                    || gate[(r + stride, c)] != if y_axis { -off } else { off }
+                {
+                    continue 'candidate;
+                }
+                action[(i, j)] = diag + off * phase;
+            }
+        }
+        wires[other].matrix = action * wires[other].matrix;
+        return true;
+    }
+    false
+}
+
 pub(super) fn one_wire(circuit: &Circuit, op: &Operation) -> Option<One> {
     let z = Complex64::ZERO;
     match (&op.id, op.params.as_slice()) {
@@ -327,7 +372,10 @@ pub(super) fn compile_skipping(
                         continue;
                     }
                     let gate = two_wire(circuit, op)?;
-                    if gate == Two::identity() || fold_fixed_input(&mut wires, a, b, &gate) {
+                    if gate == Two::identity()
+                        || fold_fixed_input(&mut wires, a, b, &gate)
+                        || fold_equatorial_input(&mut wires, a, b, &gate)
+                    {
                         continue;
                     }
                     if leaves.len() + width >= MAX_LEAVES {
@@ -418,6 +466,72 @@ mod tests {
                 .unwrap();
             for (i, expected) in dense.into_iter().enumerate() {
                 assert!((amplitude(&leaves, i as u128) - widen(expected)).norm() < 3e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn equatorial_fold_preserves_both_partner_columns_and_complex_phase() {
+        let z = Complex64::new(0.3, -0.7);
+        for phase in [Complex64::ONE, -Complex64::ONE, Complex64::I, -Complex64::I] {
+            for side in 0..2 {
+                let mut wires = [Pending::identity(0), Pending::identity(1)];
+                wires[side] = Pending::input(QubitPrep::Plus);
+                wires[side]
+                    .matrix
+                    .set_column(0, &nalgebra::Vector2::new(z, phase * z));
+                wires[1 - side].matrix = One::new(z, -z, z.conj(), z * Complex64::I);
+                let stride = 2 - side;
+                // Independent linear combination of I and the chosen Pauli
+                // for each partner transition, including off-diagonal ones.
+                let gate = Two::from_fn(|r, c| {
+                    let block = 2 * ((r / (3 - stride)) % 2) + (c / (3 - stride)) % 2;
+                    let v = Complex64::new(1. + block as f64, 2. - block as f64);
+                    let (i, j) = ((r / stride) % 2, (c / stride) % 2);
+                    if i == j {
+                        v
+                    } else if i == 1 && phase.im != 0. {
+                        -v.conj()
+                    } else {
+                        v.conj()
+                    }
+                });
+                let ket = wires[side].matrix;
+                let expected = gate * wires[0].matrix.kronecker(&wires[1].matrix);
+                let mut edited = gate;
+                edited[(stride, stride)] += Complex64::from(1e-14);
+                assert!(!fold_equatorial_input(&mut wires, 0, 1, &edited));
+                wires[side].matrix[(1, 0)] += Complex64::from(1e-14);
+                assert!(!fold_equatorial_input(&mut wires, 0, 1, &gate));
+                wires[side].matrix = ket;
+                assert!(fold_equatorial_input(&mut wires, 0, 1, &gate));
+                assert!((expected - wires[0].matrix.kronecker(&wires[1].matrix)).norm() < 1e-13);
+            }
+        }
+    }
+
+    #[test]
+    fn controlled_y_power_keeps_an_eigenwire_separate_until_its_rotation_changes() {
+        let mut c = Circuit::new(3);
+        c.initial_preps = vec![Some(QubitPrep::Plus), None, Some(QubitPrep::Minus)];
+        c.steps = vec![
+            vec![Operation::new(Gate::CX, vec![0, 1], vec![])],
+            vec![Operation::new(Gate::SqrtZ, vec![2], vec![])],
+            vec![Operation::new(Gate::CYPow, vec![1, 2], vec![0.31])],
+        ];
+        for edited in [false, true] {
+            if edited {
+                c.steps
+                    .insert(2, vec![Operation::new(Gate::Rz, vec![2], vec![0.01])]);
+            }
+            let leaves = compile(&c, c.steps.len()).unwrap();
+            assert_eq!(leaves.len(), 4 + usize::from(edited));
+            let dense = c
+                .run_readout_prefix(c.steps.len())
+                .final_state_vector
+                .unwrap();
+            for (i, z) in dense.into_iter().enumerate() {
+                assert!((amplitude(&leaves, i as u128) - widen(z)).norm() < 2e-6);
             }
         }
     }

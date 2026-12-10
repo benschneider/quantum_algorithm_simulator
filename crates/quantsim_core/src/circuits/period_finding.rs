@@ -3,8 +3,8 @@ pub(super) mod inspect;
 mod rotation;
 
 use crate::{
-    circuit::{forward_qft_steps, Circuit, CircuitData, CircuitSection, QubitRole},
-    types::{Gate, GateMatrix, Operation, Param},
+    circuit::{Circuit, CircuitData, CircuitSection, QubitRole},
+    types::{Gate, GateMatrix, Operation},
 };
 use nalgebra::Complex;
 use nalgebra_sparse::CsrMatrix;
@@ -91,14 +91,7 @@ fn lesson(modulus: usize, count: usize) -> String {
         "Each counting bit controls one power of 2. At the end of this section, count x is paired with 2^x modulo {modulus}. Powers equal to 1 need no gate."
     )));
 
-    let mut inverse = forward_qft_steps(0, count).expect("valid lesson counting register");
-    inverse.reverse();
-    for op in inverse.iter_mut().flatten() {
-        if op.id == Gate::CZPow {
-            let Param::Scalar(exponent) = &mut op.params[0];
-            *exponent = -*exponent;
-        }
-    }
+    let mut inverse = super::inverse_counting_qft(count);
     inverse
         .last_mut()
         .unwrap()

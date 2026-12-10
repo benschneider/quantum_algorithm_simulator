@@ -15,6 +15,7 @@
 //!   template by its filename.
 
 use include_dir::{include_dir, Dir};
+mod catalyst;
 mod ising;
 mod period_finding;
 pub mod reversible;
@@ -26,6 +27,11 @@ const SYCAMORE_PATCH: (&str, &str) = (
     "sycamore_patch_16.json",
     include_str!("../examples/sycamore_mps/patch.json"),
 );
+
+/// Templates whose complete molecular propagators are compiled on demand.
+pub fn is_compiled_template(name: &str) -> bool {
+    catalyst::NAMES.contains(&name)
+}
 
 /// Retrieves the names of all available circuit templates.
 ///
@@ -39,6 +45,7 @@ pub fn get_circuit_names() -> Vec<String> {
         .filter_map(|s| s.to_str())
         .chain(std::iter::once(SYCAMORE_PATCH.0))
         .chain(period_finding::NAMES)
+        .chain(catalyst::NAMES)
         .chain(std::iter::once(ising::NAME))
         .map(|s| s.to_string())
         .collect()
@@ -54,6 +61,9 @@ pub fn get_circuit_names() -> Vec<String> {
 ///
 /// An `Option` containing the JSON string of the circuit if found, otherwise `None`.
 pub fn get_circuit(name: &str) -> Option<String> {
+    if let Some(json) = catalyst::json(name) {
+        return Some(json);
+    }
     if name == ising::NAME {
         return Some(ising::JSON.clone());
     }
@@ -102,4 +112,20 @@ pub fn load_template(
     let mut circuit = crate::core::circuit::Circuit::new(data.num_qubits);
     circuit.update_from_data(data)?;
     Ok(circuit)
+}
+
+fn inverse_counting_qft(count: usize) -> Vec<Vec<crate::types::Operation>> {
+    use crate::{
+        circuit::forward_qft_steps,
+        types::{Gate, Param},
+    };
+    let mut inverse = forward_qft_steps(0, count).expect("valid lesson counting register");
+    inverse.reverse();
+    for op in inverse.iter_mut().flatten() {
+        if op.id == Gate::CZPow {
+            let Param::Scalar(exponent) = &mut op.params[0];
+            *exponent = -*exponent;
+        }
+    }
+    inverse
 }

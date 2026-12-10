@@ -1,14 +1,36 @@
 //! For a product input, an output probability depends only on the gates in
 //! its backward causal cone. All other unitary gates cancel with their adjoints.
 use super::{dense_bytes, Circuit, Group};
+use quantsim_core::core::compact::FoldedMarginalPlan;
+use quantsim_core::core::temporal_marginal::{
+    TemporalMarginalCut, TemporalMarginalPlan, TemporalMarginalSearch,
+};
 
 // These per-readout limits bound both discovering cones and repeatedly evolving
 // overlapping ones. Budget bytes separately bound each dense state allocation.
-#[derive(Default)]
-pub(super) struct Allowance {
+pub(super) struct Allowance<'a> {
+    temporal: std::cell::OnceCell<Option<(TemporalMarginalSearch<'a>, usize)>>,
     execution: Limits,
     estimate: Limits,
     candidates: Limits,
+    folded_scans: usize,
+    // Only speculative checks share this allowance across circuit prefixes.
+    pub(super) preview_scans: usize,
+    pub(super) preview_deferred: bool,
+}
+
+impl Default for Allowance<'_> {
+    fn default() -> Self {
+        Self {
+            temporal: Default::default(),
+            execution: Limits::default(),
+            estimate: Limits::default(),
+            candidates: Limits::default(),
+            folded_scans: Limits::default().visits,
+            preview_scans: usize::MAX,
+            preview_deferred: false,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -46,7 +68,7 @@ pub(super) fn complete_below<'a>(
     circuit: &Circuit,
     group: &Group<'a>,
     ceiling: u64,
-    allowance: &mut Allowance,
+    allowance: &mut Allowance<'_>,
 ) -> Option<Plan<'a>> {
     let start = Limits {
         operands: allowance
@@ -83,20 +105,182 @@ pub(super) fn complete_below<'a>(
     })
 }
 
-pub(super) fn recover(
-    circuit: &Circuit,
-    group: &Group<'_>,
+pub(super) enum Readout<'a> {
+    Dense(Group<'a>),
+    Temporal(TemporalMarginalPlan<'a>),
+    Folded(FoldedMarginalPlan),
+}
+
+pub(super) fn recover<'a>(
+    circuit: &'a Circuit,
+    steps: usize,
+    group: &Group<'a>,
     budget: u64,
-    allowance: &mut Allowance,
-    mut accept: impl FnMut(&Group<'_>, &[usize]) -> Result<(), String>,
+    allowance: &mut Allowance<'a>,
+    mut accept: impl FnMut(Readout<'a>, &[usize]) -> Result<(), String>,
 ) -> Result<Coverage, String> {
+    // Reserve affordable dense results first. Replacing one with a cheaper
+    // temporal plan returns its unused work to this step's execution allowance.
+    let mut dense = Vec::new();
     let mut cover = visit(
         circuit,
         group,
         budget,
         &mut allowance.execution,
-        |cone, outputs| accept(&cone, outputs),
+        |cone, outputs| {
+            dense.push((cone, outputs.to_vec()));
+            Ok(())
+        },
     )?;
+    if cover.wires == group.wires.len() {
+        for (cone, outputs) in dense {
+            accept(Readout::Dense(cone), &outputs)?;
+        }
+        return Ok(cover);
+    }
+    let scans = &mut allowance.candidates.visits;
+    // Each caller owns one allowance per selected circuit prefix. All its
+    // disconnected groups can reuse that prefix's structural validation.
+    let search = if budget >= 4096 {
+        allowance
+            .temporal
+            .get_or_init(|| {
+                let depth = steps.min(circuit.steps.len());
+                if !spend(scans, depth + 1) {
+                    return None;
+                }
+                let gates = circuit.steps[..depth].iter().map(Vec::len).sum::<usize>();
+                if !spend(scans, gates) {
+                    return None;
+                }
+                Some((
+                    TemporalMarginalSearch::new(circuit, depth)?,
+                    depth + gates + 1,
+                ))
+            })
+            .as_ref()
+    } else {
+        None
+    };
+    // Wires with the same last interaction share the contraction leading to
+    // that gate. Only their trailing local rotations may differ.
+    let mut partners = std::collections::HashMap::new();
+    if search.is_some() && spend(scans, group.ops.len()) {
+        for op in &group.ops {
+            if let &[a, b] = op.qubits.as_slice() {
+                partners.insert(a as usize, b as usize);
+                partners.insert(b as usize, a as usize);
+            }
+        }
+    }
+    let mut temporal = |outputs: &[usize], work: usize| {
+        let (search, scan_cost) = search?;
+        if work == 0 || !spend(scans, *scan_cost) {
+            return None;
+        }
+        search.select(outputs, budget, work as u64)
+    };
+    cover.bytes = 0;
+    let mut known = std::collections::HashSet::new();
+    for (cone, outputs) in dense {
+        let bytes = dense_bytes(cone.wires.len()).expect("admitted dense cone");
+        let work = dense_work(bytes, cone.ops.len(), cone.wires.len());
+        if let Some(plan) = temporal(&outputs, work.saturating_sub(1)).and_then(|cut| cut.compile())
+        {
+            allowance.execution.amplitude_visits += work - plan.work() as usize;
+            cover.bytes = cover.bytes.max(plan.workspace_bytes());
+            accept(Readout::Temporal(plan), &outputs)?;
+        } else {
+            cover.bytes = cover.bytes.max(bytes);
+            accept(Readout::Dense(cone), &outputs)?;
+        }
+        known.extend(outputs);
+    }
+    if let Some((validated, scan_cost)) = search {
+        // Use an independent search allowance so failed contraction orders cannot
+        // consume the structural scans reserved for known temporal readouts.
+        let mut folded = |outputs: &[usize], work: u64| {
+            if work == 0 || !spend(&mut allowance.folded_scans, *scan_cost) {
+                return None;
+            }
+            if !spend(&mut allowance.preview_scans, *scan_cost) {
+                allowance.preview_deferred = true;
+                return None;
+            }
+            validated.folded(outputs, budget, work)
+        };
+        let mut saved_work = 0;
+        for &wire in &group.wires {
+            if known.contains(&wire) {
+                continue;
+            }
+            let work = allowance.execution.amplitude_visits;
+            let single = std::slice::from_ref(&wire);
+            let Some(cut) = temporal(single, work) else {
+                continue;
+            };
+            let pair;
+            let shared = match partners.get(&wire) {
+                Some(&b) if partners.get(&b) == Some(&wire) && !known.contains(&b) => {
+                    pair = [wire, b];
+                    temporal(&pair, work).map(|cut| (cut, pair.as_slice()))
+                }
+                _ => None,
+            };
+            // Preserve the single-output fallback if a shared cut cannot compile.
+            let mut admit = |cut: TemporalMarginalCut<'a>, outputs: &[usize]| {
+                let price = cut.work() as usize;
+                let fair_share = work / (group.wires.len() - cover.wires) * outputs.len();
+                if price > fair_share {
+                    if let Some(plan) = folded(outputs, price.saturating_sub(1) as u64) {
+                        saved_work += price - plan.work() as usize;
+                        let bytes = plan.workspace_bytes();
+                        return Some((Readout::Folded(plan), bytes, price));
+                    }
+                }
+                let plan = cut.compile()?;
+                let bytes = plan.workspace_bytes();
+                Some((Readout::Temporal(plan), bytes, price))
+            };
+            let chosen = shared
+                .and_then(|(cut, outputs)| admit(cut, outputs).map(|r| (r, outputs)))
+                .or_else(|| admit(cut, single).map(|r| (r, single)));
+            if let Some(((readout, bytes, price), outputs)) = chosen {
+                allowance.execution.amplitude_visits -= price;
+                cover.bytes = cover.bytes.max(bytes);
+                cover.wires += outputs.len();
+                accept(readout, outputs)?;
+                known.extend(outputs.iter().copied());
+            }
+        }
+        // Let all the previously affordable wires reserve their work before
+        // spending the savings on the ones that were still missing.
+        allowance.execution.amplitude_visits += saved_work;
+        for &wire in &group.wires {
+            if known.contains(&wire) || allowance.execution.amplitude_visits == 0 {
+                continue;
+            }
+            let pair;
+            let single = std::slice::from_ref(&wire);
+            let work = allowance.execution.amplitude_visits as u64;
+            let shared = match partners.get(&wire) {
+                Some(&b) if wire < b && partners.get(&b) == Some(&wire) && !known.contains(&b) => {
+                    pair = [wire, b];
+                    folded(&pair, work).map(|plan| (plan, pair.as_slice()))
+                }
+                _ => None,
+            };
+            if let Some((plan, outputs)) =
+                shared.or_else(|| folded(single, work).map(|plan| (plan, single)))
+            {
+                allowance.execution.amplitude_visits -= plan.work() as usize;
+                cover.bytes = cover.bytes.max(plan.workspace_bytes());
+                cover.wires += outputs.len();
+                accept(Readout::Folded(plan), outputs)?;
+                known.extend(outputs.iter().copied());
+            }
+        }
+    }
     if cover.wires < group.wires.len() {
         // Quote a budget that admits every cone using the same work-bounded
         // planner. No quantum states are constructed for this estimate.
@@ -115,6 +299,20 @@ pub(super) fn recover(
         }
     }
     Ok(cover)
+}
+
+fn spend(remaining: &mut usize, cost: usize) -> bool {
+    if cost > *remaining {
+        return false;
+    }
+    *remaining -= cost;
+    true
+}
+
+fn dense_work(bytes: u64, gates: usize, wires: usize) -> usize {
+    usize::try_from(bytes / 32)
+        .expect("admitted local state fits address space")
+        .saturating_mul(gates + wires)
 }
 
 fn visit<'a>(
@@ -195,8 +393,7 @@ fn visit<'a>(
             }
         }
         let bytes = dense_bytes(wires.len()).unwrap();
-        let states = usize::try_from(bytes / 32).expect("admitted local state fits address space");
-        let work = states.saturating_mul(events.len() + wires.len());
+        let work = dense_work(bytes, events.len(), wires.len());
         if work > allowance.amplitude_visits {
             continue;
         }
@@ -221,4 +418,58 @@ fn visit<'a>(
         coverage.bytes = coverage.bytes.max(bytes);
     }
     Ok(coverage)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{messages::Message, QCSimApp};
+
+    #[test]
+    fn dense_and_temporal_readouts_share_one_work_allowance() {
+        let mut app = QCSimApp::default();
+        app.handle_message(Message::LoadTemplate("sycamore_sampling_53.json".into()));
+        let circuit = &app.state.circuit_state.circuit;
+        let bytes = 1 << 20;
+        let step = 15;
+        let prefix = super::super::plan_prefix(circuit, step, bytes).unwrap();
+        let mut allowance = Allowance::default();
+        let initial_work = 50_000;
+        allowance.execution.amplitude_visits = initial_work;
+        let mut reported = std::collections::BTreeSet::new();
+        let mut charged = 0;
+        let mut cuts = 0;
+        for group in &prefix.groups {
+            let cover = recover(
+                circuit,
+                step,
+                group,
+                bytes,
+                &mut allowance,
+                |readout, outputs| {
+                    charged += match readout {
+                        Readout::Dense(cone) => dense_work(
+                            dense_bytes(cone.wires.len()).unwrap(),
+                            cone.ops.len(),
+                            cone.wires.len(),
+                        ),
+                        Readout::Folded(plan) => plan.work() as usize,
+                        Readout::Temporal(plan) => {
+                            cuts += 1;
+                            plan.work() as usize
+                        }
+                    };
+                    for &wire in outputs {
+                        assert!(reported.insert(wire));
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert!(cover.bytes <= bytes);
+        }
+        assert!(cuts > 0);
+        assert!((1..circuit.num_qubits).contains(&reported.len()));
+        assert_eq!(charged, initial_work - allowance.execution.amplitude_visits);
+    }
 }

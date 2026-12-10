@@ -98,6 +98,15 @@ struct Candidate {
     bytes: u64,
 }
 
+// Two occupations can be read from the four joint bins in one ket traversal.
+fn readout_passes(outputs: usize) -> usize {
+    if outputs == 2 {
+        1
+    } else {
+        outputs
+    }
+}
+
 fn price(
     step: usize,
     boundary: u64,
@@ -105,6 +114,7 @@ fn price(
     prefix_counts: &[u64; 64],
     suffix_gates: usize,
     total_gates: usize,
+    output_count: usize,
 ) -> Option<Candidate> {
     let mut parts = Vec::new();
     let mut pending = boundary;
@@ -132,7 +142,7 @@ fn price(
     work = work.checked_add(
         columns
             .checked_mul(branches)?
-            .checked_mul((suffix_gates + parts.len() + 1) as u64)?,
+            .checked_mul((suffix_gates + parts.len() + readout_passes(output_count)) as u64)?,
     )?;
     // Includes retained mixture factors, one suffix ket, and capacity for ket,
     // matricization, adjoint and QR storage while forming the largest mixture.
@@ -159,23 +169,31 @@ pub struct TemporalMarginalPlan<'a> {
     parts: Vec<Part>,
     suffix: Vec<LocalGate>,
     width: usize,
-    output: usize,
+    outputs: Vec<usize>,
     step: usize,
     bytes: u64,
     work: u64,
 }
 
-impl<'a> TemporalMarginalPlan<'a> {
-    pub fn new(
-        circuit: &'a Circuit,
-        depth: usize,
-        wire: usize,
-        workspace_limit: u64,
-        work_limit: u64,
-    ) -> Option<Self> {
+/// Validated product-input prefix shared by searches for different output sets.
+pub struct TemporalMarginalSearch<'a> {
+    circuit: &'a Circuit,
+    depth: usize,
+}
+
+/// Structural description of a cut. Gate matrices are allocated only when compiled.
+pub struct TemporalMarginalCut<'a> {
+    circuit: &'a Circuit,
+    best: Candidate,
+    events: Vec<Vec<Event<'a>>>,
+    labels: Vec<usize>,
+    targets: Vec<usize>,
+}
+
+impl<'a> TemporalMarginalSearch<'a> {
+    pub fn new(circuit: &'a Circuit, depth: usize) -> Option<Self> {
         let depth = depth.min(circuit.steps.len());
-        if wire >= circuit.num_qubits
-            || depth > MAX_COLUMNS
+        if depth > MAX_COLUMNS
             || circuit.steps[..depth].iter().map(Vec::len).sum::<usize>() > MAX_OPERATIONS
         {
             return None;
@@ -194,9 +212,51 @@ impl<'a> TemporalMarginalPlan<'a> {
                 Ok(())
             })
             .ok()?;
+        Some(Self { circuit, depth })
+    }
+
+    /// Contract one or two computational-basis marginals by folding their
+    /// backward cone against its conjugate. The outputs retain caller order.
+    pub fn folded(
+        &self,
+        wires: &[usize],
+        workspace_limit: u64,
+        work_limit: u64,
+    ) -> Option<super::compact::FoldedMarginalPlan> {
+        super::compact::FoldedMarginalPlan::compile(
+            self.circuit,
+            self.depth,
+            wires,
+            workspace_limit,
+            work_limit,
+        )
+    }
+
+    /// Select a cut for the union of the requested cones. Every output is read
+    /// from the same branch evolutions and in the order supplied by the caller.
+    pub fn plan(
+        &self,
+        wires: &[usize],
+        workspace_limit: u64,
+        work_limit: u64,
+    ) -> Option<TemporalMarginalPlan<'a>> {
+        self.select(wires, workspace_limit, work_limit)?.compile()
+    }
+
+    /// Price a candidate without building the numerical plan.
+    pub fn select(
+        &self,
+        wires: &[usize],
+        workspace_limit: u64,
+        work_limit: u64,
+    ) -> Option<TemporalMarginalCut<'a>> {
+        let Self { circuit, depth } = *self;
+        if wires.is_empty() || wires.len() > 64 || wires.iter().any(|&q| q >= circuit.num_qubits) {
+            return None;
+        }
         // Gather actual labels before assigning bit positions, so a small cone on
         // widely spaced wires costs the same as its contiguous relabeling.
-        let mut active = std::collections::BTreeSet::from([wire]);
+        let mut active: std::collections::BTreeSet<_> = wires.iter().copied().collect();
         let mut kept = vec![Vec::new(); depth];
         for t in (0..depth).rev() {
             for op in &circuit.steps[t] {
@@ -211,9 +271,12 @@ impl<'a> TemporalMarginalPlan<'a> {
             }
         }
         let labels: Vec<_> = active.into_iter().collect();
-        let target = labels.binary_search(&wire).ok()?;
+        let targets: Vec<_> = wires
+            .iter()
+            .map(|q| labels.binary_search(q).unwrap())
+            .collect();
         let mut boundary = vec![0; depth + 1];
-        boundary[depth] = 1u64 << target;
+        boundary[depth] = targets.iter().fold(0, |mask, q| mask | (1u64 << q));
         let mut events = vec![Vec::new(); depth];
         for t in (0..depth).rev() {
             let mut incoming = boundary[t + 1];
@@ -251,9 +314,15 @@ impl<'a> TemporalMarginalPlan<'a> {
             if left == 0 || boundary[t + 1] == boundary[0] || layer.is_empty() {
                 continue;
             }
-            if let Some(candidate) =
-                price(t + 1, boundary[t + 1], &components, &counts, left, total)
-            {
+            if let Some(candidate) = price(
+                t + 1,
+                boundary[t + 1],
+                &components,
+                &counts,
+                left,
+                total,
+                targets.len(),
+            ) {
                 if candidate.bytes <= workspace_limit
                     && candidate.work <= work_limit
                     && best
@@ -267,6 +336,29 @@ impl<'a> TemporalMarginalPlan<'a> {
         let best = best?;
         // The allocator also needs to address the admitted numerical workspace on WASM.
         usize::try_from(best.bytes).ok()?;
+        Some(TemporalMarginalCut {
+            circuit,
+            best,
+            events,
+            labels,
+            targets,
+        })
+    }
+}
+
+impl<'a> TemporalMarginalCut<'a> {
+    pub fn work(&self) -> u64 {
+        self.best.work
+    }
+
+    pub fn compile(self) -> Option<TemporalMarginalPlan<'a>> {
+        let Self {
+            circuit,
+            best,
+            events,
+            labels,
+            targets,
+        } = self;
         let compile = |layers: &[Vec<Event>], mask| {
             layers
                 .iter()
@@ -291,16 +383,31 @@ impl<'a> TemporalMarginalPlan<'a> {
                 gates: compile(&events[..best.step], mask)?,
             });
         }
-        Some(Self {
+        Some(TemporalMarginalPlan {
             circuit,
             parts,
             suffix: compile(&events[best.step..], best.boundary)?,
             width: best.boundary.count_ones() as usize,
-            output: local_bit(best.boundary, target),
+            outputs: targets
+                .into_iter()
+                .map(|q| local_bit(best.boundary, q))
+                .collect(),
             step: best.step,
             bytes: best.bytes,
             work: best.work,
         })
+    }
+}
+
+impl<'a> TemporalMarginalPlan<'a> {
+    pub fn new(
+        circuit: &'a Circuit,
+        depth: usize,
+        wire: usize,
+        workspace_limit: u64,
+        work_limit: u64,
+    ) -> Option<Self> {
+        TemporalMarginalSearch::new(circuit, depth)?.plan(&[wire], workspace_limit, work_limit)
     }
 
     pub fn workspace_bytes(&self) -> u64 {
@@ -313,11 +420,16 @@ impl<'a> TemporalMarginalPlan<'a> {
         self.step
     }
 
+    /// Probability on the first requested wire.
     pub fn probability_one(&self) -> f64 {
+        self.probabilities_one()[0]
+    }
+
+    pub fn probabilities_one(&self) -> Vec<f64> {
         let mixtures: Vec<_> = self.parts.iter().map(|p| p.mixture(self.circuit)).collect();
         let branches = mixtures.iter().map(Matrix::ncols).product();
         let mut ket = Matrix::zeros(1 << self.width, 1);
-        let mut sum = 0.;
+        let mut sums = vec![0.; self.outputs.len()];
         for branch in 0..branches {
             ket.fill(C::ONE);
             let mut column = branch;
@@ -331,14 +443,26 @@ impl<'a> TemporalMarginalPlan<'a> {
             for gate in &self.suffix {
                 gate.apply(&mut ket, self.width);
             }
-            sum += ket
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| i & (1 << self.output) != 0)
-                .map(|(_, z)| z.norm_sqr())
-                .sum::<f64>();
+            if let &[a, b] = self.outputs.as_slice() {
+                let mut bins = [0.; 4];
+                for (i, z) in ket.iter().enumerate() {
+                    let bin = ((i >> a) & 1) | (((i >> b) & 1) << 1);
+                    bins[bin] += z.norm_sqr();
+                }
+                sums[0] += bins[1] + bins[3];
+                sums[1] += bins[2] + bins[3];
+                continue;
+            }
+            for (sum, &output) in sums.iter_mut().zip(&self.outputs) {
+                *sum += ket
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| i & (1 << output) != 0)
+                    .map(|(_, z)| z.norm_sqr())
+                    .sum::<f64>();
+            }
         }
-        sum
+        sums
     }
 }
 
@@ -417,6 +541,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn shared_branch_evolution_preserves_requested_wire_order_and_bounds() {
+        let c = fixture([6, 3, 0, 5, 8, 2, 7, 1, 4]);
+        let search = TemporalMarginalSearch::new(&c, c.steps.len()).unwrap();
+        let outputs = [5, 0];
+        let plan = search.plan(&outputs, 1 << 20, 10_000_000).unwrap();
+        let dense = c.run(&Default::default()).final_probabilities;
+        for (q, p) in outputs.into_iter().zip(plan.probabilities_one()) {
+            let expected: f64 = dense
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| i & (1 << q) != 0)
+                .map(|(_, p)| f64::from(*p))
+                .sum();
+            assert!((p - expected).abs() < 5e-7);
+        }
+        assert!(search
+            .plan(&outputs, plan.workspace_bytes(), plan.work())
+            .is_some());
+        assert!(search.plan(&outputs, 0, plan.work()).is_none());
+        assert!(search.plan(&outputs, plan.workspace_bytes(), 0).is_none());
+        assert!(search.plan(&[], u64::MAX, u64::MAX).is_none());
+        assert!(search.plan(&[c.num_qubits], u64::MAX, u64::MAX).is_none());
     }
 
     #[test]

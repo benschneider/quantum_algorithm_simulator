@@ -193,3 +193,5 @@ Licensed under either of
 - MIT license ([LICENSE-MIT](https://github.com/benschneider/quantum_algorithm_simulator/blob/735b481d5659d03b5f8a9a919480ac9a9cd60f43/LICENSE-MIT) or https://opensource.org/licenses/MIT)
 
 at your option.
+
+The ruthenium energy results are derived from molecular integrals published by Vera von Burg and colleagues under CC BY 4.0. [Original dataset and authors](https://doi.org/10.5281/zenodo.4769113) · [Data license](https://creativecommons.org/licenses/by/4.0/)

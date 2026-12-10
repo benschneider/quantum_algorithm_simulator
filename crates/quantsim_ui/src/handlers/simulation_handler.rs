@@ -21,9 +21,12 @@ pub(super) fn refresh_walkthrough_steps(state: &mut AppState) {
     let depth = budget_walkthrough::preview_steps(circuit);
     let summary = &mut editor.walkthrough_preview;
     summary.complete = depth == circuit.steps.len();
+    let mut remaining = budget_walkthrough::PREVIEW_FOLDED_SCANS;
     for step in 1..=depth {
-        let Ok(preview) = budget_walkthrough::step_availability(circuit, step, bytes) else {
-            // A validation error applies to every later prefix as well.
+        let Ok(Some(preview)) =
+            budget_walkthrough::preview_availability(circuit, step, bytes, &mut remaining)
+        else {
+            // Leave this prefix and its successors pending until a step is selected.
             summary.complete = false;
             break;
         };

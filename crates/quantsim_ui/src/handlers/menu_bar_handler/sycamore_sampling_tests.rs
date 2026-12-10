@@ -30,7 +30,7 @@ fn sycamore_sampling_preserves_calibrated_cycles_and_bounds_the_readout() {
         "../../../tests/data/sycamore-53-prefix-marginals.json"
     ))
     .unwrap();
-    // Independent complex128 evolution of each backward cone up to 16 wires.
+    // Independent complex128 dense cones and Cirq bra/ket contractions for wider cones.
     let cones: std::collections::BTreeMap<usize, Vec<Option<f64>>> = serde_json::from_str(
         include_str!("../../../tests/data/sycamore-53-cone-marginals.json"),
     )
@@ -39,6 +39,12 @@ fn sycamore_sampling_preserves_calibrated_cycles_and_bounds_the_readout() {
     let mut max_error = 0.0_f64;
     let mut counts = Vec::new();
     for step in 0..=81 {
+        let preview = app
+            .state
+            .circuit_state
+            .walkthrough_steps
+            .get(&step)
+            .copied();
         app.handle_message(Message::SelectTimestep(step));
         assert_eq!(app.state.ui_state.error_message, None);
         assert_eq!(app.state.ui_state.current_timestep, step);
@@ -56,17 +62,35 @@ fn sycamore_sampling_preserves_calibrated_cycles_and_bounds_the_readout() {
             0 => assert_eq!(marker.unwrap().availability, Unavailable, "step {step}"),
             _ => assert_eq!(marker.unwrap().availability, Partial, "step {step}"),
         }
-        if step <= 14 {
-            assert_eq!(count, 53, "step {step}");
-        } else if step <= 42 {
-            assert!(count > 0, "missing every readout at step {step}");
+        let minimum = match step {
+            0..=27 => 53,
+            28..=30 => 45,
+            31..=34 => 21,
+            35..=38 => 8,
+            39..=42 => 6,
+            43..=46 => 3,
+            _ => 0,
+        };
+        assert!(
+            count >= minimum,
+            "step {step}, got {count}, minimum {minimum}"
+        );
+        if let Some(predicted) = preview {
+            assert_eq!(
+                marker.copied(),
+                Some(predicted),
+                "preview differed at step {step}"
+            );
         }
         for (q, reported) in trace.wire_one.iter().enumerate() {
             if let Some(value) = reported {
                 let reference = match step {
                     0 => 0.0,
                     1..=10 => expected[(step - 1) / 2][q],
-                    _ => cones[&step][q].expect("reported wire needs an independent reference"),
+                    _ => cones
+                        .get(&step)
+                        .and_then(|row| row[q])
+                        .unwrap_or_else(|| panic!("missing reference at step {step}, q{q}")),
                 };
                 let error = (value - reference).abs();
                 let tolerance = if step <= 10 { 5e-6 } else { 1e-5 };
@@ -79,12 +103,113 @@ fn sycamore_sampling_preserves_calibrated_cycles_and_bounds_the_readout() {
         "Steps 0–81: {:?}; P(1) max error {max_error:e}; counts {counts:?}",
         start.elapsed()
     );
+    let selected_final = app
+        .state
+        .simulation_state
+        .walkthrough
+        .as_ref()
+        .unwrap()
+        .wire_one
+        .clone();
     app.handle_message(Message::RunSimulation);
     assert_eq!(app.state.ui_state.error_message, None);
     let trace = app.state.simulation_state.walkthrough.as_ref().unwrap();
     assert_eq!(trace.wire_one.len(), 53);
-    assert!(trace.wire_one.iter().all(Option::is_none));
+    assert_eq!(trace.wire_one, selected_final);
     assert_eq!(app.state.ui_state.current_timestep, 81);
+}
+
+#[test]
+fn shared_exchange_outputs_match_independent_contractions_after_edits() {
+    use quantsim_core::types::{Gate, Operation, Param};
+    // Independent complex128 Cirq bra/ket contractions, one projector per wire.
+    let prior_sum = 0.4942939101438935 + 0.5004632614730748;
+    for (edit, reference) in [
+        ("original", [0.500465708657428, 0.4942914629595394]),
+        ("angle", [0.5002510378662246, 0.49450613375074276]),
+        ("cx", [0.4942939101438929, 0.5000315214218632]),
+    ] {
+        let mut app = QCSimApp::default();
+        app.handle_message(Message::LoadTemplate("sycamore_sampling_53.json".into()));
+        let gate = app.state.circuit_state.circuit.steps[26]
+            .iter_mut()
+            .find(|op| op.qubits.as_slice() == [18, 27])
+            .unwrap();
+        match edit {
+            "angle" => {
+                let Param::Scalar(theta) = &mut gate.params[0];
+                *theta += 0.19;
+            }
+            "cx" => *gate = Operation::new(Gate::CX, vec![18, 27], vec![]),
+            _ => {}
+        }
+        // Jump straight to 27, so no previous probability can supply the answer.
+        app.handle_message(Message::SelectTimestep(27));
+        assert_eq!(app.state.ui_state.error_message, None);
+        let walk = app.state.simulation_state.walkthrough.as_ref().unwrap();
+        assert_eq!(walk.budget_bytes, 1 << 20);
+        for (wire, expected) in [18, 27].into_iter().zip(reference) {
+            let actual = walk.wire_one[wire].unwrap();
+            assert!(
+                (actual - expected).abs() < 2e-7,
+                "{edit} q{wire}: {actual} vs {expected}"
+            );
+        }
+        let residual = (walk.wire_one[18].unwrap() + walk.wire_one[27].unwrap() - prior_sum).abs();
+        assert_eq!(residual < 2e-7, edit != "cx");
+    }
+}
+
+#[test]
+fn folded_pair_readouts_follow_wire_relabeling_and_gate_edits() {
+    use quantsim_core::types::{Gate, Operation, Param};
+
+    // Independent complex128 U†ZU controls for the calibrated q45/q49 pair.
+    // Relabel both wires so the budgeted editor encounters this pair early.
+    for (edit, expected) in [
+        ("original", [0.49649882954239744, 0.49739286570915797]),
+        ("angle", [0.4965809974271106, 0.4973106978244448]),
+        ("cx", [0.49737368740015286, 0.5000246444558218]),
+    ] {
+        let mut app = QCSimApp::default();
+        app.handle_message(Message::LoadTemplate("sycamore_sampling_53.json".into()));
+        let circuit = &mut app.state.circuit_state.circuit;
+        let gate = circuit.steps[26]
+            .iter_mut()
+            .find(|op| op.qubits.as_slice() == [45, 49])
+            .unwrap();
+        match edit {
+            "angle" => {
+                let Param::Scalar(theta) = &mut gate.params[0];
+                *theta += 0.19;
+            }
+            "cx" => *gate = Operation::new(Gate::CX, vec![45, 49], vec![]),
+            _ => {}
+        }
+        for wire in circuit
+            .steps
+            .iter_mut()
+            .flatten()
+            .flat_map(|op| op.qubits.iter_mut())
+        {
+            *wire = match *wire {
+                0 => 45,
+                45 => 0,
+                1 => 49,
+                49 => 1,
+                q => q,
+            };
+        }
+        app.handle_message(Message::SelectTimestep(27));
+        assert_eq!(app.state.ui_state.error_message, None);
+        let trace = app.state.simulation_state.walkthrough.as_ref().unwrap();
+        assert_eq!(trace.budget_bytes, 1 << 20);
+        for (wire, p) in expected.into_iter().enumerate() {
+            let actual =
+                trace.wire_one[wire].unwrap_or_else(|| panic!("{edit} q{wire} was skipped"));
+            assert!((actual - p).abs() < 2e-7, "{edit} q{wire}: {actual} vs {p}");
+        }
+    }
 }
 
 // Measures selecting individual columns in the native editor. Circuit loading,

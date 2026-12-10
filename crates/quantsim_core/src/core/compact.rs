@@ -2,7 +2,7 @@ mod amplitude;
 mod monomial;
 pub use monomial::{MonomialReadout, TerminalMonomialRemap};
 mod blocks;
-pub use blocks::LocalAmplitudeResponse;
+pub use blocks::{FoldedMarginalPlan, LocalAmplitudeResponse};
 mod cut_rank;
 mod cut_tree;
 mod fourier_window;

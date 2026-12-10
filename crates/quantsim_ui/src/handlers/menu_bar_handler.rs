@@ -6,12 +6,19 @@ use quantsim_core::mps_ladder::CutOrder;
 pub fn handle_menu_bar_message(state: &mut AppState, message: Message, _messages: &mut [Message]) {
     match message {
         Message::LoadTemplate(template_name) => {
-            if let Some((_, json)) = state
+            if let Some((name, json)) = state
                 .template_circuits
                 .iter()
                 .find(|(name, _)| name == &template_name)
             {
-                load_circuit_json(state, json.clone());
+                let content =
+                    if json.is_empty() && quantsim_core::circuits::is_compiled_template(name) {
+                        quantsim_core::circuits::get_circuit(name)
+                            .expect("registered compiled template")
+                    } else {
+                        json.clone()
+                    };
+                load_circuit_json(state, content);
                 let ui = &mut state.ui_state;
                 if ui.error_message.is_none() {
                     match template_name.as_str() {
