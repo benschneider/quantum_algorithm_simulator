@@ -1,0 +1,401 @@
+{
+  "circuit": "53-wire seed-0 unelided 20-cycle Sycamore, all-zero input and output, first 49 editor moments",
+  "header": {
+    "sha256": "0334dd601af27e58dbc400caebe30117d54f2e83d0ceb2818a909c527da39e09",
+    "depth": 49,
+    "plan_hash": "60c219dbf274131a1f4f888dffd96c1bc3ee8eddb7de09d1ed11bb28f8f5c7e7",
+    "slices": 2048,
+    "source": "editor"
+  },
+  "reselected_plan": {
+    "slices": 2048,
+    "peak_live_bytes": 1073792160,
+    "largest_bytes": 536870912,
+    "operations": 24019167551488,
+    "complex128_logical_bytes_written": 13439319244800,
+    "modeled_live_tensor_cap_bytes": 1101004800,
+    "process_rss_cap_bytes": 4294967296
+  },
+  "full": {
+    "amplitude": [
+      5.349168226242004e-10,
+      6.838066322892716e-09
+    ],
+    "numerical_seconds": 2731.76021234761,
+    "peak_rss_mib": 3354.65625,
+    "probability": 4.704528704340588e-17,
+    "wall_seconds": 2735.1251829999965,
+    "combined_polled_rss_mib": 3373.203125,
+    "blas_thread_limit": 2,
+    "median_slice_seconds": 1.3277267494704574,
+    "cancellation_ratio": 59.59323671032322,
+    "journal_sha256": "3a447519f1d725dbb739b0ee92ec5fec8cf6f9ca6e0f6a91fd8f8558a6fa625b",
+    "journal_records": 2048
+  },
+  "reference": {
+    "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+    "partials": [
+      {
+        "slice": 0,
+        "published_cirq": [
+          1.2305383008126882e-10,
+          1.5574957732490094e-10
+        ],
+        "editor": [
+          1.2305383008127022e-10,
+          1.5574957732489908e-10
+        ],
+        "absolute_error": 2.3264454728053903e-24,
+        "relative_error": 1.1720436802170109e-14
+      },
+      {
+        "slice": 1023,
+        "published_cirq": [
+          -2.6957554160274267e-10,
+          -3.822256616471076e-11
+        ],
+        "editor": [
+          -2.6957554160274464e-10,
+          -3.8222566164704584e-11
+        ],
+        "absolute_error": 6.482840464847736e-24,
+        "relative_error": 2.3810178963548316e-14
+      },
+      {
+        "slice": 2047,
+        "published_cirq": [
+          6.005020427439062e-11,
+          2.211237673880096e-10
+        ],
+        "editor": [
+          6.005020427438706e-11,
+          2.211237673880091e-10
+        ],
+        "absolute_error": 3.604484603345971e-24,
+        "relative_error": 1.5730998698437487e-14
+      }
+    ],
+    "contraction": {
+      "slices": 2048,
+      "peak_live_bytes": 1073790496,
+      "largest_bytes": 536870912,
+      "operations": 20667084251136
+    },
+    "peak_worker_rss_mib": 3049.046875
+  },
+  "boundary_control": {
+    "depth": 49,
+    "tensor_count": 311,
+    "max_entry_error": 4.47545209131181e-16,
+    "layers": [
+      {
+        "depth": 50,
+        "phase": [
+          -0.6709309564544126,
+          -0.7415198255415467
+        ],
+        "cirq_phase": [
+          -0.6709309564544129,
+          -0.7415198255415468
+        ],
+        "difference": 3.510833468576701e-16,
+        "amplitude": [
+          4.711669491366123e-09,
+          -4.984521807308654e-09
+        ]
+      },
+      {
+        "depth": 51,
+        "phase": [
+          -0.6709309564544126,
+          -0.7415198255415467
+        ],
+        "cirq_phase": [
+          -0.6709309564544129,
+          -0.7415198255415468
+        ],
+        "difference": 3.510833468576701e-16,
+        "amplitude": [
+          4.711669491366123e-09,
+          -4.984521807308654e-09
+        ]
+      },
+      {
+        "depth": 52,
+        "phase": [
+          0.09970330334233775,
+          -0.9950172115609986
+        ],
+        "cirq_phase": [
+          0.09970330334233755,
+          -0.9950172115609983
+        ],
+        "difference": 3.8559277963506344e-16,
+        "amplitude": [
+          6.857326659302901e-09,
+          1.495263556017954e-10
+        ]
+      }
+    ]
+  },
+  "fixed_cut_restoration": [
+    {
+      "slices": 32768,
+      "blas_thread_limit": 1,
+      "group_ids": [
+        0,
+        1023,
+        2047
+      ],
+      "seconds": [
+        4.346235916018486,
+        4.266780958976597,
+        4.279561959207058
+      ],
+      "peak_worker_rss_mib": 575.625,
+      "max_relative_error_vs_cirq": 2.3461565038741174e-14,
+      "modeled_live_tensor_bytes": 201490816
+    },
+    {
+      "slices": 16384,
+      "blas_thread_limit": 1,
+      "group_ids": [
+        0,
+        1023,
+        2047
+      ],
+      "seconds": [
+        3.4196230000816286,
+        3.250197541899979,
+        3.2399038749281317
+      ],
+      "peak_worker_rss_mib": 1172.5625,
+      "max_relative_error_vs_cirq": 3.4925300879869014e-14,
+      "modeled_live_tensor_bytes": 402706528
+    },
+    {
+      "slices": 8192,
+      "blas_thread_limit": 1,
+      "group_ids": [
+        0,
+        1023,
+        2047
+      ],
+      "seconds": [
+        2.8906797918025404,
+        2.7331137501168996,
+        2.7379603749141097
+      ],
+      "peak_worker_rss_mib": 1224.890625,
+      "max_relative_error_vs_cirq": 2.2190712308919842e-14,
+      "modeled_live_tensor_bytes": 402817696
+    },
+    {
+      "slices": 4096,
+      "blas_thread_limit": 1,
+      "group_ids": [
+        0,
+        1023,
+        2047
+      ],
+      "seconds": [
+        2.909910208079964,
+        2.3930766659323126,
+        2.385390665847808
+      ],
+      "peak_worker_rss_mib": 2439.1875,
+      "max_relative_error_vs_cirq": 2.2342095324338875e-14,
+      "modeled_live_tensor_bytes": 805359840
+    },
+    {
+      "slices": 2048,
+      "blas_thread_limit": 1,
+      "group_ids": [
+        0,
+        1023,
+        2047
+      ],
+      "seconds": [
+        2.473284959094599,
+        2.2070427499711514,
+        2.170480583095923
+      ],
+      "peak_worker_rss_mib": 2614.84375,
+      "max_relative_error_vs_cirq": 2.2761890596647423e-14,
+      "modeled_live_tensor_bytes": 1074037664
+    }
+  ],
+  "fixed_cuts_with_local_reorder": [
+    {
+      "slices": 32768,
+      "blas_thread_limit": 1,
+      "group_ids": [
+        0,
+        1023,
+        2047
+      ],
+      "seconds": [
+        4.316995500121266,
+        4.244047834072262,
+        4.257144666975364
+      ],
+      "peak_worker_rss_mib": 575.390625,
+      "max_relative_error_vs_cirq": 2.3461565038741174e-14,
+      "modeled_live_tensor_bytes": 201490816
+    },
+    {
+      "slices": 2048,
+      "blas_thread_limit": 1,
+      "group_ids": [
+        0,
+        1023,
+        2047
+      ],
+      "seconds": [
+        2.4050118748564273,
+        1.9570781660731882,
+        1.9465591670013964
+      ],
+      "peak_worker_rss_mib": 2875.359375,
+      "max_relative_error_vs_cirq": 2.445928125777572e-14,
+      "modeled_live_tensor_bytes": 1073839264
+    }
+  ],
+  "fixed_cuts_blas_thread_sweep": [
+    {
+      "slices": 2048,
+      "blas_thread_limit": 1,
+      "group_ids": [
+        0,
+        1023,
+        2047
+      ],
+      "seconds": [
+        2.2797528749797493,
+        1.9902138749603182,
+        1.9353120001032948
+      ],
+      "peak_worker_rss_mib": 2875.46875,
+      "max_relative_error_vs_cirq": 2.445928125777572e-14,
+      "modeled_live_tensor_bytes": 1073839264
+    },
+    {
+      "slices": 2048,
+      "blas_thread_limit": 2,
+      "group_ids": [
+        0,
+        1023,
+        2047
+      ],
+      "seconds": [
+        1.8512520838994533,
+        1.5783207500353456,
+        1.5380490839015692
+      ],
+      "peak_worker_rss_mib": 2873.8125,
+      "max_relative_error_vs_cirq": 2.445928125777572e-14,
+      "modeled_live_tensor_bytes": 1073839264
+    },
+    {
+      "slices": 2048,
+      "blas_thread_limit": 4,
+      "group_ids": [
+        0,
+        1023,
+        2047
+      ],
+      "seconds": [
+        1.8870537909679115,
+        1.5962323748972267,
+        1.5369726670905948
+      ],
+      "peak_worker_rss_mib": 2874.5625,
+      "max_relative_error_vs_cirq": 2.445928125777572e-14,
+      "modeled_live_tensor_bytes": 1073839264
+    },
+    {
+      "slices": 2048,
+      "blas_thread_limit": 8,
+      "group_ids": [
+        0,
+        1023,
+        2047
+      ],
+      "seconds": [
+        1.7824057501275092,
+        1.5705961249768734,
+        1.5254939168225974
+      ],
+      "peak_worker_rss_mib": 2873.375,
+      "max_relative_error_vs_cirq": 2.445928125777572e-14,
+      "modeled_live_tensor_bytes": 1073839264
+    }
+  ],
+  "reselected_pilot": {
+    "slices": 2048,
+    "slice_ids": [
+      0,
+      1023,
+      2047
+    ],
+    "seconds": [
+      1.5690874170977622,
+      1.3308622080367059,
+      1.3308222920168191
+    ],
+    "peak_worker_rss_mib": 2853.75
+  },
+  "step45_control": {
+    "depth": 45,
+    "level": 0,
+    "reorder": false,
+    "reference": false,
+    "worker_setup_s": 0.7066391250118613,
+    "plan": {
+      "slices": 64,
+      "peak_live_bytes": 671109472,
+      "largest_bytes": 268435456,
+      "operations": 600310987264
+    },
+    "written_bytes": 149799556096,
+    "group_count": 64,
+    "groups": [
+      {
+        "group": 0,
+        "slices": [
+          0
+        ],
+        "amplitude": [
+          -1.2467383172633258e-09,
+          -1.716600576228496e-09
+        ],
+        "seconds": 0.883352915989235
+      },
+      {
+        "group": 31,
+        "slices": [
+          31
+        ],
+        "amplitude": [
+          -1.3135417258880617e-09,
+          -2.3511262862669134e-10
+        ],
+        "seconds": 0.7547302090097219
+      },
+      {
+        "group": 63,
+        "slices": [
+          63
+        ],
+        "amplitude": [
+          2.9909424304333925e-10,
+          -1.110757489805415e-10
+        ],
+        "seconds": 0.7596282500308007
+      }
+    ],
+    "peak_rss_mib": 1260.703125,
+    "blas_thread_limit": 1,
+    "max_abs_error": 0.0
+  }
+}

@@ -7,11 +7,27 @@ use rand::{rngs::StdRng, seq::SliceRandom, SeedableRng};
 use std::collections::VecDeque;
 mod window;
 
+#[derive(Clone)]
 pub(super) struct Plan {
     pub cuts: Vec<usize>,
     pub merges: Vec<Merge>,
     pub peak: usize,
     pub work: f64,
+}
+
+fn cache_bytes(rank: usize) -> usize {
+    (size_of::<num_complex::Complex64>() << rank) + 128
+}
+
+impl Plan {
+    pub(super) fn fits(&self, budget: f64, workspace: usize) -> bool {
+        let retained = self
+            .merges
+            .iter()
+            .find(|m| m.cache == Cache::CurrentKey)
+            .map_or(0, |m| cache_bytes(m.axes.len()));
+        self.work < budget && self.peak + retained <= workspace
+    }
 }
 
 struct Graph {
@@ -297,8 +313,7 @@ fn choose_reuse(leaves: &[Leaf], plan: &mut Plan, workspace: usize) {
         nodes.push((m.mask, rank, work));
         let keys = 1usize << m.mask.count_ones();
         let saved = (slices - keys) as f64 * work;
-        let bytes = size_of::<num_complex::Complex64>() << rank;
-        if saved > saving && bytes + 128 <= workspace.saturating_sub(plan.peak) {
+        if saved > saving && cache_bytes(rank) <= workspace.saturating_sub(plan.peak) {
             best = Some(i);
             saving = saved;
         }
@@ -523,6 +538,10 @@ mod tests {
         assert!(attempt(1290., 512).is_none());
         let plan = attempt(1400., 512).unwrap();
         assert_eq!(plan.work, 1290.);
+        let footprint = plan.peak + size_of::<Complex64>() + 128;
+        assert!(plan.fits(1400., footprint));
+        assert!(!plan.fits(1400., footprint - 1));
+        assert!(!plan.fits(plan.work, footprint));
         assert_eq!(plan.merges[0].cache, Cache::CurrentKey);
         assert_eq!(
             super::super::contract(leaves.to_vec(), plan),

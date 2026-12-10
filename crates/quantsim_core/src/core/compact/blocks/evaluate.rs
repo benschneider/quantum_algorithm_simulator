@@ -249,7 +249,6 @@ impl<'a> Evaluator<'a> {
                 None => &merges[index - leaves.len()].axes,
             }
         };
-        debug_assert!(axes(leaves.len() + merges.len() - 1).is_empty());
         merges
             .iter()
             .map(|m| Contraction::new(axes(m.left), axes(m.right)))
@@ -298,7 +297,7 @@ impl<'a> Evaluator<'a> {
         Tensor::Computed(result)
     }
 
-    fn batch(&mut self, addresses: &[u128]) -> Vec<Complex64> {
+    fn visit_batch(&mut self, addresses: &[u128], mut read: impl FnMut(usize, &[Complex64])) {
         let root = self.leaves.len() + self.merges.len() - 1;
         if let Some(step) = self
             .merges
@@ -308,19 +307,26 @@ impl<'a> Evaluator<'a> {
             let mask = self.merges[step].mask;
             let mut order: Vec<_> = (0..addresses.len()).collect();
             order.sort_unstable_by_key(|&i| addresses[i] & mask);
-            let mut values = vec![Complex64::ZERO; addresses.len()];
             for group in order.chunk_by(|&a, &b| addresses[a] & mask == addresses[b] & mask) {
                 self.cache[step].clear();
                 for &i in group {
-                    values[i] = self.visit(root, addresses[i]).values()[0];
+                    read(i, self.visit(root, addresses[i]).values());
                 }
             }
-            return values;
+        } else {
+            for (i, &address) in addresses.iter().enumerate() {
+                read(i, self.visit(root, address).values());
+            }
         }
-        addresses
-            .iter()
-            .map(|&a| self.visit(root, a).values()[0])
-            .collect()
+    }
+
+    fn batch(&mut self, addresses: &[u128]) -> Vec<Complex64> {
+        let mut values = vec![Complex64::ZERO; addresses.len()];
+        self.visit_batch(addresses, |i, row| {
+            debug_assert_eq!(row.len(), 1);
+            values[i] = row[0];
+        });
+        values
     }
 }
 
@@ -347,6 +353,21 @@ pub(super) fn slice_batch(
     merges: &[Merge],
     assignments: &[u128],
 ) -> Vec<Complex64> {
+    let mut sums = vec![Complex64::ZERO; assignments.len()];
+    slice_outputs(leaves, merges, assignments, |i, row| {
+        debug_assert_eq!(row.len(), 1);
+        sums[i] = row[0];
+    });
+    sums
+}
+
+/// Stream each root tensor while the budgeted cut cache remains live.
+pub(super) fn slice_outputs(
+    leaves: &[Leaf],
+    merges: &[Merge],
+    assignments: &[u128],
+    read: impl FnMut(usize, &[Complex64]),
+) {
     #[cfg(not(target_arch = "wasm32"))]
     let workers = rayon::current_num_threads();
     #[cfg(target_arch = "wasm32")]
@@ -357,7 +378,7 @@ pub(super) fn slice_batch(
         Evaluator::contractions(leaves, merges),
         workers,
     )
-    .batch(assignments)
+    .visit_batch(assignments, read)
 }
 
 pub(super) fn evaluate(

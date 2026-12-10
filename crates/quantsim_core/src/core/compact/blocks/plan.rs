@@ -23,6 +23,7 @@ pub(super) enum Cache {
     CurrentKey,
 }
 
+#[derive(Clone)]
 pub(super) struct Merge {
     pub left: usize,
     pub right: usize,

@@ -1,5 +1,6 @@
-//! Exact contraction for a fixed output when no unsliced block order fits.
+//! Exact contraction for bounded output batches when no unsliced block order fits.
 use super::{evaluate, plan, Complex64, Leaf};
+mod outputs;
 mod partition;
 
 fn project(leaves: &mut [Leaf], address: u128) {
@@ -18,10 +19,15 @@ fn project(leaves: &mut [Leaf], address: u128) {
 // Contract neighboring tensors if their result is no larger than the larger
 // input. Projecting the outputs first makes terminal bras eligible for this.
 fn fold_small(leaves: &mut Vec<Leaf>) {
-    let mut owners = vec![0usize; 2 * super::MAX_LEAVES];
+    let internal_end = outputs::OUTPUT_BASE;
+    // Higher axes are dangling output indices. Only paired internal edges
+    // have neighbors; the result can still carry the dangling indices.
+    let mut owners = vec![0usize; internal_end];
     for (i, leaf) in leaves.iter().enumerate() {
         for &e in &leaf.axes {
-            owners[e] ^= i;
+            if e < internal_end {
+                owners[e] ^= i;
+            }
         }
     }
     let mut pending = (0..leaves.len()).collect::<Vec<_>>();
@@ -29,6 +35,7 @@ fn fold_small(leaves: &mut Vec<Leaf>) {
         let a = &leaves[i].axes;
         let choice = a
             .iter()
+            .filter(|&&e| e < internal_end)
             .map(|&e| owners[e] ^ i)
             .filter_map(|j| {
                 let b = &leaves[j].axes;
@@ -40,12 +47,20 @@ fn fold_small(leaves: &mut Vec<Leaf>) {
         if let Some((_, j)) = choice {
             let result = evaluate::merge_scalar(&leaves[i], &leaves[j]);
             for &e in &leaves[j].axes {
-                owners[e] ^= j ^ i;
+                if e < internal_end {
+                    owners[e] ^= j ^ i;
+                }
             }
             leaves[j].axes.clear();
             leaves[j].values.clear();
             leaves[i] = result;
-            pending.extend(leaves[i].axes.iter().map(|&e| owners[e] ^ i));
+            pending.extend(
+                leaves[i]
+                    .axes
+                    .iter()
+                    .filter(|&&e| e < internal_end)
+                    .map(|&e| owners[e] ^ i),
+            );
             pending.push(i);
         }
     }
@@ -87,19 +102,31 @@ fn pack_rows(leaf: &mut Leaf, cuts: &[usize]) {
     leaf.values = values;
 }
 
+fn search_charge(leaves: &[Leaf]) -> f64 {
+    48_000. * leaves.len() as f64
+}
+
 pub(super) fn try_value(
     mut leaves: Vec<Leaf>,
     addresses: &[u128],
     budget: f64,
     spent: f64,
 ) -> Option<Vec<Complex64>> {
-    let &[address] = addresses else { return None };
+    let &address = addresses.first()?;
     // Price the entire sum against the fallback. Bound automatic retries even
     // when the dense alternative's estimated cost is astronomically large.
     let budget = (budget - spent).min(20e9);
-    let search_charge = 48_000.0 * leaves.len() as f64;
+    let search_charge = search_charge(&leaves);
     if search_charge > 0.04 * budget {
         return None;
+    }
+    if addresses.len() > 1 {
+        return outputs::try_batch(
+            leaves,
+            addresses,
+            budget - search_charge,
+            plan::MAX_LIVE_BYTES,
+        );
     }
     project(&mut leaves, address);
     super::pin::simplify(&mut leaves);

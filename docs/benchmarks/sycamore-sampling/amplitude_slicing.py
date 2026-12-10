@@ -39,10 +39,16 @@ def matrix(op):
     return ((1 + e) * np.eye(2) + (1 - e) * np.array([[0, z.conjugate()], [z, 0]])) / 2
 
 
-def network(circuit, depth, *, preserve_couplers=False):
+def network(circuit, depth, *, preserve_couplers=False, output_word=0, open_wires=()):
+    """Build a closed amplitude or keep selected output bits in ascending wire order."""
     # Absorb diagonal phases and number-preserving fSim at the all-zero bra.
     # Once a wire meets a mixing gate its earlier operations must be retained.
-    live = set()
+    n = circuit["num_qubits"]
+    open_wires = frozenset(open_wires)
+    if output_word < 0 or output_word.bit_length() > n or any(w < 0 or w >= n for w in open_wires):
+        raise ValueError("Output outside the register")
+    # Only fixed zero outputs may use the zero-bra gate reductions below.
+    live = set(open_wires) | {w for w in range(n) if output_word >> w & 1}
     kept = []
     scalar = 1 + 0j
     for moment in reversed(circuit["steps"][:depth]):
@@ -58,7 +64,6 @@ def network(circuit, depth, *, preserve_couplers=False):
             kept.append(op)
     # Fuse single-wire matrices into the next two-wire gate. Fix the input
     # indices to zero and contract the final output bras locally.
-    n = circuit["num_qubits"]
     last = [None] * n
     single = [np.eye(2, dtype=complex) for _ in last]
     tensors, inputs = [], []
@@ -90,12 +95,16 @@ def network(circuit, depth, *, preserve_couplers=False):
         tensors.append(block[(slice(None), slice(None), *(0 if i is None else slice(None) for i in old))])
         single[a] = np.eye(2)
         single[b] = np.eye(2)
-    for label, mat in zip(last, single):
-        if label is None:
-            scalar *= mat[0, 0]
+    for wire, (label, mat) in enumerate(zip(last, single)):
+        bit = (output_word >> wire) & 1
+        if wire in open_wires:
+            inputs.append([next(labels)] if label is None else [next(labels), label])
+            tensors.append(mat[:, 0] if label is None else mat)
+        elif label is None:
+            scalar *= mat[bit, 0]
         else:
             inputs.append([label])
-            tensors.append(mat[0])
+            tensors.append(mat[bit])
     return inputs or [[]], tensors or [np.array(1 + 0j)], scalar
 
 

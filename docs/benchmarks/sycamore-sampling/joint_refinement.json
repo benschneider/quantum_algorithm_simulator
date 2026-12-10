@@ -1,0 +1,42 @@
+{
+  "source_sha256": "560a0bfb071a7299f69d220e3a28f29f6a98480d91bcd1fc0cb7d99e78866359",
+  "tensor_limit": 1048576,
+  "work_limit": 25000000,
+  "rows": [
+    {
+      "step": 50,
+      "wire_ids": [
+        28,
+        52
+      ],
+      "two_wire_gates": 69,
+      "tree_bytes": 598912,
+      "terms": 19556544,
+      "slices": 8,
+      "seed": 17,
+      "plan_s": 1.9637077080551535,
+      "contraction_s": 0.022034583846107125,
+      "p": [
+        0.2507474405730622,
+        0.24806234194833449,
+        0.2520010490320624,
+        0.2491891684465346
+      ],
+      "reference_max_error": 1.6653345369377348e-15,
+      "p_second_if_first_zero": 0.4973084944213053,
+      "p_second_if_first_one": 0.49719479701771324
+    },
+    {
+      "step": 58,
+      "wire_ids": [
+        0,
+        1
+      ],
+      "two_wire_gates": 79,
+      "status": "declined",
+      "smallest_tree_bytes": 536192,
+      "terms_at_smallest_size": 494534656,
+      "plan_s": 14.105615915963426
+    }
+  ]
+}

@@ -24,7 +24,7 @@ pub(in crate::core) fn run(
     )
 }
 
-fn initial_site(circuit: &Circuit, group: &[usize]) -> Tensor {
+pub(in crate::core) fn initial_site(circuit: &Circuit, group: &[usize]) -> Tensor {
     let mut values = vec![Complex64::ONE];
     let h = std::f64::consts::FRAC_1_SQRT_2;
     for &q in group {
@@ -44,7 +44,7 @@ fn initial_site(circuit: &Circuit, group: &[usize]) -> Tensor {
     Tensor::from_vec(values.len(), 1, values)
 }
 
-fn matrix(circuit: &Circuit, op: &Operation) -> Option<Tensor> {
+pub(in crate::core) fn matrix(circuit: &Circuit, op: &Operation) -> Option<Tensor> {
     let angle = || match op.params.as_slice() {
         [Param::Scalar(a)] => Some(f64::from(*a)),
         _ => None,
@@ -79,7 +79,13 @@ fn matrix(circuit: &Circuit, op: &Operation) -> Option<Tensor> {
 
 // The registry's first (most significant) matrix bit is the lower-numbered
 // physical wire. Physical states inside a strip use group[0] as bit zero.
-fn local(t: &mut Tensor, width: usize, high: usize, low: Option<usize>, gate: &Tensor) {
+pub(in crate::core) fn local(
+    t: &mut Tensor,
+    width: usize,
+    high: usize,
+    low: Option<usize>,
+    gate: &Tensor,
+) {
     let left = t.nrows() >> width;
     let high = 1usize << high;
     let low = low.map_or(0, |bit| 1 << bit);

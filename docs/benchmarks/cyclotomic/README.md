@@ -1,5 +1,7 @@
 # Cyclotomic amplitude dictionary probe
 
+A separate [indexed amplitude experiment](phase-counting.md) counts interference paths, checks exact cancellations and compares with the public solver through 128 qubits.
+
 The native Rust example evolves H, T (ZPow with exponent 0.25), and CX from the all-zero state. Each basis index stores a 32-bit ID. A dictionary entry holds four arbitrary-precision integer coefficients for powers of ω = exp(iπ/4), with a common denominator of (√2) raised to the number of Hadamards. H sums and subtracts two numerators and increments that exponent. T multiplies a numerator by ω using ω⁴ = −1. CX swaps IDs. This implementation interns equal numerators and caches the outputs of each distinct input pair during one H. The Clifford+T coefficient ring is described by [Giles and Selinger](https://arxiv.org/abs/1212.0506).
 
 Both circuit families begin with H on every wire. Each round shuffles the wires, applies T to alternate wires in that ordering, and applies CX to consecutive pairs. The interference family then applies H to the T wires. The production dense runner and dictionary process the same generated operations and return a full complex-f32 vector and f32 probabilities. The dictionary uses f64 for conversion before rounding to f32. Its exact representation applies to internal evolution.

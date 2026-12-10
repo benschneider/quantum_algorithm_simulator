@@ -171,3 +171,48 @@ fn native_sliced_sycamore_all_ones() {
     eprintln!("all ones at step 36: {relative:e} relative error");
     assert!(relative < 1e-11);
 }
+
+#[test]
+#[ignore = "multi-second release check against an independent Cirq contraction"]
+fn sliced_batch_preserves_requested_output_order() {
+    let circuit = quantsim_core::circuits::load_template("sycamore_sampling_53").unwrap();
+    let outputs = [3u8, 1, 0, 2, 3];
+    let addresses = outputs.map(BasisIndex::from);
+    let batch = circuit.amplitudes_prefix(33, &addresses).unwrap();
+    assert_eq!(batch.method(), AmplitudeBatchMethod::Blocks);
+    // native_batch_reference.py 33 0 1 --base 0 --partition, indexed by word.
+    let reference = [
+        Complex64::new(-1.1715691678002139e-8, 4.078768631457656e-9),
+        Complex64::new(3.5688677247705393e-9, 4.687274353599509e-9),
+        Complex64::new(-6.094336649168109e-9, -7.4237399951442065e-9),
+        Complex64::new(-8.876311213480911e-9, 7.78181730447244e-9),
+    ];
+    assert_eq!(batch.amplitudes().len(), addresses.len());
+    for (&value, index) in batch.amplitudes().iter().zip(outputs) {
+        let expected = reference[usize::from(index)];
+        assert!((value - expected).norm() < 1e-11 * expected.norm());
+    }
+}
+
+#[test]
+#[ignore = "wide sparse batch compared with Cirq at the stored gate precision"]
+fn two_distant_output_pairs_share_one_public_query_budget() {
+    let circuit = quantsim_core::circuits::load_template("sycamore_sampling_53").unwrap();
+    let ones = (1u64 << 53) - 1;
+    let addresses = [ones, 0, ones ^ 1, 1, 0].map(BasisIndex::from);
+    let batch = circuit.amplitudes_prefix(36, &addresses).unwrap();
+    assert_eq!(batch.method(), AmplitudeBatchMethod::Blocks);
+    // Independent Cirq/Quimb runs with q0 open at the all-zero and all-one bases.
+    let zero = Complex64::new(-1.233189445182523e-8, -1.34839321861781e-9);
+    let expected = [
+        Complex64::new(-6.790552709235903e-9, 1.1660752610530806e-8),
+        zero,
+        Complex64::new(-6.5437000696451525e-9, 1.1039088826190171e-9),
+        Complex64::new(1.2097865182794536e-9, 5.765741433936266e-9),
+        zero,
+    ];
+    assert_eq!(batch.amplitudes().len(), expected.len());
+    for (&value, reference) in batch.amplitudes().iter().zip(expected) {
+        assert!((value - reference).norm() < 1e-11 * reference.norm());
+    }
+}

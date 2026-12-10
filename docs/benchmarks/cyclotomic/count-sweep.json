@@ -1,0 +1,3621 @@
+{
+  "seed": 311,
+  "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "machine": "arm64",
+  "query_set": "mixed",
+  "python": "3.13.2",
+  "numpy": "2.5.5",
+  "cases": [
+    {
+      "wires": 8,
+      "layout": "disjoint",
+      "gates": 52,
+      "sha256": "6c5546bd76bc5c3921358c01802ee8fee6556d5b2e69a773a56a088a124c908d",
+      "addresses": [
+        0,
+        1,
+        3,
+        255,
+        91,
+        20,
+        204,
+        32,
+        110,
+        144,
+        56,
+        177,
+        83,
+        181,
+        89,
+        103
+      ],
+      "reference": [
+        [
+          0.2392766952966364,
+          -0.4267766952966364
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          -0.15088834764831818,
+          0.08838834764831839
+        ],
+        [
+          -0.1142766952966367,
+          -0.07322330470336295
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.06249999999999991,
+          -2.0816681711721682e-17
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          -0.1508883476483182,
+          0.08838834764831842
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.06249999999999991,
+          -1.9626155733547183e-17
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.06249999999999991,
+          -1.9626155733547183e-17
+        ],
+        [
+          0.0,
+          0.0
+        ]
+      ],
+      "runs": [
+        {
+          "method": "Compact",
+          "seconds": 0.001717875,
+          "wall_seconds": 0.015937875024974346,
+          "peak_mib": 6.734375,
+          "trial": 0,
+          "route": "public",
+          "max_abs_error": 6.938893903907228e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.003057749941945076,
+          "free_variables": 8,
+          "peak_factor_bits": 4,
+          "original_free": 8,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09290154208429158,
+          "peak_mib": 29.109375,
+          "trial": 0,
+          "route": "count",
+          "max_abs_error": 6.479604369685061e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0023757501039654016,
+          "free_variables": 8,
+          "peak_factor_bits": 4,
+          "original_free": 8,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.09194099996238947,
+          "peak_mib": 29.109375,
+          "trial": 0,
+          "route": "complex",
+          "max_abs_error": 6.329245045284193e-16,
+          "max_forbidden_residual": 4.402769263526035e-17
+        },
+        {
+          "seconds": 0.0010168750304728746,
+          "free_variables": 6,
+          "peak_factor_bits": 3,
+          "original_free": 8,
+          "eliminated_by_symmetry": 2,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.0911268750205636,
+          "peak_mib": 29.109375,
+          "trial": 0,
+          "route": "count-quotient",
+          "max_abs_error": 6.479604369685061e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0009300410747528076,
+          "free_variables": 6,
+          "peak_factor_bits": 3,
+          "original_free": 8,
+          "eliminated_by_symmetry": 2,
+          "method": "complex elimination",
+          "wall_seconds": 0.08483904204331338,
+          "peak_mib": 29.03125,
+          "trial": 0,
+          "route": "complex-quotient",
+          "max_abs_error": 6.329245045284193e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.000806666910648346,
+          "free_variables": 6,
+          "peak_factor_bits": 3,
+          "original_free": 8,
+          "eliminated_by_symmetry": 2,
+          "method": "complex elimination",
+          "wall_seconds": 0.08933524996973574,
+          "peak_mib": 29.109375,
+          "trial": 1,
+          "route": "complex-quotient",
+          "max_abs_error": 6.329245045284193e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0010135830380022526,
+          "free_variables": 6,
+          "peak_factor_bits": 3,
+          "original_free": 8,
+          "eliminated_by_symmetry": 2,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.08554024994373322,
+          "peak_mib": 28.953125,
+          "trial": 1,
+          "route": "count-quotient",
+          "max_abs_error": 6.479604369685061e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0026100410614162683,
+          "free_variables": 8,
+          "peak_factor_bits": 4,
+          "original_free": 8,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.09189029200933874,
+          "peak_mib": 29.03125,
+          "trial": 1,
+          "route": "complex",
+          "max_abs_error": 6.329245045284193e-16,
+          "max_forbidden_residual": 4.402769263526035e-17
+        },
+        {
+          "seconds": 0.0032628329936414957,
+          "free_variables": 8,
+          "peak_factor_bits": 4,
+          "original_free": 8,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.08764691604301333,
+          "peak_mib": 28.9375,
+          "trial": 1,
+          "route": "count",
+          "max_abs_error": 6.479604369685061e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "method": "Compact",
+          "seconds": 8.2041e-05,
+          "wall_seconds": 0.009590999921783805,
+          "peak_mib": 6.671875,
+          "trial": 1,
+          "route": "public",
+          "max_abs_error": 6.938893903907228e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "method": "Compact",
+          "seconds": 6.1334e-05,
+          "wall_seconds": 0.009285541018471122,
+          "peak_mib": 6.703125,
+          "trial": 2,
+          "route": "public",
+          "max_abs_error": 6.938893903907228e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.003034834051504731,
+          "free_variables": 8,
+          "peak_factor_bits": 4,
+          "original_free": 8,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.08942195889540017,
+          "peak_mib": 29.296875,
+          "trial": 2,
+          "route": "count",
+          "max_abs_error": 6.479604369685061e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0026447500567883253,
+          "free_variables": 8,
+          "peak_factor_bits": 4,
+          "original_free": 8,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.09132737503387034,
+          "peak_mib": 29.15625,
+          "trial": 2,
+          "route": "complex",
+          "max_abs_error": 6.329245045284193e-16,
+          "max_forbidden_residual": 4.402769263526035e-17
+        },
+        {
+          "seconds": 0.001048667123541236,
+          "free_variables": 6,
+          "peak_factor_bits": 3,
+          "original_free": 8,
+          "eliminated_by_symmetry": 2,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.08860099990852177,
+          "peak_mib": 28.984375,
+          "trial": 2,
+          "route": "count-quotient",
+          "max_abs_error": 6.479604369685061e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0008225420024245977,
+          "free_variables": 6,
+          "peak_factor_bits": 3,
+          "original_free": 8,
+          "eliminated_by_symmetry": 2,
+          "method": "complex elimination",
+          "wall_seconds": 0.10268341610208154,
+          "peak_mib": 28.9375,
+          "trial": 2,
+          "route": "complex-quotient",
+          "max_abs_error": 6.329245045284193e-16,
+          "max_forbidden_residual": 0.0
+        }
+      ],
+      "symmetry_forbidden_indices": [
+        1,
+        4,
+        5,
+        7,
+        8,
+        10,
+        11,
+        13,
+        15
+      ]
+    },
+    {
+      "wires": 8,
+      "layout": "ladder",
+      "gates": 52,
+      "sha256": "a269a43f2230eaa668d165492cca04822bf0dcb65c651806c157b31c8399e756",
+      "addresses": [
+        0,
+        1,
+        3,
+        255,
+        91,
+        20,
+        204,
+        32,
+        110,
+        144,
+        56,
+        177,
+        83,
+        181,
+        89,
+        103
+      ],
+      "reference": [
+        [
+          -1.6653345369377346e-16,
+          -0.42677669529663637
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          -0.15088834764831827,
+          7.285838599102587e-17
+        ],
+        [
+          -3.122502256758252e-17,
+          -0.07322330470336301
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.1508883476483182,
+          -6.819841306089776e-17
+        ],
+        [
+          2.7755575615628907e-17,
+          0.12499999999999982
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          -0.15088834764831824,
+          8.326672684688673e-17
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.062499999999999924,
+          -2.642680989971232e-17
+        ],
+        [
+          0.062499999999999924,
+          -2.453269466693398e-17
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.062499999999999924,
+          -2.0816681711721682e-17
+        ],
+        [
+          0.0,
+          0.0
+        ]
+      ],
+      "runs": [
+        {
+          "method": "Compact",
+          "seconds": 0.000483792,
+          "wall_seconds": 0.009923707926645875,
+          "peak_mib": 6.71875,
+          "trial": 0,
+          "route": "public",
+          "max_abs_error": 5.621386984296704e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0035896659828722477,
+          "free_variables": 8,
+          "peak_factor_bits": 4,
+          "original_free": 8,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.11292404099367559,
+          "peak_mib": 29.375,
+          "trial": 0,
+          "route": "count",
+          "max_abs_error": 5.266250202865052e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0025841668248176575,
+          "free_variables": 8,
+          "peak_factor_bits": 4,
+          "original_free": 8,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.10855962499044836,
+          "peak_mib": 29.15625,
+          "trial": 0,
+          "route": "complex",
+          "max_abs_error": 5.594315114139762e-16,
+          "max_forbidden_residual": 2.7755575615628914e-17
+        },
+        {
+          "seconds": 0.0020131671335548162,
+          "free_variables": 7,
+          "peak_factor_bits": 4,
+          "original_free": 8,
+          "eliminated_by_symmetry": 1,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09942800016142428,
+          "peak_mib": 29.015625,
+          "trial": 0,
+          "route": "count-quotient",
+          "max_abs_error": 5.266250202865052e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0015739588998258114,
+          "free_variables": 7,
+          "peak_factor_bits": 4,
+          "original_free": 8,
+          "eliminated_by_symmetry": 1,
+          "method": "complex elimination",
+          "wall_seconds": 0.09862487483769655,
+          "peak_mib": 28.953125,
+          "trial": 0,
+          "route": "complex-quotient",
+          "max_abs_error": 6.124975144381878e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0015326249413192272,
+          "free_variables": 7,
+          "peak_factor_bits": 4,
+          "original_free": 8,
+          "eliminated_by_symmetry": 1,
+          "method": "complex elimination",
+          "wall_seconds": 0.10390012501738966,
+          "peak_mib": 29.15625,
+          "trial": 1,
+          "route": "complex-quotient",
+          "max_abs_error": 6.124975144381878e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.001841916935518384,
+          "free_variables": 7,
+          "peak_factor_bits": 4,
+          "original_free": 8,
+          "eliminated_by_symmetry": 1,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09273145790211856,
+          "peak_mib": 29.125,
+          "trial": 1,
+          "route": "count-quotient",
+          "max_abs_error": 5.266250202865052e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0027687919791787863,
+          "free_variables": 8,
+          "peak_factor_bits": 4,
+          "original_free": 8,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.1077955411747098,
+          "peak_mib": 29.078125,
+          "trial": 1,
+          "route": "complex",
+          "max_abs_error": 5.594315114139762e-16,
+          "max_forbidden_residual": 2.7755575615628914e-17
+        },
+        {
+          "seconds": 0.0035520000383257866,
+          "free_variables": 8,
+          "peak_factor_bits": 4,
+          "original_free": 8,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.1004963330924511,
+          "peak_mib": 29.21875,
+          "trial": 1,
+          "route": "count",
+          "max_abs_error": 5.266250202865052e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "method": "Compact",
+          "seconds": 0.000102542,
+          "wall_seconds": 0.009294375078752637,
+          "peak_mib": 6.71875,
+          "trial": 1,
+          "route": "public",
+          "max_abs_error": 5.621386984296704e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "method": "Compact",
+          "seconds": 9.6958e-05,
+          "wall_seconds": 0.008631750009953976,
+          "peak_mib": 6.703125,
+          "trial": 2,
+          "route": "public",
+          "max_abs_error": 5.621386984296704e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0034343749284744263,
+          "free_variables": 8,
+          "peak_factor_bits": 4,
+          "original_free": 8,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09829287510365248,
+          "peak_mib": 28.984375,
+          "trial": 2,
+          "route": "count",
+          "max_abs_error": 5.266250202865052e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0026708331424742937,
+          "free_variables": 8,
+          "peak_factor_bits": 4,
+          "original_free": 8,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.10319595807231963,
+          "peak_mib": 29.171875,
+          "trial": 2,
+          "route": "complex",
+          "max_abs_error": 5.594315114139762e-16,
+          "max_forbidden_residual": 2.7755575615628914e-17
+        },
+        {
+          "seconds": 0.0016650001052767038,
+          "free_variables": 7,
+          "peak_factor_bits": 4,
+          "original_free": 8,
+          "eliminated_by_symmetry": 1,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09871945786289871,
+          "peak_mib": 29.015625,
+          "trial": 2,
+          "route": "count-quotient",
+          "max_abs_error": 5.266250202865052e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0013516249600797892,
+          "free_variables": 7,
+          "peak_factor_bits": 4,
+          "original_free": 8,
+          "eliminated_by_symmetry": 1,
+          "method": "complex elimination",
+          "wall_seconds": 0.09576883283443749,
+          "peak_mib": 29.234375,
+          "trial": 2,
+          "route": "complex-quotient",
+          "max_abs_error": 6.124975144381878e-16,
+          "max_forbidden_residual": 0.0
+        }
+      ],
+      "symmetry_forbidden_indices": [
+        1,
+        4,
+        7,
+        8,
+        10,
+        13,
+        15
+      ]
+    },
+    {
+      "wires": 8,
+      "layout": "shuffled",
+      "gates": 52,
+      "sha256": "df47a0bb4f0da3029e0a8c747e5a78a6620f19b2d318f0af827f5380fe109c62",
+      "addresses": [
+        0,
+        1,
+        3,
+        255,
+        91,
+        20,
+        204,
+        32,
+        110,
+        144,
+        56,
+        177,
+        83,
+        181,
+        89,
+        103
+      ],
+      "reference": [
+        [
+          0.006472086912079433,
+          -0.41115169529663637
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.006472086912079655,
+          0.10401334764831831
+        ],
+        [
+          -0.037722086912079573,
+          -0.057598304703363024
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          -0.1886104345603978,
+          0.05981917382415922
+        ],
+        [
+          0.024777913087920333,
+          -0.04687499999999995
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.03772208691207959,
+          0.028569173824159164
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.037722086912079573,
+          0.04687499999999991
+        ],
+        [
+          0.024777913087920333,
+          -0.04687499999999993
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          -0.0064720869120795665,
+          0.046874999999999944
+        ],
+        [
+          0.0,
+          0.0
+        ]
+      ],
+      "runs": [
+        {
+          "method": "Compact",
+          "seconds": 9.8708e-05,
+          "wall_seconds": 0.00821479200385511,
+          "peak_mib": 6.703125,
+          "trial": 0,
+          "route": "public",
+          "max_abs_error": 2.921155352166185e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0041101251263171434,
+          "free_variables": 8,
+          "peak_factor_bits": 5,
+          "original_free": 8,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.103076291969046,
+          "peak_mib": 29.078125,
+          "trial": 0,
+          "route": "count",
+          "max_abs_error": 5.302986110224144e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0025619580410420895,
+          "free_variables": 8,
+          "peak_factor_bits": 5,
+          "original_free": 8,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.0993878748267889,
+          "peak_mib": 29.078125,
+          "trial": 0,
+          "route": "complex",
+          "max_abs_error": 6.119247818997254e-16,
+          "max_forbidden_residual": 2.797157557069881e-17
+        },
+        {
+          "seconds": 0.0016837089788168669,
+          "free_variables": 7,
+          "peak_factor_bits": 3,
+          "original_free": 8,
+          "eliminated_by_symmetry": 1,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09532054187729955,
+          "peak_mib": 28.96875,
+          "trial": 0,
+          "route": "count-quotient",
+          "max_abs_error": 5.302986110224144e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0015502499882131815,
+          "free_variables": 7,
+          "peak_factor_bits": 3,
+          "original_free": 8,
+          "eliminated_by_symmetry": 1,
+          "method": "complex elimination",
+          "wall_seconds": 0.09066166705451906,
+          "peak_mib": 28.90625,
+          "trial": 0,
+          "route": "complex-quotient",
+          "max_abs_error": 6.109207463848969e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0013422078918665648,
+          "free_variables": 7,
+          "peak_factor_bits": 3,
+          "original_free": 8,
+          "eliminated_by_symmetry": 1,
+          "method": "complex elimination",
+          "wall_seconds": 0.09298570803366601,
+          "peak_mib": 29.015625,
+          "trial": 1,
+          "route": "complex-quotient",
+          "max_abs_error": 6.109207463848969e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.002148166997358203,
+          "free_variables": 7,
+          "peak_factor_bits": 3,
+          "original_free": 8,
+          "eliminated_by_symmetry": 1,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09269399987533689,
+          "peak_mib": 28.984375,
+          "trial": 1,
+          "route": "count-quotient",
+          "max_abs_error": 5.302986110224144e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0026348750106990337,
+          "free_variables": 8,
+          "peak_factor_bits": 5,
+          "original_free": 8,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.10500850016251206,
+          "peak_mib": 29.0625,
+          "trial": 1,
+          "route": "complex",
+          "max_abs_error": 6.119247818997254e-16,
+          "max_forbidden_residual": 2.797157557069881e-17
+        },
+        {
+          "seconds": 0.003303874982520938,
+          "free_variables": 8,
+          "peak_factor_bits": 5,
+          "original_free": 8,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09006616589613259,
+          "peak_mib": 29.03125,
+          "trial": 1,
+          "route": "count",
+          "max_abs_error": 5.302986110224144e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "method": "Compact",
+          "seconds": 0.00011775,
+          "wall_seconds": 0.009651666972786188,
+          "peak_mib": 6.71875,
+          "trial": 1,
+          "route": "public",
+          "max_abs_error": 2.921155352166185e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "method": "Compact",
+          "seconds": 0.000114416,
+          "wall_seconds": 0.009260584134608507,
+          "peak_mib": 6.703125,
+          "trial": 2,
+          "route": "public",
+          "max_abs_error": 2.921155352166185e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.003621875075623393,
+          "free_variables": 8,
+          "peak_factor_bits": 5,
+          "original_free": 8,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09004795807413757,
+          "peak_mib": 29.03125,
+          "trial": 2,
+          "route": "count",
+          "max_abs_error": 5.302986110224144e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0032249579671770334,
+          "free_variables": 8,
+          "peak_factor_bits": 5,
+          "original_free": 8,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.09586429200135171,
+          "peak_mib": 28.890625,
+          "trial": 2,
+          "route": "complex",
+          "max_abs_error": 6.119247818997254e-16,
+          "max_forbidden_residual": 2.797157557069881e-17
+        },
+        {
+          "seconds": 0.0015788751188665628,
+          "free_variables": 7,
+          "peak_factor_bits": 3,
+          "original_free": 8,
+          "eliminated_by_symmetry": 1,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.0873951658140868,
+          "peak_mib": 29.078125,
+          "trial": 2,
+          "route": "count-quotient",
+          "max_abs_error": 5.302986110224144e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0012909171637147665,
+          "free_variables": 7,
+          "peak_factor_bits": 3,
+          "original_free": 8,
+          "eliminated_by_symmetry": 1,
+          "method": "complex elimination",
+          "wall_seconds": 0.08813770906999707,
+          "peak_mib": 29.03125,
+          "trial": 2,
+          "route": "complex-quotient",
+          "max_abs_error": 6.109207463848969e-16,
+          "max_forbidden_residual": 0.0
+        }
+      ],
+      "symmetry_forbidden_indices": [
+        1,
+        4,
+        7,
+        8,
+        10,
+        13,
+        15
+      ]
+    },
+    {
+      "wires": 12,
+      "layout": "disjoint",
+      "gates": 78,
+      "sha256": "8be64db71490f2ff53a8184b54d035bc83bc9d1c7a860e9c9396d6a1d7644e60",
+      "addresses": [
+        0,
+        1,
+        3,
+        4095,
+        914,
+        1117,
+        2522,
+        432,
+        3639,
+        2580,
+        2634,
+        3821,
+        3434,
+        2893,
+        1682,
+        3991
+      ],
+      "reference": [
+        [
+          0.006472086912079885,
+          0.3421796083845567
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.05981917382415903,
+          -0.10669417382415902
+        ],
+        [
+          -0.0377220869120795,
+          0.032820391615442646
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ]
+      ],
+      "runs": [
+        {
+          "method": "Compact",
+          "seconds": 8.8333e-05,
+          "wall_seconds": 0.008640292100608349,
+          "peak_mib": 6.71875,
+          "trial": 0,
+          "route": "public",
+          "max_abs_error": 6.369630830949786e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.004577584099024534,
+          "free_variables": 12,
+          "peak_factor_bits": 4,
+          "original_free": 12,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.08961395802907646,
+          "peak_mib": 29.21875,
+          "trial": 0,
+          "route": "count",
+          "max_abs_error": 6.693155773823164e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.003808084176853299,
+          "free_variables": 12,
+          "peak_factor_bits": 4,
+          "original_free": 12,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.09145804191939533,
+          "peak_mib": 29.09375,
+          "trial": 0,
+          "route": "complex",
+          "max_abs_error": 5.614510984618032e-16,
+          "max_forbidden_residual": 1.774332929615178e-17
+        },
+        {
+          "seconds": 0.0008329171687364578,
+          "free_variables": 9,
+          "peak_factor_bits": 3,
+          "original_free": 12,
+          "eliminated_by_symmetry": 3,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.08459350001066923,
+          "peak_mib": 29.046875,
+          "trial": 0,
+          "route": "count-quotient",
+          "max_abs_error": 6.693155773823164e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0007329578511416912,
+          "free_variables": 9,
+          "peak_factor_bits": 3,
+          "original_free": 12,
+          "eliminated_by_symmetry": 3,
+          "method": "complex elimination",
+          "wall_seconds": 0.08438883279450238,
+          "peak_mib": 29.125,
+          "trial": 0,
+          "route": "complex-quotient",
+          "max_abs_error": 5.614510984618032e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.000714082969352603,
+          "free_variables": 9,
+          "peak_factor_bits": 3,
+          "original_free": 12,
+          "eliminated_by_symmetry": 3,
+          "method": "complex elimination",
+          "wall_seconds": 0.08589150011539459,
+          "peak_mib": 29.265625,
+          "trial": 1,
+          "route": "complex-quotient",
+          "max_abs_error": 5.614510984618032e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0008460828103125095,
+          "free_variables": 9,
+          "peak_factor_bits": 3,
+          "original_free": 12,
+          "eliminated_by_symmetry": 3,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.08551095821894705,
+          "peak_mib": 29.0625,
+          "trial": 1,
+          "route": "count-quotient",
+          "max_abs_error": 6.693155773823164e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.004178707953542471,
+          "free_variables": 12,
+          "peak_factor_bits": 4,
+          "original_free": 12,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.08695441600866616,
+          "peak_mib": 29.1875,
+          "trial": 1,
+          "route": "complex",
+          "max_abs_error": 5.614510984618032e-16,
+          "max_forbidden_residual": 1.774332929615178e-17
+        },
+        {
+          "seconds": 0.004483334021642804,
+          "free_variables": 12,
+          "peak_factor_bits": 4,
+          "original_free": 12,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09812949993647635,
+          "peak_mib": 29.265625,
+          "trial": 1,
+          "route": "count",
+          "max_abs_error": 6.693155773823164e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "method": "Compact",
+          "seconds": 9.7792e-05,
+          "wall_seconds": 0.00902608409523964,
+          "peak_mib": 6.703125,
+          "trial": 1,
+          "route": "public",
+          "max_abs_error": 6.369630830949786e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "method": "Compact",
+          "seconds": 8.9375e-05,
+          "wall_seconds": 0.008955166907981038,
+          "peak_mib": 6.71875,
+          "trial": 2,
+          "route": "public",
+          "max_abs_error": 6.369630830949786e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.004833041923120618,
+          "free_variables": 12,
+          "peak_factor_bits": 4,
+          "original_free": 12,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09002758399583399,
+          "peak_mib": 29.046875,
+          "trial": 2,
+          "route": "count",
+          "max_abs_error": 6.693155773823164e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0035470000002533197,
+          "free_variables": 12,
+          "peak_factor_bits": 4,
+          "original_free": 12,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.09122970909811556,
+          "peak_mib": 28.96875,
+          "trial": 2,
+          "route": "complex",
+          "max_abs_error": 5.614510984618032e-16,
+          "max_forbidden_residual": 1.774332929615178e-17
+        },
+        {
+          "seconds": 0.0008436250500380993,
+          "free_variables": 9,
+          "peak_factor_bits": 3,
+          "original_free": 12,
+          "eliminated_by_symmetry": 3,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.08640799997374415,
+          "peak_mib": 29.125,
+          "trial": 2,
+          "route": "count-quotient",
+          "max_abs_error": 6.693155773823164e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.000716750044375658,
+          "free_variables": 9,
+          "peak_factor_bits": 3,
+          "original_free": 12,
+          "eliminated_by_symmetry": 3,
+          "method": "complex elimination",
+          "wall_seconds": 0.08514312491752207,
+          "peak_mib": 29.3125,
+          "trial": 2,
+          "route": "complex-quotient",
+          "max_abs_error": 5.614510984618032e-16,
+          "max_forbidden_residual": 0.0
+        }
+      ],
+      "symmetry_forbidden_indices": [
+        1,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ]
+    },
+    {
+      "wires": 12,
+      "layout": "ladder",
+      "gates": 78,
+      "sha256": "011d24ad030ee8b0d00daf5f2765923160b26006c048a52aec8bfb5238a59f55",
+      "addresses": [
+        0,
+        1,
+        3,
+        4095,
+        914,
+        1117,
+        2522,
+        432,
+        3639,
+        2580,
+        2634,
+        3821,
+        3434,
+        2893,
+        1682,
+        3991
+      ],
+      "reference": [
+        [
+          0.19871116283237794,
+          0.19871116283237766
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.06830188036811924,
+          -0.06830188036811934
+        ],
+        [
+          -0.011211162832378116,
+          -0.01121116283237813
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          -0.0039062499999999896,
+          0.0039062499999999974
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          -0.03219781518405967,
+          -0.032197815184059626
+        ],
+        [
+          0.011048543456039775,
+          -0.011048543456039788
+        ],
+        [
+          0.016572815184059685,
+          0.016572815184059665
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ]
+      ],
+      "runs": [
+        {
+          "method": "Compact",
+          "seconds": 0.000198958,
+          "wall_seconds": 0.008961457991972566,
+          "peak_mib": 6.828125,
+          "trial": 0,
+          "route": "public",
+          "max_abs_error": 1.7667900989825679e-15,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.005389750003814697,
+          "free_variables": 12,
+          "peak_factor_bits": 5,
+          "original_free": 12,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09016829216852784,
+          "peak_mib": 29.25,
+          "trial": 0,
+          "route": "count",
+          "max_abs_error": 5.10280049072227e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.004147208062931895,
+          "free_variables": 12,
+          "peak_factor_bits": 5,
+          "original_free": 12,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.08993908297270536,
+          "peak_mib": 29.234375,
+          "trial": 0,
+          "route": "complex",
+          "max_abs_error": 5.900916318210353e-16,
+          "max_forbidden_residual": 1.5993360207877823e-17
+        },
+        {
+          "seconds": 0.0022745830938220024,
+          "free_variables": 11,
+          "peak_factor_bits": 4,
+          "original_free": 12,
+          "eliminated_by_symmetry": 1,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09886579192243516,
+          "peak_mib": 29.390625,
+          "trial": 0,
+          "route": "count-quotient",
+          "max_abs_error": 5.10280049072227e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0017191250808537006,
+          "free_variables": 11,
+          "peak_factor_bits": 4,
+          "original_free": 12,
+          "eliminated_by_symmetry": 1,
+          "method": "complex elimination",
+          "wall_seconds": 0.09038954181596637,
+          "peak_mib": 28.953125,
+          "trial": 0,
+          "route": "complex-quotient",
+          "max_abs_error": 5.900916318210353e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.001901957904919982,
+          "free_variables": 11,
+          "peak_factor_bits": 4,
+          "original_free": 12,
+          "eliminated_by_symmetry": 1,
+          "method": "complex elimination",
+          "wall_seconds": 0.08816066710278392,
+          "peak_mib": 29.140625,
+          "trial": 1,
+          "route": "complex-quotient",
+          "max_abs_error": 5.900916318210353e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0025654169730842113,
+          "free_variables": 11,
+          "peak_factor_bits": 4,
+          "original_free": 12,
+          "eliminated_by_symmetry": 1,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.0872810420114547,
+          "peak_mib": 29.1875,
+          "trial": 1,
+          "route": "count-quotient",
+          "max_abs_error": 5.10280049072227e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.004186791134998202,
+          "free_variables": 12,
+          "peak_factor_bits": 5,
+          "original_free": 12,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.09367804182693362,
+          "peak_mib": 29.21875,
+          "trial": 1,
+          "route": "complex",
+          "max_abs_error": 5.900916318210353e-16,
+          "max_forbidden_residual": 1.5993360207877823e-17
+        },
+        {
+          "seconds": 0.006111332913860679,
+          "free_variables": 12,
+          "peak_factor_bits": 5,
+          "original_free": 12,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09390195901505649,
+          "peak_mib": 29.0625,
+          "trial": 1,
+          "route": "count",
+          "max_abs_error": 5.10280049072227e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "method": "Compact",
+          "seconds": 0.00019725,
+          "wall_seconds": 0.00922012492083013,
+          "peak_mib": 6.8125,
+          "trial": 1,
+          "route": "public",
+          "max_abs_error": 1.7667900989825679e-15,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "method": "Compact",
+          "seconds": 0.000209209,
+          "wall_seconds": 0.009477542014792562,
+          "peak_mib": 6.828125,
+          "trial": 2,
+          "route": "public",
+          "max_abs_error": 1.7667900989825679e-15,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.005511084105819464,
+          "free_variables": 12,
+          "peak_factor_bits": 5,
+          "original_free": 12,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09531120792962611,
+          "peak_mib": 29.265625,
+          "trial": 2,
+          "route": "count",
+          "max_abs_error": 5.10280049072227e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0038676669355481863,
+          "free_variables": 12,
+          "peak_factor_bits": 5,
+          "original_free": 12,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.09676354215480387,
+          "peak_mib": 29.421875,
+          "trial": 2,
+          "route": "complex",
+          "max_abs_error": 5.900916318210353e-16,
+          "max_forbidden_residual": 1.5993360207877823e-17
+        },
+        {
+          "seconds": 0.0022304579615592957,
+          "free_variables": 11,
+          "peak_factor_bits": 4,
+          "original_free": 12,
+          "eliminated_by_symmetry": 1,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.0944431668613106,
+          "peak_mib": 29.171875,
+          "trial": 2,
+          "route": "count-quotient",
+          "max_abs_error": 5.10280049072227e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0017867910210043192,
+          "free_variables": 11,
+          "peak_factor_bits": 4,
+          "original_free": 12,
+          "eliminated_by_symmetry": 1,
+          "method": "complex elimination",
+          "wall_seconds": 0.08979199989698827,
+          "peak_mib": 28.984375,
+          "trial": 2,
+          "route": "complex-quotient",
+          "max_abs_error": 5.900916318210353e-16,
+          "max_forbidden_residual": 0.0
+        }
+      ],
+      "symmetry_forbidden_indices": [
+        1,
+        4,
+        6,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ]
+    },
+    {
+      "wires": 12,
+      "layout": "shuffled",
+      "gates": 78,
+      "sha256": "6b2398868499684c64f3814b4f0c4dd8ff48f0edb9c2e9914fa703c50e68e1b2",
+      "addresses": [
+        0,
+        1,
+        3,
+        4095,
+        914,
+        1117,
+        2522,
+        432,
+        3639,
+        2580,
+        2634,
+        3821,
+        3434,
+        2893,
+        1682,
+        3991
+      ],
+      "reference": [
+        [
+          0.1826122552403481,
+          0.1943310052403478
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          -0.027817657592029824,
+          -0.03724817932004967
+        ],
+        [
+          -0.010737255240348251,
+          0.0009814947596516906
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.012192657592029825,
+          -0.0027621358640099523
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          -0.014480885864009922,
+          0.016098907592029834
+        ],
+        [
+          -0.0034323424079701383,
+          -0.001814320679950234
+        ],
+        [
+          -0.020005157592029837,
+          -0.023911407592029796
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ]
+      ],
+      "runs": [
+        {
+          "method": "Compact",
+          "seconds": 0.000214875,
+          "wall_seconds": 0.00849116686731577,
+          "peak_mib": 6.859375,
+          "trial": 0,
+          "route": "public",
+          "max_abs_error": 6.206335383118183e-17,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0052768748719245195,
+          "free_variables": 12,
+          "peak_factor_bits": 5,
+          "original_free": 12,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09157050005160272,
+          "peak_mib": 28.875,
+          "trial": 0,
+          "route": "count",
+          "max_abs_error": 5.36049202688126e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.004219416994601488,
+          "free_variables": 12,
+          "peak_factor_bits": 5,
+          "original_free": 12,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.09095462481491268,
+          "peak_mib": 29.1875,
+          "trial": 0,
+          "route": "complex",
+          "max_abs_error": 5.694967977388552e-16,
+          "max_forbidden_residual": 1.4435776339143494e-17
+        },
+        {
+          "seconds": 0.0023047078866511583,
+          "free_variables": 11,
+          "peak_factor_bits": 5,
+          "original_free": 12,
+          "eliminated_by_symmetry": 1,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09586441586725414,
+          "peak_mib": 29.3125,
+          "trial": 0,
+          "route": "count-quotient",
+          "max_abs_error": 5.36049202688126e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0017335419543087482,
+          "free_variables": 11,
+          "peak_factor_bits": 5,
+          "original_free": 12,
+          "eliminated_by_symmetry": 1,
+          "method": "complex elimination",
+          "wall_seconds": 0.1004077079705894,
+          "peak_mib": 29.3125,
+          "trial": 0,
+          "route": "complex-quotient",
+          "max_abs_error": 5.509324452557032e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.001774416072294116,
+          "free_variables": 11,
+          "peak_factor_bits": 5,
+          "original_free": 12,
+          "eliminated_by_symmetry": 1,
+          "method": "complex elimination",
+          "wall_seconds": 0.0903763750102371,
+          "peak_mib": 29.203125,
+          "trial": 1,
+          "route": "complex-quotient",
+          "max_abs_error": 5.509324452557032e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0023740839678794146,
+          "free_variables": 11,
+          "peak_factor_bits": 5,
+          "original_free": 12,
+          "eliminated_by_symmetry": 1,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.08718595909886062,
+          "peak_mib": 28.828125,
+          "trial": 1,
+          "route": "count-quotient",
+          "max_abs_error": 5.36049202688126e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0042525839526206255,
+          "free_variables": 12,
+          "peak_factor_bits": 5,
+          "original_free": 12,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.09283670783042908,
+          "peak_mib": 29.328125,
+          "trial": 1,
+          "route": "complex",
+          "max_abs_error": 5.694967977388552e-16,
+          "max_forbidden_residual": 1.4435776339143494e-17
+        },
+        {
+          "seconds": 0.005625374848023057,
+          "free_variables": 12,
+          "peak_factor_bits": 5,
+          "original_free": 12,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09574308409355581,
+          "peak_mib": 29.21875,
+          "trial": 1,
+          "route": "count",
+          "max_abs_error": 5.36049202688126e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "method": "Compact",
+          "seconds": 0.000221709,
+          "wall_seconds": 0.01048412499949336,
+          "peak_mib": 6.84375,
+          "trial": 1,
+          "route": "public",
+          "max_abs_error": 6.206335383118183e-17,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "method": "Compact",
+          "seconds": 0.000209459,
+          "wall_seconds": 0.010167457861825824,
+          "peak_mib": 6.875,
+          "trial": 2,
+          "route": "public",
+          "max_abs_error": 6.206335383118183e-17,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.005619917064905167,
+          "free_variables": 12,
+          "peak_factor_bits": 5,
+          "original_free": 12,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09371420904062688,
+          "peak_mib": 29.15625,
+          "trial": 2,
+          "route": "count",
+          "max_abs_error": 5.36049202688126e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0038597090169787407,
+          "free_variables": 12,
+          "peak_factor_bits": 5,
+          "original_free": 12,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.09160054218955338,
+          "peak_mib": 29.046875,
+          "trial": 2,
+          "route": "complex",
+          "max_abs_error": 5.694967977388552e-16,
+          "max_forbidden_residual": 1.4435776339143494e-17
+        },
+        {
+          "seconds": 0.002289458876475692,
+          "free_variables": 11,
+          "peak_factor_bits": 5,
+          "original_free": 12,
+          "eliminated_by_symmetry": 1,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.08559654210694134,
+          "peak_mib": 29.015625,
+          "trial": 2,
+          "route": "count-quotient",
+          "max_abs_error": 5.36049202688126e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0017916250508278608,
+          "free_variables": 11,
+          "peak_factor_bits": 5,
+          "original_free": 12,
+          "eliminated_by_symmetry": 1,
+          "method": "complex elimination",
+          "wall_seconds": 0.08664166601374745,
+          "peak_mib": 28.96875,
+          "trial": 2,
+          "route": "complex-quotient",
+          "max_abs_error": 5.509324452557032e-16,
+          "max_forbidden_residual": 0.0
+        }
+      ],
+      "symmetry_forbidden_indices": [
+        1,
+        4,
+        6,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ]
+    },
+    {
+      "wires": 16,
+      "layout": "disjoint",
+      "gates": 104,
+      "sha256": "ccf15900ce963ee3b72e764ca069ceffab1e82672e1b063bdc3a1d9d7fbdd36f",
+      "addresses": [
+        0,
+        1,
+        3,
+        65535,
+        7714,
+        58320,
+        42894,
+        16660,
+        19303,
+        28461,
+        64189,
+        26849,
+        15174,
+        22202,
+        23339,
+        16320
+      ],
+      "reference": [
+        [
+          -0.12488501073623873,
+          -0.20423543456039733
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0016180217280199938,
+          0.08554490209613912
+        ],
+        [
+          0.007697510736238811,
+          0.016735434560398003
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.003906250000000001,
+          0.015624999999999955
+        ]
+      ],
+      "runs": [
+        {
+          "method": "Compact",
+          "seconds": 0.000683041,
+          "wall_seconds": 0.012251999927684665,
+          "peak_mib": 6.828125,
+          "trial": 0,
+          "route": "public",
+          "max_abs_error": 6.871957671317179e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.006599667016416788,
+          "free_variables": 16,
+          "peak_factor_bits": 4,
+          "original_free": 16,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.0968822909053415,
+          "peak_mib": 29.15625,
+          "trial": 0,
+          "route": "count",
+          "max_abs_error": 7.281541826356601e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0053629998583346605,
+          "free_variables": 16,
+          "peak_factor_bits": 4,
+          "original_free": 16,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.09441975015215576,
+          "peak_mib": 29.140625,
+          "trial": 0,
+          "route": "complex",
+          "max_abs_error": 6.469192970652107e-16,
+          "max_forbidden_residual": 1.2411160097920344e-17
+        },
+        {
+          "seconds": 0.0013414169661700726,
+          "free_variables": 12,
+          "peak_factor_bits": 3,
+          "original_free": 16,
+          "eliminated_by_symmetry": 4,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09502937505021691,
+          "peak_mib": 29.09375,
+          "trial": 0,
+          "route": "count-quotient",
+          "max_abs_error": 7.281541826356601e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.001440707826986909,
+          "free_variables": 12,
+          "peak_factor_bits": 3,
+          "original_free": 16,
+          "eliminated_by_symmetry": 4,
+          "method": "complex elimination",
+          "wall_seconds": 0.09023095900192857,
+          "peak_mib": 29.171875,
+          "trial": 0,
+          "route": "complex-quotient",
+          "max_abs_error": 6.469192970652107e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0011232078541070223,
+          "free_variables": 12,
+          "peak_factor_bits": 3,
+          "original_free": 16,
+          "eliminated_by_symmetry": 4,
+          "method": "complex elimination",
+          "wall_seconds": 0.08986104186624289,
+          "peak_mib": 29.015625,
+          "trial": 1,
+          "route": "complex-quotient",
+          "max_abs_error": 6.469192970652107e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0013717080000787973,
+          "free_variables": 12,
+          "peak_factor_bits": 3,
+          "original_free": 16,
+          "eliminated_by_symmetry": 4,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.08746283408254385,
+          "peak_mib": 29.109375,
+          "trial": 1,
+          "route": "count-quotient",
+          "max_abs_error": 7.281541826356601e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.004786625038832426,
+          "free_variables": 16,
+          "peak_factor_bits": 4,
+          "original_free": 16,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.08889154205098748,
+          "peak_mib": 28.984375,
+          "trial": 1,
+          "route": "complex",
+          "max_abs_error": 6.469192970652107e-16,
+          "max_forbidden_residual": 1.2411160097920344e-17
+        },
+        {
+          "seconds": 0.006906084017828107,
+          "free_variables": 16,
+          "peak_factor_bits": 4,
+          "original_free": 16,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09642691700719297,
+          "peak_mib": 29.25,
+          "trial": 1,
+          "route": "count",
+          "max_abs_error": 7.281541826356601e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "method": "Compact",
+          "seconds": 0.000139083,
+          "wall_seconds": 0.010289333993569016,
+          "peak_mib": 6.859375,
+          "trial": 1,
+          "route": "public",
+          "max_abs_error": 6.871957671317179e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "method": "Compact",
+          "seconds": 0.00013375,
+          "wall_seconds": 0.009078916860744357,
+          "peak_mib": 6.8125,
+          "trial": 2,
+          "route": "public",
+          "max_abs_error": 6.871957671317179e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0064890829380601645,
+          "free_variables": 16,
+          "peak_factor_bits": 4,
+          "original_free": 16,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09157370799221098,
+          "peak_mib": 29.109375,
+          "trial": 2,
+          "route": "count",
+          "max_abs_error": 7.281541826356601e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0047398339956998825,
+          "free_variables": 16,
+          "peak_factor_bits": 4,
+          "original_free": 16,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.09158474998548627,
+          "peak_mib": 29.15625,
+          "trial": 2,
+          "route": "complex",
+          "max_abs_error": 6.469192970652107e-16,
+          "max_forbidden_residual": 1.2411160097920344e-17
+        },
+        {
+          "seconds": 0.0014916248619556427,
+          "free_variables": 12,
+          "peak_factor_bits": 3,
+          "original_free": 16,
+          "eliminated_by_symmetry": 4,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09161591716110706,
+          "peak_mib": 29.3125,
+          "trial": 2,
+          "route": "count-quotient",
+          "max_abs_error": 7.281541826356601e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.001319041009992361,
+          "free_variables": 12,
+          "peak_factor_bits": 3,
+          "original_free": 16,
+          "eliminated_by_symmetry": 4,
+          "method": "complex elimination",
+          "wall_seconds": 0.08489549998193979,
+          "peak_mib": 29.015625,
+          "trial": 2,
+          "route": "complex-quotient",
+          "max_abs_error": 6.469192970652107e-16,
+          "max_forbidden_residual": 0.0
+        }
+      ],
+      "symmetry_forbidden_indices": [
+        1,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14
+      ]
+    },
+    {
+      "wires": 16,
+      "layout": "ladder",
+      "gates": 104,
+      "sha256": "9d9ad2d849f86553bc4d00b1ef5c0e5ed15efe373f209bcc0997d226a77115f4",
+      "addresses": [
+        0,
+        1,
+        3,
+        65535,
+        7714,
+        58320,
+        42894,
+        16660,
+        19303,
+        28461,
+        64189,
+        26849,
+        15174,
+        22202,
+        23339,
+        16320
+      ],
+      "reference": [
+        [
+          -0.18116178514831804,
+          1.6653345369377346e-16
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          6.765421556309546e-17,
+          0.06537219286811925
+        ],
+        [
+          -0.004385089851681554,
+          1.0462550964485116e-17
+        ],
+        [
+          -0.0017855733640099484,
+          1.3010426069826051e-18
+        ],
+        [
+          4.336808689942017e-18,
+          0.005859374999999984
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0037386983640099384,
+          -3.4694469519536134e-18
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          -1.9515639104739076e-18,
+          -0.0017855733640099463
+        ],
+        [
+          1.3010426069826051e-18,
+          0.0007396087039850709
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          3.252606517456513e-19,
+          1.1384122811097795e-18
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          -0.0009765624999999963,
+          6.071532165918823e-18
+        ]
+      ],
+      "runs": [
+        {
+          "method": "Blocks",
+          "seconds": 0.001659041,
+          "wall_seconds": 0.011094124987721443,
+          "peak_mib": 7.265625,
+          "trial": 0,
+          "route": "public",
+          "max_abs_error": 8.604316968994344e-16,
+          "max_forbidden_residual": 1.1392380404212667e-17
+        },
+        {
+          "seconds": 0.007464125053957105,
+          "free_variables": 16,
+          "peak_factor_bits": 5,
+          "original_free": 16,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09436304192058742,
+          "peak_mib": 29.453125,
+          "trial": 0,
+          "route": "count",
+          "max_abs_error": 4.2276033262255756e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.005643666023388505,
+          "free_variables": 16,
+          "peak_factor_bits": 5,
+          "original_free": 16,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.09389299992471933,
+          "peak_mib": 29.140625,
+          "trial": 0,
+          "route": "complex",
+          "max_abs_error": 4.46087032789277e-16,
+          "max_forbidden_residual": 6.938970861221881e-18
+        },
+        {
+          "seconds": 0.004059250000864267,
+          "free_variables": 15,
+          "peak_factor_bits": 4,
+          "original_free": 16,
+          "eliminated_by_symmetry": 1,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.08926475001499057,
+          "peak_mib": 29.15625,
+          "trial": 0,
+          "route": "count-quotient",
+          "max_abs_error": 4.2276033262255756e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0032578748650848866,
+          "free_variables": 15,
+          "peak_factor_bits": 4,
+          "original_free": 16,
+          "eliminated_by_symmetry": 1,
+          "method": "complex elimination",
+          "wall_seconds": 0.08923516678623855,
+          "peak_mib": 29.15625,
+          "trial": 0,
+          "route": "complex-quotient",
+          "max_abs_error": 4.444989847405319e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0035758749581873417,
+          "free_variables": 15,
+          "peak_factor_bits": 4,
+          "original_free": 16,
+          "eliminated_by_symmetry": 1,
+          "method": "complex elimination",
+          "wall_seconds": 0.09173416695557535,
+          "peak_mib": 29.234375,
+          "trial": 1,
+          "route": "complex-quotient",
+          "max_abs_error": 4.444989847405319e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.004328292096033692,
+          "free_variables": 15,
+          "peak_factor_bits": 4,
+          "original_free": 16,
+          "eliminated_by_symmetry": 1,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09319170797243714,
+          "peak_mib": 29.109375,
+          "trial": 1,
+          "route": "count-quotient",
+          "max_abs_error": 4.2276033262255756e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.005310791777446866,
+          "free_variables": 16,
+          "peak_factor_bits": 5,
+          "original_free": 16,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.09286262490786612,
+          "peak_mib": 29.328125,
+          "trial": 1,
+          "route": "complex",
+          "max_abs_error": 4.46087032789277e-16,
+          "max_forbidden_residual": 6.938970861221881e-18
+        },
+        {
+          "seconds": 0.008534207940101624,
+          "free_variables": 16,
+          "peak_factor_bits": 5,
+          "original_free": 16,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09710366697981954,
+          "peak_mib": 29.265625,
+          "trial": 1,
+          "route": "count",
+          "max_abs_error": 4.2276033262255756e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "method": "Blocks",
+          "seconds": 0.000478875,
+          "wall_seconds": 0.009911333210766315,
+          "peak_mib": 7.234375,
+          "trial": 1,
+          "route": "public",
+          "max_abs_error": 8.604316968994344e-16,
+          "max_forbidden_residual": 1.1392380404212667e-17
+        },
+        {
+          "method": "Blocks",
+          "seconds": 0.00046125,
+          "wall_seconds": 0.010323625057935715,
+          "peak_mib": 7.15625,
+          "trial": 2,
+          "route": "public",
+          "max_abs_error": 8.604316968994344e-16,
+          "max_forbidden_residual": 1.1392380404212667e-17
+        },
+        {
+          "seconds": 0.008030707947909832,
+          "free_variables": 16,
+          "peak_factor_bits": 5,
+          "original_free": 16,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09996749996207654,
+          "peak_mib": 29.3125,
+          "trial": 2,
+          "route": "count",
+          "max_abs_error": 4.2276033262255756e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.005241000093519688,
+          "free_variables": 16,
+          "peak_factor_bits": 5,
+          "original_free": 16,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.09255337482318282,
+          "peak_mib": 29.46875,
+          "trial": 2,
+          "route": "complex",
+          "max_abs_error": 4.46087032789277e-16,
+          "max_forbidden_residual": 6.938970861221881e-18
+        },
+        {
+          "seconds": 0.004132792120799422,
+          "free_variables": 15,
+          "peak_factor_bits": 4,
+          "original_free": 16,
+          "eliminated_by_symmetry": 1,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09115266683511436,
+          "peak_mib": 29.25,
+          "trial": 2,
+          "route": "count-quotient",
+          "max_abs_error": 4.2276033262255756e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.003080792026594281,
+          "free_variables": 15,
+          "peak_factor_bits": 4,
+          "original_free": 16,
+          "eliminated_by_symmetry": 1,
+          "method": "complex elimination",
+          "wall_seconds": 0.09217295912094414,
+          "peak_mib": 29.140625,
+          "trial": 2,
+          "route": "complex-quotient",
+          "max_abs_error": 4.444989847405319e-16,
+          "max_forbidden_residual": 0.0
+        }
+      ],
+      "symmetry_forbidden_indices": [
+        1,
+        6,
+        8,
+        11,
+        13,
+        14
+      ]
+    },
+    {
+      "wires": 16,
+      "layout": "shuffled",
+      "gates": 104,
+      "sha256": "796a96d19fb0165907d7b4d79128a09bceb4e3835a86947e1d91c7210bbeda1a",
+      "addresses": [
+        0,
+        1,
+        3,
+        65535,
+        7714,
+        58320,
+        42894,
+        16660,
+        19303,
+        28461,
+        64189,
+        26849,
+        15174,
+        22202,
+        23339,
+        16320
+      ],
+      "reference": [
+        [
+          -0.16733673217029818,
+          -0.021016421172042082
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.019147071990037276,
+          0.005977851898007432
+        ],
+        [
+          -0.0016085803297014626,
+          0.002461733672042289
+        ],
+        [
+          -0.0011788152160024882,
+          -0.0028459116820049694
+        ],
+        [
+          0.0009765624999999967,
+          -6.505213034913026e-19
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.01707547009202982,
+          0.006096328796014892
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0006414592280198989,
+          -0.001785573364009947
+        ],
+        [
+          -0.0004045054320049762,
+          -0.0022882282719800893
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          3.0357660829594116e-18,
+          0.003334192932004966
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0004882812500000023,
+          0.00296438858001243
+        ]
+      ],
+      "runs": [
+        {
+          "method": "Blocks",
+          "seconds": 0.000487208,
+          "wall_seconds": 0.010036084102466702,
+          "peak_mib": 7.21875,
+          "trial": 0,
+          "route": "public",
+          "max_abs_error": 8.662855417774435e-16,
+          "max_forbidden_residual": 9.745765416140531e-18
+        },
+        {
+          "seconds": 0.007655167020857334,
+          "free_variables": 16,
+          "peak_factor_bits": 5,
+          "original_free": 16,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09505820786580443,
+          "peak_mib": 29.328125,
+          "trial": 0,
+          "route": "count",
+          "max_abs_error": 4.1656486648454873e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.00552350003272295,
+          "free_variables": 16,
+          "peak_factor_bits": 5,
+          "original_free": 16,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.09100783290341496,
+          "peak_mib": 29.109375,
+          "trial": 0,
+          "route": "complex",
+          "max_abs_error": 3.9012384425359255e-16,
+          "max_forbidden_residual": 4.336808689942018e-18
+        },
+        {
+          "seconds": 0.003880582982674241,
+          "free_variables": 15,
+          "peak_factor_bits": 4,
+          "original_free": 16,
+          "eliminated_by_symmetry": 1,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09107362502254546,
+          "peak_mib": 29.203125,
+          "trial": 0,
+          "route": "count-quotient",
+          "max_abs_error": 4.1656486648454873e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0031732500065118074,
+          "free_variables": 15,
+          "peak_factor_bits": 4,
+          "original_free": 16,
+          "eliminated_by_symmetry": 1,
+          "method": "complex elimination",
+          "wall_seconds": 0.09183924994431436,
+          "peak_mib": 29.1875,
+          "trial": 0,
+          "route": "complex-quotient",
+          "max_abs_error": 4.1957363356048215e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0035125408321619034,
+          "free_variables": 15,
+          "peak_factor_bits": 4,
+          "original_free": 16,
+          "eliminated_by_symmetry": 1,
+          "method": "complex elimination",
+          "wall_seconds": 0.09218320809304714,
+          "peak_mib": 29.125,
+          "trial": 1,
+          "route": "complex-quotient",
+          "max_abs_error": 4.1957363356048215e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0043288329616189,
+          "free_variables": 15,
+          "peak_factor_bits": 4,
+          "original_free": 16,
+          "eliminated_by_symmetry": 1,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09105908311903477,
+          "peak_mib": 29.265625,
+          "trial": 1,
+          "route": "count-quotient",
+          "max_abs_error": 4.1656486648454873e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.005587583873420954,
+          "free_variables": 16,
+          "peak_factor_bits": 5,
+          "original_free": 16,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.09064570884220302,
+          "peak_mib": 29.046875,
+          "trial": 1,
+          "route": "complex",
+          "max_abs_error": 3.9012384425359255e-16,
+          "max_forbidden_residual": 4.336808689942018e-18
+        },
+        {
+          "seconds": 0.007599040865898132,
+          "free_variables": 16,
+          "peak_factor_bits": 5,
+          "original_free": 16,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.10388804087415338,
+          "peak_mib": 28.953125,
+          "trial": 1,
+          "route": "count",
+          "max_abs_error": 4.1656486648454873e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "method": "Blocks",
+          "seconds": 0.000495917,
+          "wall_seconds": 0.010231791995465755,
+          "peak_mib": 7.234375,
+          "trial": 1,
+          "route": "public",
+          "max_abs_error": 8.662855417774435e-16,
+          "max_forbidden_residual": 9.745765416140531e-18
+        },
+        {
+          "method": "Blocks",
+          "seconds": 0.000478792,
+          "wall_seconds": 0.009805207839235663,
+          "peak_mib": 7.171875,
+          "trial": 2,
+          "route": "public",
+          "max_abs_error": 8.662855417774435e-16,
+          "max_forbidden_residual": 9.745765416140531e-18
+        },
+        {
+          "seconds": 0.007954458007588983,
+          "free_variables": 16,
+          "peak_factor_bits": 5,
+          "original_free": 16,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09188758302479982,
+          "peak_mib": 29.109375,
+          "trial": 2,
+          "route": "count",
+          "max_abs_error": 4.1656486648454873e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.005349166924133897,
+          "free_variables": 16,
+          "peak_factor_bits": 5,
+          "original_free": 16,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.08943429100327194,
+          "peak_mib": 29.015625,
+          "trial": 2,
+          "route": "complex",
+          "max_abs_error": 3.9012384425359255e-16,
+          "max_forbidden_residual": 4.336808689942018e-18
+        },
+        {
+          "seconds": 0.004314125049859285,
+          "free_variables": 15,
+          "peak_factor_bits": 4,
+          "original_free": 16,
+          "eliminated_by_symmetry": 1,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.08758320799097419,
+          "peak_mib": 29.015625,
+          "trial": 2,
+          "route": "count-quotient",
+          "max_abs_error": 4.1656486648454873e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.003045083023607731,
+          "free_variables": 15,
+          "peak_factor_bits": 4,
+          "original_free": 16,
+          "eliminated_by_symmetry": 1,
+          "method": "complex elimination",
+          "wall_seconds": 0.09283787501044571,
+          "peak_mib": 29.0,
+          "trial": 2,
+          "route": "complex-quotient",
+          "max_abs_error": 4.1957363356048215e-16,
+          "max_forbidden_residual": 0.0
+        }
+      ],
+      "symmetry_forbidden_indices": [
+        1,
+        6,
+        8,
+        11,
+        13,
+        14
+      ]
+    },
+    {
+      "wires": 20,
+      "layout": "disjoint",
+      "gates": 130,
+      "sha256": "76c7d1a47575962268a50f5ad5d9cbae4fac5e86cd908547c3c30f1fce4397b1",
+      "addresses": [
+        0,
+        1,
+        3,
+        1048575,
+        673430,
+        359122,
+        519942,
+        216933,
+        997732,
+        980954,
+        704938,
+        873205,
+        906153,
+        879051,
+        84886,
+        908798
+      ],
+      "reference": [
+        [
+          0.14758290203225338,
+          0.07911347002814377
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          -0.031221252684059706,
+          -0.05105885864009931
+        ],
+        [
+          0.006713972967746206,
+          -0.000988470028144296
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ]
+      ],
+      "runs": [
+        {
+          "method": "Compact",
+          "seconds": 0.000264625,
+          "wall_seconds": 0.012000540969893336,
+          "peak_mib": 6.796875,
+          "trial": 0,
+          "route": "public",
+          "max_abs_error": 5.881301029635769e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0075458751525729895,
+          "free_variables": 20,
+          "peak_factor_bits": 4,
+          "original_free": 20,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.10748679097741842,
+          "peak_mib": 29.296875,
+          "trial": 0,
+          "route": "count",
+          "max_abs_error": 6.439353360598965e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.006336292019113898,
+          "free_variables": 20,
+          "peak_factor_bits": 4,
+          "original_free": 20,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.09609362506307662,
+          "peak_mib": 29.15625,
+          "trial": 0,
+          "route": "complex",
+          "max_abs_error": 5.649129063713848e-16,
+          "max_forbidden_residual": 8.681397521581145e-18
+        },
+        {
+          "seconds": 0.001360249938443303,
+          "free_variables": 15,
+          "peak_factor_bits": 3,
+          "original_free": 20,
+          "eliminated_by_symmetry": 5,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.08975333301350474,
+          "peak_mib": 29.140625,
+          "trial": 0,
+          "route": "count-quotient",
+          "max_abs_error": 6.439353360598965e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0012847909238189459,
+          "free_variables": 15,
+          "peak_factor_bits": 3,
+          "original_free": 20,
+          "eliminated_by_symmetry": 5,
+          "method": "complex elimination",
+          "wall_seconds": 0.08515333314426243,
+          "peak_mib": 29.125,
+          "trial": 0,
+          "route": "complex-quotient",
+          "max_abs_error": 5.649129063713848e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.001130291959270835,
+          "free_variables": 15,
+          "peak_factor_bits": 3,
+          "original_free": 20,
+          "eliminated_by_symmetry": 5,
+          "method": "complex elimination",
+          "wall_seconds": 0.0873411251232028,
+          "peak_mib": 29.125,
+          "trial": 1,
+          "route": "complex-quotient",
+          "max_abs_error": 5.649129063713848e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0013185841962695122,
+          "free_variables": 15,
+          "peak_factor_bits": 3,
+          "original_free": 20,
+          "eliminated_by_symmetry": 5,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.0896762500051409,
+          "peak_mib": 29.0625,
+          "trial": 1,
+          "route": "count-quotient",
+          "max_abs_error": 6.439353360598965e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0065488750115036964,
+          "free_variables": 20,
+          "peak_factor_bits": 4,
+          "original_free": 20,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.09178820811212063,
+          "peak_mib": 29.171875,
+          "trial": 1,
+          "route": "complex",
+          "max_abs_error": 5.649129063713848e-16,
+          "max_forbidden_residual": 8.681397521581145e-18
+        },
+        {
+          "seconds": 0.008007332915440202,
+          "free_variables": 20,
+          "peak_factor_bits": 4,
+          "original_free": 20,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09356700000353158,
+          "peak_mib": 29.109375,
+          "trial": 1,
+          "route": "count",
+          "max_abs_error": 6.439353360598965e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "method": "Compact",
+          "seconds": 0.000141625,
+          "wall_seconds": 0.010508999926969409,
+          "peak_mib": 6.8125,
+          "trial": 1,
+          "route": "public",
+          "max_abs_error": 5.881301029635769e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "method": "Compact",
+          "seconds": 0.000194292,
+          "wall_seconds": 0.009978207992389798,
+          "peak_mib": 6.84375,
+          "trial": 2,
+          "route": "public",
+          "max_abs_error": 5.881301029635769e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.008110415888950229,
+          "free_variables": 20,
+          "peak_factor_bits": 4,
+          "original_free": 20,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09455999988131225,
+          "peak_mib": 29.171875,
+          "trial": 2,
+          "route": "count",
+          "max_abs_error": 6.439353360598965e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0063284169882535934,
+          "free_variables": 20,
+          "peak_factor_bits": 4,
+          "original_free": 20,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.09693462494760752,
+          "peak_mib": 29.28125,
+          "trial": 2,
+          "route": "complex",
+          "max_abs_error": 5.649129063713848e-16,
+          "max_forbidden_residual": 8.681397521581145e-18
+        },
+        {
+          "seconds": 0.0016962089575827122,
+          "free_variables": 15,
+          "peak_factor_bits": 3,
+          "original_free": 20,
+          "eliminated_by_symmetry": 5,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.0909202501643449,
+          "peak_mib": 29.359375,
+          "trial": 2,
+          "route": "count-quotient",
+          "max_abs_error": 6.439353360598965e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0011080419644713402,
+          "free_variables": 15,
+          "peak_factor_bits": 3,
+          "original_free": 20,
+          "eliminated_by_symmetry": 5,
+          "method": "complex elimination",
+          "wall_seconds": 0.09148437506519258,
+          "peak_mib": 29.328125,
+          "trial": 2,
+          "route": "complex-quotient",
+          "max_abs_error": 5.649129063713848e-16,
+          "max_forbidden_residual": 0.0
+        }
+      ],
+      "symmetry_forbidden_indices": [
+        1,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ]
+    },
+    {
+      "wires": 20,
+      "layout": "ladder",
+      "gates": 130,
+      "sha256": "23ab4093a0f7b93f87b0cef9537991b3875677f4f579c8979a28fc5184ce0052",
+      "addresses": [
+        0,
+        1,
+        3,
+        1048575,
+        673430,
+        359122,
+        519942,
+        216933,
+        997732,
+        980954,
+        704938,
+        873205,
+        906153,
+        879051,
+        84886,
+        908798
+      ],
+      "reference": [
+        [
+          0.08388542841340232,
+          -0.08388542841340256
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          -0.029922163862803434,
+          -0.02992216386280336
+        ],
+        [
+          -0.0008776159134026811,
+          0.0008776159134026896
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.00013687992475093264,
+          -0.00013687992475093253
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.00029470380400062123,
+          0.0002947038040006205
+        ],
+        [
+          -0.0004525276832503089,
+          0.00045252768325030967
+        ],
+        [
+          -0.00015782387924968824,
+          0.00015782387924968857
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          -6.971042625310938e-05,
+          -6.971042625310955e-05
+        ]
+      ],
+      "runs": [
+        {
+          "method": "Blocks",
+          "seconds": 0.000617542,
+          "wall_seconds": 0.010809292085468769,
+          "peak_mib": 7.265625,
+          "trial": 0,
+          "route": "public",
+          "max_abs_error": 7.850462293418876e-16,
+          "max_forbidden_residual": 2.358772480970519e-18
+        },
+        {
+          "seconds": 0.009928333107382059,
+          "free_variables": 20,
+          "peak_factor_bits": 5,
+          "original_free": 20,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09666729206219316,
+          "peak_mib": 29.375,
+          "trial": 0,
+          "route": "count",
+          "max_abs_error": 3.818283603795215e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.007163665955886245,
+          "free_variables": 20,
+          "peak_factor_bits": 5,
+          "original_free": 20,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.09342987509444356,
+          "peak_mib": 29.265625,
+          "trial": 0,
+          "route": "complex",
+          "max_abs_error": 4.0245584642661925e-16,
+          "max_forbidden_residual": 5.818439421673296e-18
+        },
+        {
+          "seconds": 0.004507916979491711,
+          "free_variables": 19,
+          "peak_factor_bits": 4,
+          "original_free": 20,
+          "eliminated_by_symmetry": 1,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09271962498314679,
+          "peak_mib": 29.265625,
+          "trial": 0,
+          "route": "count-quotient",
+          "max_abs_error": 3.818283603795215e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0038502919487655163,
+          "free_variables": 19,
+          "peak_factor_bits": 4,
+          "original_free": 20,
+          "eliminated_by_symmetry": 1,
+          "method": "complex elimination",
+          "wall_seconds": 0.09017262514680624,
+          "peak_mib": 29.1875,
+          "trial": 0,
+          "route": "complex-quotient",
+          "max_abs_error": 4.2207643840401625e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.003503458108752966,
+          "free_variables": 19,
+          "peak_factor_bits": 4,
+          "original_free": 20,
+          "eliminated_by_symmetry": 1,
+          "method": "complex elimination",
+          "wall_seconds": 0.09099695808254182,
+          "peak_mib": 29.171875,
+          "trial": 1,
+          "route": "complex-quotient",
+          "max_abs_error": 4.2207643840401625e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.004914917051792145,
+          "free_variables": 19,
+          "peak_factor_bits": 4,
+          "original_free": 20,
+          "eliminated_by_symmetry": 1,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09473479189909995,
+          "peak_mib": 29.234375,
+          "trial": 1,
+          "route": "count-quotient",
+          "max_abs_error": 3.818283603795215e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.007032332941889763,
+          "free_variables": 20,
+          "peak_factor_bits": 5,
+          "original_free": 20,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.09488454088568687,
+          "peak_mib": 29.234375,
+          "trial": 1,
+          "route": "complex",
+          "max_abs_error": 4.0245584642661925e-16,
+          "max_forbidden_residual": 5.818439421673296e-18
+        },
+        {
+          "seconds": 0.010076749837026,
+          "free_variables": 20,
+          "peak_factor_bits": 5,
+          "original_free": 20,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09776599984616041,
+          "peak_mib": 29.203125,
+          "trial": 1,
+          "route": "count",
+          "max_abs_error": 3.818283603795215e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "method": "Blocks",
+          "seconds": 0.000584625,
+          "wall_seconds": 0.011807749979197979,
+          "peak_mib": 7.296875,
+          "trial": 1,
+          "route": "public",
+          "max_abs_error": 7.850462293418876e-16,
+          "max_forbidden_residual": 2.358772480970519e-18
+        },
+        {
+          "method": "Blocks",
+          "seconds": 0.000683791,
+          "wall_seconds": 0.011316915974020958,
+          "peak_mib": 7.34375,
+          "trial": 2,
+          "route": "public",
+          "max_abs_error": 7.850462293418876e-16,
+          "max_forbidden_residual": 2.358772480970519e-18
+        },
+        {
+          "seconds": 0.009736042004078627,
+          "free_variables": 20,
+          "peak_factor_bits": 5,
+          "original_free": 20,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.10391470813192427,
+          "peak_mib": 29.296875,
+          "trial": 2,
+          "route": "count",
+          "max_abs_error": 3.818283603795215e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.007206292124465108,
+          "free_variables": 20,
+          "peak_factor_bits": 5,
+          "original_free": 20,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.09399558277800679,
+          "peak_mib": 29.25,
+          "trial": 2,
+          "route": "complex",
+          "max_abs_error": 4.0245584642661925e-16,
+          "max_forbidden_residual": 5.818439421673296e-18
+        },
+        {
+          "seconds": 0.004653875017538667,
+          "free_variables": 19,
+          "peak_factor_bits": 4,
+          "original_free": 20,
+          "eliminated_by_symmetry": 1,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.08669166592881083,
+          "peak_mib": 29.21875,
+          "trial": 2,
+          "route": "count-quotient",
+          "max_abs_error": 3.818283603795215e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.003927750047296286,
+          "free_variables": 19,
+          "peak_factor_bits": 4,
+          "original_free": 20,
+          "eliminated_by_symmetry": 1,
+          "method": "complex elimination",
+          "wall_seconds": 0.08924891683273017,
+          "peak_mib": 29.125,
+          "trial": 2,
+          "route": "complex-quotient",
+          "max_abs_error": 4.2207643840401625e-16,
+          "max_forbidden_residual": 0.0
+        }
+      ],
+      "symmetry_forbidden_indices": [
+        1,
+        4,
+        5,
+        7,
+        8,
+        9,
+        10,
+        14
+      ]
+    },
+    {
+      "wires": 20,
+      "layout": "shuffled",
+      "gates": 130,
+      "sha256": "5b946e3b9173ce13aaf8e497d36ac3404942c2b2562573678ca06d63481ab2eb",
+      "addresses": [
+        0,
+        1,
+        3,
+        1048575,
+        673430,
+        359122,
+        519942,
+        216933,
+        997732,
+        980954,
+        704938,
+        873205,
+        906153,
+        879051,
+        84886,
+        908798
+      ],
+      "reference": [
+        [
+          0.06857474186399785,
+          -0.06276825299361358
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.002779640537130281,
+          0.002035476221003255
+        ],
+        [
+          0.00021187922975185764,
+          0.0003292881498636641
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0003653125838768641,
+          -0.0002925349864998443
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.00020315106962562023,
+          -0.0007136467380020189
+        ],
+        [
+          -0.0005144611931234426,
+          0.000256781419750155
+        ],
+        [
+          -2.6179943123444658e-05,
+          0.0002419718074992218
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          -0.00017861370063432892,
+          -0.00017300560175513016
+        ]
+      ],
+      "runs": [
+        {
+          "method": "Blocks",
+          "seconds": 0.000637583,
+          "wall_seconds": 0.011719250120222569,
+          "peak_mib": 7.34375,
+          "trial": 0,
+          "route": "public",
+          "max_abs_error": 6.292624226552986e-16,
+          "max_forbidden_residual": 5.0435798548049485e-18
+        },
+        {
+          "seconds": 0.010493833804503083,
+          "free_variables": 20,
+          "peak_factor_bits": 7,
+          "original_free": 20,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.10223191697150469,
+          "peak_mib": 29.28125,
+          "trial": 0,
+          "route": "count",
+          "max_abs_error": 3.030954607830199e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.007146791089326143,
+          "free_variables": 20,
+          "peak_factor_bits": 7,
+          "original_free": 20,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.0918924999423325,
+          "peak_mib": 29.171875,
+          "trial": 0,
+          "route": "complex",
+          "max_abs_error": 3.251669631848525e-16,
+          "max_forbidden_residual": 4.9065389333867974e-18
+        },
+        {
+          "seconds": 0.005388417048379779,
+          "free_variables": 19,
+          "peak_factor_bits": 6,
+          "original_free": 20,
+          "eliminated_by_symmetry": 1,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09378329198807478,
+          "peak_mib": 29.421875,
+          "trial": 0,
+          "route": "count-quotient",
+          "max_abs_error": 3.030954607830199e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.003551374888047576,
+          "free_variables": 19,
+          "peak_factor_bits": 6,
+          "original_free": 20,
+          "eliminated_by_symmetry": 1,
+          "method": "complex elimination",
+          "wall_seconds": 0.0895376659464091,
+          "peak_mib": 29.125,
+          "trial": 0,
+          "route": "complex-quotient",
+          "max_abs_error": 3.2398021848425303e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0034210840240120888,
+          "free_variables": 19,
+          "peak_factor_bits": 6,
+          "original_free": 20,
+          "eliminated_by_symmetry": 1,
+          "method": "complex elimination",
+          "wall_seconds": 0.09100700006820261,
+          "peak_mib": 29.25,
+          "trial": 1,
+          "route": "complex-quotient",
+          "max_abs_error": 3.2398021848425303e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.005382416769862175,
+          "free_variables": 19,
+          "peak_factor_bits": 6,
+          "original_free": 20,
+          "eliminated_by_symmetry": 1,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.08969233301468194,
+          "peak_mib": 29.234375,
+          "trial": 1,
+          "route": "count-quotient",
+          "max_abs_error": 3.030954607830199e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.007170917000621557,
+          "free_variables": 20,
+          "peak_factor_bits": 7,
+          "original_free": 20,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.09382908302359283,
+          "peak_mib": 29.21875,
+          "trial": 1,
+          "route": "complex",
+          "max_abs_error": 3.251669631848525e-16,
+          "max_forbidden_residual": 4.9065389333867974e-18
+        },
+        {
+          "seconds": 0.011201207991689444,
+          "free_variables": 20,
+          "peak_factor_bits": 7,
+          "original_free": 20,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.10088754096068442,
+          "peak_mib": 29.203125,
+          "trial": 1,
+          "route": "count",
+          "max_abs_error": 3.030954607830199e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "method": "Blocks",
+          "seconds": 0.000601833,
+          "wall_seconds": 0.011398332891985774,
+          "peak_mib": 7.296875,
+          "trial": 1,
+          "route": "public",
+          "max_abs_error": 6.292624226552986e-16,
+          "max_forbidden_residual": 5.0435798548049485e-18
+        },
+        {
+          "method": "Blocks",
+          "seconds": 0.000598292,
+          "wall_seconds": 0.011370999971404672,
+          "peak_mib": 7.34375,
+          "trial": 2,
+          "route": "public",
+          "max_abs_error": 6.292624226552986e-16,
+          "max_forbidden_residual": 5.0435798548049485e-18
+        },
+        {
+          "seconds": 0.010599208064377308,
+          "free_variables": 20,
+          "peak_factor_bits": 7,
+          "original_free": 20,
+          "eliminated_by_symmetry": 0,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.0998010418843478,
+          "peak_mib": 29.390625,
+          "trial": 2,
+          "route": "count",
+          "max_abs_error": 3.030954607830199e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.007465042173862457,
+          "free_variables": 20,
+          "peak_factor_bits": 7,
+          "original_free": 20,
+          "eliminated_by_symmetry": 0,
+          "method": "complex elimination",
+          "wall_seconds": 0.09726404095999897,
+          "peak_mib": 29.140625,
+          "trial": 2,
+          "route": "complex",
+          "max_abs_error": 3.251669631848525e-16,
+          "max_forbidden_residual": 4.9065389333867974e-18
+        },
+        {
+          "seconds": 0.005648292135447264,
+          "free_variables": 19,
+          "peak_factor_bits": 6,
+          "original_free": 20,
+          "eliminated_by_symmetry": 1,
+          "method": "eight-phase counter",
+          "wall_seconds": 0.09519395790994167,
+          "peak_mib": 29.203125,
+          "trial": 2,
+          "route": "count-quotient",
+          "max_abs_error": 3.030954607830199e-16,
+          "max_forbidden_residual": 0.0
+        },
+        {
+          "seconds": 0.0038616249803453684,
+          "free_variables": 19,
+          "peak_factor_bits": 6,
+          "original_free": 20,
+          "eliminated_by_symmetry": 1,
+          "method": "complex elimination",
+          "wall_seconds": 0.09436479187570512,
+          "peak_mib": 29.265625,
+          "trial": 2,
+          "route": "complex-quotient",
+          "max_abs_error": 3.2398021848425303e-16,
+          "max_forbidden_residual": 0.0
+        }
+      ],
+      "symmetry_forbidden_indices": [
+        1,
+        4,
+        5,
+        7,
+        8,
+        9,
+        10,
+        14
+      ]
+    }
+  ]
+}

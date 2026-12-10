@@ -1,9 +1,14 @@
 //! Local binary tensors for a known batch of output addresses.
 mod evaluate;
+#[cfg(test)]
+mod native_query_bench;
 mod network;
 mod pin;
 mod plan;
 mod sliced;
+#[cfg(test)]
+mod sparse_query_bench;
+mod support;
 
 use super::Circuit;
 use crate::core::grouped::estimated_factor_visits;
@@ -60,6 +65,56 @@ pub(super) fn try_batch(
     if budget_ns < 1_000_000.0 {
         return None;
     }
+    if addresses.len() > 1 {
+        let checks = support::checks(circuit, depth);
+        if !checks.is_empty() {
+            let survives = |address: u128| {
+                checks
+                    .iter()
+                    .all(|&(mask, odd)| ((address & mask).count_ones() % 2 != 0) == odd)
+            };
+            let keep: Vec<_> = addresses.iter().copied().filter(|&a| survives(a)).collect();
+            if keep.is_empty() {
+                return Some(vec![Complex64::ZERO; addresses.len()]);
+            }
+            if keep.len() < addresses.len() {
+                if let Some(values) = contract_batch(circuit, depth, leaves, &keep, budget_ns) {
+                    let mut values = values.into_iter();
+                    return Some(
+                        addresses
+                            .iter()
+                            .map(|&a| {
+                                if survives(a) {
+                                    values.next().expect("one value for each surviving query")
+                                } else {
+                                    Complex64::ZERO
+                                }
+                            })
+                            .collect(),
+                    );
+                }
+                // A different batch can select a different contraction tree.
+                // Retry with the original batch if the smaller search declined.
+                return contract_batch(
+                    circuit,
+                    depth,
+                    network::compile(circuit, depth)?,
+                    addresses,
+                    budget_ns,
+                );
+            }
+        }
+    }
+    contract_batch(circuit, depth, leaves, addresses, budget_ns)
+}
+
+fn contract_batch(
+    circuit: &Circuit,
+    depth: usize,
+    leaves: Vec<Leaf>,
+    addresses: &[u128],
+    budget_ns: f64,
+) -> Option<Vec<Complex64>> {
     let (spent_ns, original_had_order) =
         match plan::search(&leaves, addresses, budget_ns, plan::Pass::Original) {
             Ok((merges, peak)) => {
