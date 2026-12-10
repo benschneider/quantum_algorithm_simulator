@@ -5,7 +5,7 @@ use quantsim_core::{
 use std::time::Instant;
 
 // Direct Cirq evolution of the 20-wire backwards cone and an independent
-// bra/ket contraction. See docs/benchmarks/sycamore-sampling/observable_contraction.md.
+// bra/ket contraction. See https://github.com/benschneider/quantum_algorithm_simulator/blob/699a6fb78ee39ffbc8fe538e5e4c6b184b49bbb3/docs/benchmarks/sycamore-sampling/observable_contraction.md.
 const BUDGET: u64 = 1 << 20;
 const WORK_LIMIT: u64 = 100_000_000;
 

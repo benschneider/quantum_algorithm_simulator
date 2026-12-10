@@ -6,7 +6,7 @@ use dyn_clone::DynClone;
 use nalgebra::{Complex, DMatrix};
 //use nalgebra_sparse::{CooMatrix, CsrMatrix};
 use std::collections::HashMap;
-use std::f32::consts::PI;
+use super::parametric::{eval_x_pow_big, eval_y_pow_big, eval_z_pow_big, eval_cx_pow_big, eval_cy_pow_big, eval_cz_pow_big, phased_x_power, z_eigenvalue};
 use strum::IntoEnumIterator;
 
 #[inline]
@@ -65,17 +65,7 @@ dyn_clone::clone_trait_object!(EigenGate);
 pub struct XPowGate;
 impl EigenGate for XPowGate {
     fn matrix_at_big(&self, exponent: f32) -> DMatrix<Complex<f32>> {
-        let global_phase = (c(0.0, PI * exponent / 2.0)).exp();
-        let angle = exponent * PI / 2.0;
-        let (s, c_val) = angle.sin_cos();
-        let i_s = c(0.0, -s);
-        let c_real = c(c_val, 0.0);
-        let mut matrix = DMatrix::zeros(2, 2);
-        matrix[(0, 0)] = c_real * global_phase;
-        matrix[(0, 1)] = i_s * global_phase;
-        matrix[(1, 0)] = i_s * global_phase;
-        matrix[(1, 1)] = c_real * global_phase;
-        matrix
+        dense_from_small_matrix(&eval_x_pow_big(exponent))
     }
 }
 
@@ -84,18 +74,7 @@ impl EigenGate for XPowGate {
 pub struct YPowGate;
 impl EigenGate for YPowGate {
     fn matrix_at_big(&self, exponent: f32) -> DMatrix<Complex<f32>> {
-        let global_phase = (c(0.0, PI * exponent / 2.0)).exp();
-        let angle = exponent * PI / 2.0;
-        let (s, c_val) = angle.sin_cos();
-        let c_real = c(c_val, 0.0);
-        let s_real = c(s, 0.0);
-        let neg_s_real = c(-s, 0.0);
-        let mut matrix = DMatrix::zeros(2, 2);
-        matrix[(0, 0)] = c_real * global_phase;
-        matrix[(0, 1)] = neg_s_real * global_phase;
-        matrix[(1, 0)] = s_real * global_phase;
-        matrix[(1, 1)] = c_real * global_phase;
-        matrix
+        dense_from_small_matrix(&eval_y_pow_big(exponent))
     }
 }
 
@@ -104,12 +83,7 @@ impl EigenGate for YPowGate {
 pub struct ZPowGate;
 impl EigenGate for ZPowGate {
     fn matrix_at_big(&self, exponent: f32) -> DMatrix<Complex<f32>> {
-        let angle = exponent * PI;
-        let e_i_pi_t = c(angle.cos(), angle.sin());
-        let mut matrix = DMatrix::zeros(2, 2);
-        matrix[(0, 0)] = c(1.0, 0.0);
-        matrix[(1, 1)] = e_i_pi_t;
-        matrix
+        dense_from_small_matrix(&eval_z_pow_big(exponent))
     }
 }
 
@@ -118,9 +92,9 @@ impl EigenGate for ZPowGate {
 pub struct CCZPowGate;
 impl EigenGate for CCZPowGate {
     fn matrix_at_big(&self, exponent: f32) -> DMatrix<Complex<f32>> {
-        let angle = exponent * PI;
+        let phase = z_eigenvalue(exponent.into());
         let mut matrix = DMatrix::identity(8, 8);
-        matrix[(7, 7)] = c(angle.cos(), angle.sin());
+        matrix[(7, 7)] = c(phase.re as f32, phase.im as f32);
         matrix
     }
 }
@@ -130,63 +104,30 @@ impl EigenGate for CCZPowGate {
 pub struct CXPowGate;
 impl EigenGate for CXPowGate {
     fn matrix_at_big(&self, exponent: f32) -> DMatrix<Complex<f32>> {
-        // Create a controlled version of XPow
-        let xpow_gate = XPowGate;
-        let target_matrix = xpow_gate.matrix_at_big(exponent);
-        Self::create_controlled_matrix(target_matrix)
+        dense_from_small_matrix(&eval_cx_pow_big(&[Param::Scalar(exponent)]))
     }
 }
 
-impl CXPowGate {
-    fn create_controlled_matrix(target_matrix: DMatrix<Complex<f32>>) -> DMatrix<Complex<f32>> {
-        let n = target_matrix.nrows();
-        let mut controlled_matrix = DMatrix::identity(2 * n, 2 * n);
-        controlled_matrix.view_mut((n, n), (n, n)).copy_from(&target_matrix);
-        controlled_matrix
-    }
-}
 
 /// Controlled Cirq-style `CYPow(t)` with control on the most significant qubit.
 #[derive(Clone)]
 pub struct CYPowGate;
 impl EigenGate for CYPowGate {
     fn matrix_at_big(&self, exponent: f32) -> DMatrix<Complex<f32>> {
-        // Create a controlled version of YPow
-        let ypow_gate = YPowGate;
-        let target_matrix = ypow_gate.matrix_at_big(exponent);
-        Self::create_controlled_matrix(target_matrix)
+        dense_from_small_matrix(&eval_cy_pow_big(&[Param::Scalar(exponent)]))
     }
 }
 
-impl CYPowGate {
-    fn create_controlled_matrix(target_matrix: DMatrix<Complex<f32>>) -> DMatrix<Complex<f32>> {
-        let n = target_matrix.nrows();
-        let mut controlled_matrix = DMatrix::identity(2 * n, 2 * n);
-        controlled_matrix.view_mut((n, n), (n, n)).copy_from(&target_matrix);
-        controlled_matrix
-    }
-}
 
 /// Controlled Cirq-style `CZPow(t)` with phase on `|11>`.
 #[derive(Clone)]
 pub struct CZPowGate;
 impl EigenGate for CZPowGate {
     fn matrix_at_big(&self, exponent: f32) -> DMatrix<Complex<f32>> {
-        // Create a controlled version of ZPow
-        let zpow_gate = ZPowGate;
-        let target_matrix = zpow_gate.matrix_at_big(exponent);
-        Self::create_controlled_matrix(target_matrix)
+        dense_from_small_matrix(&eval_cz_pow_big(&[Param::Scalar(exponent)]))
     }
 }
 
-impl CZPowGate {
-    fn create_controlled_matrix(target_matrix: DMatrix<Complex<f32>>) -> DMatrix<Complex<f32>> {
-        let n = target_matrix.nrows();
-        let mut controlled_matrix = DMatrix::identity(2 * n, 2 * n);
-        controlled_matrix.view_mut((n, n), (n, n)).copy_from(&target_matrix);
-        controlled_matrix
-    }
-}
 
 pub enum GateKind {
     Unitary {
@@ -520,11 +461,9 @@ impl GateRegistry {
                         let [Param::Scalar(phase), Param::Scalar(exponent)] = params else {
                             unreachable!("two gate parameters validated before evaluation")
                         };
-                        let axis = Complex::from_polar(1.0, PI * (phase % 2.0));
-                        let mut m = XPowGate.matrix_at_big(exponent % 2.0);
-                        m[(0, 1)] *= axis.conj();
-                        m[(1, 0)] *= axis;
-                        GateMatrix::BigEndian(m)
+                        let block = phased_x_power(z_eigenvalue((*phase).into()), (*exponent).into())
+                            .map(|z| c(z.re as f32, z.im as f32));
+                        GateMatrix::BigEndian(dense_from_small_matrix(&block))
                     }),
                     is_parametric: true,
                 },

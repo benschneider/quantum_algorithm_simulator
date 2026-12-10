@@ -3,14 +3,21 @@
 use super::{Decline, Leaf, Merge, Pass, Projections};
 use std::{cell::RefCell, mem::size_of, rc::Rc};
 
-pub(super) struct Layout {
+pub(in super::super) struct Layout {
     axes: Box<[u16]>,
     masks: Box<[u128]>,
 }
 
 impl Layout {
+    pub(in super::super) fn storage_bytes(leaves: &[Leaf]) -> usize {
+        leaves.len() * size_of::<u128>()
+            + leaves
+                .iter()
+                .map(|l| (l.axes.len() + 1) * size_of::<u16>())
+                .sum::<usize>()
+    }
     // Call only after network validation (all axes and lengths fit in u16).
-    pub(super) fn new(leaves: &[Leaf]) -> Self {
+    pub(in super::super) fn new(leaves: &[Leaf]) -> Self {
         Self {
             axes: leaves
                 .iter()
@@ -21,7 +28,7 @@ impl Layout {
             masks: leaves.iter().map(|l| l.mask).collect(),
         }
     }
-    pub(super) fn matches(&self, leaves: &[Leaf]) -> bool {
+    pub(in super::super) fn matches(&self, leaves: &[Leaf]) -> bool {
         if self.masks.len() != leaves.len() {
             return false;
         }
@@ -38,7 +45,7 @@ impl Layout {
     }
 }
 
-pub(in super::super) type Decision = Result<(Rc<[Merge]>, usize), Decline>;
+pub(in super::super) type Decision = Result<(Rc<[Merge]>, usize, f64), Decline>;
 
 struct Entry {
     layout: Layout,
@@ -52,15 +59,18 @@ struct Entry {
 }
 
 const PER_PASS_BYTES: usize = 96 << 10;
+const SLOTS: usize = 3 + cfg!(all(test, not(target_arch = "wasm32"))) as usize;
 thread_local! {
-    static LAST:RefCell<[Option<Entry>;3]>=const{RefCell::new([None,None,None])};
+    static LAST: RefCell<[Option<Entry>; SLOTS]> = const { RefCell::new([const { None }; SLOTS]) };
 }
 
 fn slot(pass: Pass) -> usize {
     match pass {
-        Pass::Original => 0,
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        Pass::Probe { .. } => 3,
+        Pass::Original { .. } => 0,
         Pass::Reduced { .. } => 1,
-        Pass::Pinned { .. } => 2,
+        Pass::Bounded { .. } | Pass::Projected { .. } => 2,
     }
 }
 
@@ -106,7 +116,7 @@ pub(super) fn remember(
     budget: f64,
     decision: &Decision,
 ) {
-    let plan_bytes = if let Ok((merges, _)) = decision {
+    let plan_bytes = if let Ok((merges, _, _)) = decision {
         merges.len() * size_of::<Merge>()
             + merges
                 .iter()
@@ -115,11 +125,7 @@ pub(super) fn remember(
     } else {
         0
     };
-    let layout_bytes = leaves.len() * size_of::<u128>()
-        + leaves
-            .iter()
-            .map(|l| (l.axes.len() + 1) * size_of::<u16>())
-            .sum::<usize>();
+    let layout_bytes = Layout::storage_bytes(leaves);
     let key_bytes = if q.cube {
         0
     } else {
@@ -162,14 +168,14 @@ mod tests {
         })
     }
     fn clear() {
-        LAST.with(|cell| cell.replace([None, None, None]));
+        LAST.with(|cell| cell.replace([const { None }; SLOTS]));
     }
 
     #[test]
     fn reuses_order_with_same_projection_counts_and_new_values() {
         clear();
         let mut leaves = leaves();
-        let pass = Pass::Original;
+        let pass = Pass::ORIGINAL;
         let budget = 1e6;
         let (a, _) = search(&leaves, &[0, 1, 2, 2], budget, pass).unwrap();
         leaves[0].values.fill(Complex64::I);
@@ -201,8 +207,8 @@ mod tests {
         assert!(get(&leaves, &proj, 3, r, 2.).is_none());
         assert!(get(&leaves, &proj, 4, r, 1.).is_none());
         assert!(get(&leaves, &proj, 3, Pass::Reduced { spent_ns: 11. }, 1.).is_none());
-        assert!(get(&leaves, &proj, 3, Pass::Pinned { spent_ns: 10. }, 1.).is_none());
-        assert!(get(&leaves, &proj, 3, Pass::Original, 1.).is_none());
+        assert!(get(&leaves, &proj, 3, Pass::Bounded { spent_ns: 10. }, 1.).is_none());
+        assert!(get(&leaves, &proj, 3, Pass::ORIGINAL, 1.).is_none());
         leaves[1].axes.swap(0, 1);
         assert!(hit(&leaves).is_none());
         leaves[1].axes.swap(0, 1);
@@ -219,7 +225,7 @@ mod tests {
     #[test]
     fn oversized_plans_are_skipped_and_records_are_thread_local() {
         clear();
-        let p = Pass::Original;
+        let p = Pass::ORIGINAL;
         let l = leaves();
         let q = || Projections::new(&[1, 2, 3]);
         search(&l, &[1, 2, 3], 1e6, p).unwrap();
@@ -231,7 +237,7 @@ mod tests {
             cache: Cache::None,
             axes: Vec::with_capacity(PER_PASS_BYTES / size_of::<usize>()),
         }];
-        remember(&l, q(), 3, p, 2e6, &Ok((merges.into(), 0)));
+        remember(&l, q(), 3, p, 2e6, &Ok((merges.into(), 0, 1.0)));
         assert!(get(&l, &q(), 3, p, 2e6).is_none());
         assert!(get(&l, &q(), 3, p, 1e6).is_some());
         #[cfg(not(target_arch = "wasm32"))]

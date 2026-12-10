@@ -175,7 +175,7 @@ fn native_sliced_sycamore_all_ones() {
 #[test]
 #[ignore = "multi-second release check against an independent Cirq contraction"]
 fn sliced_batch_preserves_requested_output_order() {
-    let circuit = quantsim_core::circuits::load_template("sycamore_sampling_53").unwrap();
+    let mut circuit = quantsim_core::circuits::load_template("sycamore_sampling_53").unwrap();
     let outputs = [3u8, 1, 0, 2, 3];
     let addresses = outputs.map(BasisIndex::from);
     let batch = circuit.amplitudes_prefix(33, &addresses).unwrap();
@@ -190,6 +190,22 @@ fn sliced_batch_preserves_requested_output_order() {
     assert_eq!(batch.amplitudes().len(), addresses.len());
     for (&value, index) in batch.amplitudes().iter().zip(outputs) {
         let expected = reference[usize::from(index)];
+        assert!((value - expected).norm() < 1e-11 * expected.norm());
+    }
+
+    // Editing the output basis mixes pairs of independently referenced rows.
+    circuit.steps.truncate(33);
+    circuit
+        .steps
+        .push(vec![Operation::new(Gate::H, vec![0], vec![])]);
+    let edited = circuit.amplitudes_prefix(34, &addresses).unwrap();
+    assert_eq!(edited.method(), AmplitudeBatchMethod::Blocks);
+    assert_eq!(edited.amplitudes().len(), outputs.len());
+    for (&value, index) in edited.amplitudes().iter().zip(outputs) {
+        let i = usize::from(index);
+        let (low, high) = (reference[i & !1], reference[i | 1]);
+        let expected =
+            (if i & 1 == 0 { low + high } else { low - high }) * std::f64::consts::FRAC_1_SQRT_2;
         assert!((value - expected).norm() < 1e-11 * expected.norm());
     }
 }

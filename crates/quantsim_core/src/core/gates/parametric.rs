@@ -1,7 +1,7 @@
 use crate::core::endian_utils::build_controlled_gate_big_endian;
-use crate::core::types::{BigEndian1Q, BigEndian2Q, Param};
-use nalgebra::{Complex, OMatrix, U2};
-use std::f32::consts::PI;
+use crate::core::types::{BigEndian1Q, BigEndian2Q, Gate, Param};
+use nalgebra::{Complex, Matrix2, OMatrix, U2};
+use num_complex::Complex64;
 
 fn scalar_param(params: &[Param], default: f32) -> f32 {
     if let Some(Param::Scalar(value)) = params.first() {
@@ -11,24 +11,47 @@ fn scalar_param(params: &[Param], default: f32) -> f32 {
     }
 }
 
-fn eval_x_pow_big(exponent: f32) -> BigEndian1Q {
-    let angle = exponent * PI;
-    let global_phase = (Complex::new(0.0, angle / 2.0)).exp();
-    eval_rx_big(&[Param::Scalar(angle)]) * global_phase
+pub(in crate::core) fn z_eigenvalue(exponent: f64) -> Complex64 {
+    match exponent % 2.0 {
+        0.0 => Complex64::ONE,
+        1.0 | -1.0 => -Complex64::ONE,
+        0.5 | -1.5 => Complex64::I,
+        -0.5 | 1.5 => -Complex64::I,
+        turns => Complex64::from_polar(1.0, std::f64::consts::PI * turns),
+    }
 }
 
-fn eval_y_pow_big(exponent: f32) -> BigEndian1Q {
-    let angle = exponent * PI;
-    let global_phase = (Complex::new(0.0, angle / 2.0)).exp();
-    eval_ry_big(&[Param::Scalar(angle)]) * global_phase
+// For an equatorial Pauli P, give (I + P)/2 eigenvalue 1 and (I - P)/2
+// eigenvalue exp(iπt). The branch phase matters when adding a control.
+pub(in crate::core) fn phased_x_power(axis: Complex64, exponent: f64) -> Matrix2<Complex64> {
+    let phase = z_eigenvalue(exponent);
+    let diagonal = (Complex64::ONE + phase) * 0.5;
+    let off = (Complex64::ONE - phase) * 0.5;
+    Matrix2::new(diagonal, off * axis.conj(), off * axis, diagonal)
 }
 
-fn eval_z_pow_big(exponent: f32) -> BigEndian1Q {
-    let phase = Complex::new((PI * exponent).cos(), (PI * exponent).sin());
-    OMatrix::<Complex<f32>, U2, U2>::from_row_slice(&[
-        Complex::new(1.0, 0.0), Complex::new(0.0, 0.0),
-        Complex::new(0.0, 0.0), phase,
-    ])
+pub(in crate::core) fn pauli_power_matrix(gate: &Gate, exponent: f64) -> Matrix2<Complex64> {
+    let axis = match gate {
+        Gate::XPow | Gate::CXPow => Complex64::ONE,
+        Gate::YPow | Gate::CYPow => Complex64::I,
+        _ => unreachable!("expected an X or Y power"),
+    };
+    phased_x_power(axis, exponent)
+}
+
+pub(super) fn eval_x_pow_big(exponent: f32) -> BigEndian1Q {
+    pauli_power_matrix(&Gate::XPow, exponent.into()).map(|z| Complex::new(z.re as f32, z.im as f32))
+}
+
+pub(super) fn eval_y_pow_big(exponent: f32) -> BigEndian1Q {
+    pauli_power_matrix(&Gate::YPow, exponent.into()).map(|z| Complex::new(z.re as f32, z.im as f32))
+}
+
+pub(super) fn eval_z_pow_big(exponent: f32) -> BigEndian1Q {
+    let phase = z_eigenvalue(exponent.into());
+    let mut matrix = BigEndian1Q::identity();
+    matrix[(1, 1)] = Complex::new(phase.re as f32, phase.im as f32);
+    matrix
 }
 
 /// Builds the standard physics `Rz(theta)` matrix in big-endian ordering.

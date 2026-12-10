@@ -48,6 +48,35 @@ fn enumerate(leaves: &[Leaf], address: u128) -> Complex64 {
         .sum()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn projected_retry_preserves_complex_rows_and_charges_earlier_search() {
+    let leaves = complete_graph();
+    for address in [0, 4, 1 << 97, (1 << 97) | 4] {
+        let values = try_projected_order(leaves.clone(), address, 2e6, 0.).unwrap();
+        assert_eq!(values, [enumerate(&leaves, address)]);
+    }
+    assert!(try_projected_order(leaves.clone(), 4, 2e6, 79_000.).is_none());
+    assert!(try_projected_order(leaves, 4, f64::INFINITY, 0.04 * MAX_RETRY_WORK).is_none());
+}
+
+#[test]
+fn already_ordered_cut_bits_reuse_leaf_storage() {
+    let mut leaf = Leaf {
+        axes: vec![3, 5, 7, 9],
+        mask: 0,
+        values: (0..16).map(|i| Complex64::new(i as f64, 0.)).collect(),
+    };
+    let original = leaf.values.as_ptr();
+    pack_rows(&mut leaf, &[5, 11, 3]);
+    assert_eq!(leaf.values.as_ptr(), original);
+    assert_eq!(leaf.axes, [7, 9]);
+    for assignment in 0..8 {
+        let row = (assignment & 1) + ((assignment >> 1) & 2);
+        assert_eq!(leaf.row(assignment)[0].re, (4 * row) as f64);
+    }
+}
+
 #[test]
 fn fixed_output_slices_match_enumeration_with_permuted_axes() {
     let network = complete_graph();
@@ -64,6 +93,42 @@ fn fixed_output_slices_match_enumeration_with_permuted_axes() {
         assert!(sliced.peak <= 512);
         assert_eq!(contract(leaves.clone(), sliced), expected);
     }
+}
+
+#[test]
+fn fixed_batch_folds_only_constants_and_rebuilds_values_for_each_call() {
+    let high = 1u128 << 97;
+    let leaf = |axes: &[usize], mask: u128, seed: i32| Leaf {
+        axes: axes.to_vec(),
+        mask,
+        values: (0..1 << (axes.len() + mask.count_ones() as usize))
+            .map(|i: i32| Complex64::new((i + seed) as f64, (2 - i * seed) as f64))
+            .collect(),
+    };
+    let mut leaves = vec![
+        leaf(&[0, 1], 0, 2),
+        leaf(&[1], high | 8, 3),
+        leaf(&[0], 4, 5),
+    ];
+    for fixed in [0, high, high | 8, 8] {
+        let addresses = [fixed | 4, fixed, fixed | 4];
+        let reduced = fixed_batch(&leaves, &addresses).unwrap();
+        assert_eq!(reduced.len(), 2);
+        for address in addresses {
+            let mut expected = Complex64::ZERO;
+            for x in 0..2 {
+                for y in 0..2 {
+                    let row = usize::from(fixed & 8 != 0) + 2 * usize::from(fixed & high != 0);
+                    expected += leaves[0].values[2 * x + y]
+                        * leaves[1].values[2 * row + y]
+                        * leaves[2].values[2 * usize::from(address & 4 != 0) + x];
+                }
+            }
+            assert_eq!(enumerate(&reduced, address), expected);
+        }
+        leaves[0].values[0] += Complex64::I;
+    }
+    assert!(fixed_batch(&leaves, &[0, high | 8 | 4]).is_none());
 }
 
 #[test]
@@ -182,3 +247,66 @@ fn sycamore_plan_only() {
     }
 }
 mod local_sum;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "compare bounded native scalar contraction schedules"]
+fn native_slice_groups() {
+    let circuit = crate::circuits::load_template("sycamore_sampling_53").unwrap();
+    let depth: usize = std::env::var("QUANTSIM_BENCH_STEP")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let lanes: usize = std::env::var("QUANTSIM_GROUP_LANES")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let (mut leaves, factor) = folded_zero_output(&circuit, depth);
+    let workspace = plan::MAX_LIVE_BYTES;
+    let budget = 20e9;
+    let start = std::time::Instant::now();
+    assert!(lanes > 0 && lanes <= rayon::current_num_threads());
+    let candidate = partition::search(&leaves, budget, workspace / lanes);
+    let Some(p) = candidate else {
+        eprintln!("declined by budget");
+        return;
+    };
+    let keys = p
+        .merges
+        .iter()
+        .find(|m| m.cache == plan::Cache::CurrentKey)
+        .map_or(1 << p.cuts.len(), |m| 1usize << m.mask.count_ones());
+    eprintln!(
+        "candidate cuts={} keys={keys} peak={} work={:.4e}",
+        p.cuts.len(),
+        p.peak,
+        p.work
+    );
+    if keys < lanes {
+        eprintln!("too few keys");
+        return;
+    }
+    let z = if lanes == 1 {
+        contract(leaves, p)
+    } else {
+        for leaf in &mut leaves {
+            pack_rows(leaf, &p.cuts);
+        }
+        let ids = (0..1u128 << p.cuts.len()).collect::<Vec<_>>();
+        let vals = evaluate::scalar_groups(&leaves, &p.merges, &ids, lanes).unwrap();
+        sum_assignments(vals)
+    } * factor;
+    eprintln!(
+        "step={depth} lanes={lanes} seconds={:.9} amp={z:?}",
+        start.elapsed().as_secs_f64()
+    );
+    let reference = match depth {
+        36 => Complex64::new(-1.2331894451825117e-8, -1.3483932186176834e-9),
+        40 => Complex64::new(-3.4364072607881587e-9, 7.999040751234787e-9),
+        44 => Complex64::new(7.362171150588313e-9, 4.820350349188861e-9),
+        _ => unreachable!(),
+    };
+    assert!((z - reference).norm() / reference.norm() < 1e-11);
+}
+
+mod boundary_factors;

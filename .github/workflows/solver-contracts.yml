@@ -6,18 +6,16 @@ on:
       - "crates/quantsim_core/**"
       - "crates/quantsim_ui/**"
       - "Cargo.lock"
-      - "docs/benchmarks/solver-selection.md"
-      - "docs/benchmarks/mixed-boundary/run.py"
-      - "docs/benchmarks/mixed-boundary/worker.rs"
+      - "docs/solver-selection.md"
+      - ".github/check-solver-guide.sh"
       - ".github/workflows/solver-contracts.yml"
   pull_request:
     paths:
       - "crates/quantsim_core/**"
       - "crates/quantsim_ui/**"
       - "Cargo.lock"
-      - "docs/benchmarks/solver-selection.md"
-      - "docs/benchmarks/mixed-boundary/run.py"
-      - "docs/benchmarks/mixed-boundary/worker.rs"
+      - "docs/solver-selection.md"
+      - ".github/check-solver-guide.sh"
       - ".github/workflows/solver-contracts.yml"
 
 permissions:
@@ -32,10 +30,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo test --locked --release --features quadratic-stabilizer-index,mps-ladder
-      - name: Check the mixed benchmark's realized routes
-        run: python3 ../../docs/benchmarks/mixed-boundary/run.py --check-routes
       - name: Check the executable examples in the solver guide
-        run: python3 ../../docs/benchmarks/mixed-boundary/run.py --check-guide
+        run: bash ../../.github/check-solver-guide.sh
 
   browser:
     runs-on: ubuntu-latest

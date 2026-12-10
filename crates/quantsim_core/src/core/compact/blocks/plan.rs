@@ -1,7 +1,9 @@
 mod distinct;
 mod failure;
 mod memo;
+mod projected;
 use super::{Leaf, MAX_LEAVES, MAX_QUERIES};
+pub(super) use memo::Layout as NetworkLayout;
 use rand::{rngs::StdRng, RngCore, SeedableRng};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
@@ -208,7 +210,7 @@ fn order(
     count: usize,
     seed: u64,
     priority: Priority,
-    projections: &mut Projections,
+    mut projection_keys: impl FnMut(u128) -> Option<usize>,
     cutoff: f64,
 ) -> Option<(f64, Vec<Merge>, usize)> {
     let leaves = &network.tensors;
@@ -228,6 +230,7 @@ fn order(
     let mut cache_candidates = Vec::new();
     let mut keys = Vec::new();
     let mut costs = Vec::new();
+    let mut scalar_work = 0.;
     for step in 0..leaves.len() - 1 {
         let (i, j, rank) = loop {
             if let Some(Reverse((_, work, _, i, j))) = queue.pop() {
@@ -262,18 +265,26 @@ fn order(
             return None;
         }
         let mask = a.mask | b.mask;
-        let distinct = projections.keys(mask);
-        keys.push(distinct);
         let elements = (a.bytes() + b.bytes() + bytes) / COMPLEX_BYTES;
         // Approximate single-worker costs. Traffic, call overhead, and
         // multiply-accumulates all matter for small densely packed blocks.
         let cost = 250.0 + 2.0 * elements as f64 + macs;
-        costs.push(cost);
-        // Storing tensor bytes plus a conservative per-entry bookkeeping cost.
-        let cache_bytes = (bytes + 128).saturating_mul(distinct);
-        if distinct < count && cache_bytes <= CACHE_BYTES {
-            let saved_per_byte = (count - distinct) as f64 * cost / cache_bytes as f64;
-            cache_candidates.push((saved_per_byte, step, cache_bytes));
+        if let Some(distinct) = projection_keys(mask) {
+            keys.push(distinct);
+            costs.push(cost);
+            let cache_bytes = (bytes + 128).saturating_mul(distinct);
+            if distinct < count && cache_bytes <= CACHE_BYTES {
+                let saved_per_byte = (count - distinct) as f64 * cost / cache_bytes as f64;
+                cache_candidates.push((saved_per_byte, step, cache_bytes));
+            }
+        } else {
+            // Fixed-output orders visit every merge once. Even multiplying
+            // scalars costs 250 + 2*(1+1+1) + 1 in the existing cost model.
+            scalar_work += cost;
+            let remaining = leaves.len() - 2 - step;
+            if scalar_work + 257. * remaining as f64 >= cutoff {
+                return None;
+            }
         }
         merges.push(Merge {
             left: i,
@@ -322,6 +333,12 @@ fn order(
     }
     if !tensors.last()?.axes.is_empty() {
         return None;
+    }
+    if costs.is_empty() {
+        for (m, t) in merges.iter_mut().zip(&tensors[leaves.len()..]) {
+            m.axes = t.axes.iter().map(|&e| e as usize).collect();
+        }
+        return Some((scalar_work, merges, tensors.last()?.peak));
     }
     cache_candidates.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
     let mut remaining = CACHE_BYTES;
@@ -388,16 +405,38 @@ pub(super) enum Decline {
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Pass {
-    Original,
-    Reduced { spent_ns: f64 },
-    Pinned { spent_ns: f64 },
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    Probe {
+        setup: f64,
+        reserve: Option<f64>,
+    },
+    Original {
+        spent_ns: f64,
+    },
+    Reduced {
+        spent_ns: f64,
+    },
+    Bounded {
+        spent_ns: f64,
+    },
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    Projected {
+        spent_ns: f64,
+    },
 }
 
 impl Pass {
+    #[cfg(test)]
+    pub(super) const ORIGINAL: Self = Self::Original { spent_ns: 0. };
+
     fn spent(self) -> f64 {
         match self {
-            Self::Original => 0.,
-            Self::Reduced { spent_ns } | Self::Pinned { spent_ns } => spent_ns,
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            Self::Probe { setup, .. } => setup,
+            Self::Original { spent_ns }
+            | Self::Reduced { spent_ns }
+            | Self::Bounded { spent_ns }
+            | Self::Projected { spent_ns } => spent_ns,
         }
     }
 
@@ -405,7 +444,7 @@ impl Pass {
         let next = self.spent() + (attempt + 1) as f64 * ns_per_tree;
         match self {
             // No minimum on the final pass. Charge all preceding attempts.
-            Self::Pinned { .. } => next > 0.04 * cutoff,
+            Self::Bounded { .. } | Self::Projected { .. } => next > 0.04 * cutoff,
             // Preserve the incumbent returned by the original twelve-order retry.
             Self::Reduced { .. } if attempt == 12 && accepted => true,
             _ => attempt >= 12 && next > 0.02 * cutoff,
@@ -419,10 +458,81 @@ pub(super) fn select(
     addresses: &[u128],
     budget: f64,
 ) -> Option<(std::rc::Rc<[Merge]>, usize)> {
-    search(leaves, addresses, budget, Pass::Original).ok()
+    search(leaves, addresses, budget, Pass::ORIGINAL).ok()
+}
+
+pub(super) fn estimated_order_ns(leaves: usize) -> f64 {
+    1_000.0 * leaves as f64
+}
+
+// Price the bounded exploration separately from the contraction it may find.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) fn probe_projected(
+    leaves: &[Leaf],
+    budget: f64,
+    setup: f64,
+    reserved_planning: Option<f64>,
+    cache: bool,
+) -> Result<(std::rc::Rc<[Merge]>, usize), f64> {
+    if leaves.is_empty()
+        || leaves.len() > MAX_LEAVES
+        || leaves.iter().any(|l| l.axes.len() > MAX_RANK)
+    {
+        return Err(setup);
+    }
+    let pass = Pass::Projected { spent_ns: setup };
+    let per_tree = estimated_order_ns(leaves.len());
+    let priorities = [
+        Priority::OutputRank,
+        Priority::ShrinkInput,
+        Priority::WorkPerInput,
+        Priority::RelativeGrowth,
+    ];
+    let limit = if let Some(reserve) = reserved_planning {
+        (((0.04 * budget - reserve - setup) / per_tree) as usize).min(96)
+    } else {
+        priorities.len()
+    };
+    let cutoff = budget - setup - limit as f64 * per_tree;
+    let trials = (0..limit)
+        .take_while(|&i| !pass.exhausted(i, per_tree, cutoff, false))
+        .count();
+    if trials == 0 {
+        return Err(setup);
+    }
+    let key = Pass::Probe {
+        setup,
+        reserve: reserved_planning,
+    };
+    let output = Projections::new(&[0]);
+    if cache {
+        if let Some(hit) = memo::get(leaves, &output, 1, key, budget) {
+            return hit.map(|(path, peak, _)| (path, peak)).map_err(|_| setup);
+        }
+    }
+    let network = Network::new(leaves).ok_or(setup)?;
+    let spent_ns = setup + trials as f64 * per_tree;
+    let decision = projected::search(&network, &priorities, trials, pass, per_tree, cutoff)
+        .map(|(score, merges, peak)| (merges.into(), peak, score))
+        .ok_or(Decline::Cost { spent_ns });
+    if cache {
+        memo::remember(leaves, output, 1, key, budget, &decision);
+    }
+    decision
+        .map(|(path, peak, _)| (path, peak))
+        .map_err(|_| spent_ns)
 }
 
 pub(super) fn search(
+    leaves: &[Leaf],
+    addresses: &[u128],
+    budget: f64,
+    pass: Pass,
+) -> Result<(std::rc::Rc<[Merge]>, usize), Decline> {
+    search_priced(leaves, addresses, budget, pass).map(|(merges, peak, _)| (merges, peak))
+}
+
+pub(super) fn search_priced(
     leaves: &[Leaf],
     addresses: &[u128],
     budget: f64,
@@ -441,16 +551,18 @@ pub(super) fn search(
     // Measured searches with the index counter take about 0.5–1 μs per
     // leaf per order on the reference host. At 1 μs, a 2% allowance
     // preserves the old 4% test at 2 μs for the first two passes.
-    let ns_per_tree = 1_000.0 * leaves.len() as f64;
-    let original = matches!(pass, Pass::Original);
-    let pinned = matches!(pass, Pass::Pinned { .. });
-    let minimum = if pinned { 0 } else { 12 };
+    let ns_per_tree = estimated_order_ns(leaves.len());
+    let original = matches!(pass, Pass::Original { .. });
+    let bounded = matches!(pass, Pass::Bounded { .. } | Pass::Projected { .. });
+    let minimum = if bounded { 0 } else { 12 };
     let attempts = (minimum..96)
         .find(|&i| pass.exhausted(i, ns_per_tree, budget, false))
         .unwrap_or(96);
     let bits = usize::BITS - (addresses.len() - 1).leading_zeros();
     if original && failure::known(leaves, bits, attempts) {
-        return Err(Decline::NoOrder { spent_ns: 0.0 });
+        return Err(Decline::NoOrder {
+            spent_ns: pass.spent(),
+        });
     }
     let mut projections = Projections::new(addresses);
     if let Some(decision) = memo::get(leaves, &projections, addresses.len(), pass, budget) {
@@ -466,51 +578,63 @@ pub(super) fn search(
         Priority::WorkPerInput,
         Priority::RelativeGrowth,
     ];
-    let priorities = if pinned {
+    let priorities = if bounded {
         &priorities[..]
     } else {
         &priorities[..3]
     };
-    for attempt in 0..attempts {
-        if pass.exhausted(attempt, ns_per_tree, cutoff, best.is_some()) {
-            break;
+    if matches!(pass, Pass::Projected { .. }) {
+        debug_assert_eq!(addresses.len(), 1);
+        if let Some((score, path, peak)) =
+            projected::search(&network, priorities, attempts, pass, ns_per_tree, budget)
+        {
+            best = Some((path, peak));
+            cutoff = score;
         }
-        let (priority, seed) = if matches!(pass, Pass::Reduced { .. }) {
-            (Priority::RelativeGrowth, attempt as u64)
-        } else {
-            (
-                priorities[attempt % priorities.len()],
-                (attempt / priorities.len()) as u64,
-            )
-        };
-        if let Some((score, plan, peak)) = order(
-            &network,
-            addresses.len(),
-            seed,
-            priority,
-            &mut projections,
-            cutoff,
-        ) {
-            completed = true;
-            if score < cutoff {
-                cutoff = score;
-                best = Some((plan, peak));
+    } else {
+        for attempt in 0..attempts {
+            if pass.exhausted(attempt, ns_per_tree, cutoff, best.is_some()) {
+                break;
+            }
+            let (priority, seed) = if matches!(pass, Pass::Reduced { .. }) {
+                (Priority::RelativeGrowth, attempt as u64)
+            } else {
+                (
+                    priorities[attempt % priorities.len()],
+                    (attempt / priorities.len()) as u64,
+                )
+            };
+            if let Some((score, plan, peak)) = order(
+                &network,
+                addresses.len(),
+                seed,
+                priority,
+                |mask| Some(projections.keys(mask)),
+                cutoff,
+            ) {
+                completed = true;
+                if score < cutoff {
+                    cutoff = score;
+                    best = Some((plan, peak));
+                }
             }
         }
     }
     if !completed && original {
         failure::remember(leaves, bits, attempts);
     }
-    let decision = best.map(|(m, peak)| (m.into(), peak)).ok_or(if completed {
-        // When no order beats the budget, no early break can occur.
-        Decline::Cost {
-            spent_ns: pass.spent() + attempts as f64 * ns_per_tree,
-        }
-    } else {
-        Decline::NoOrder {
-            spent_ns: pass.spent() + attempts as f64 * ns_per_tree,
-        }
-    });
+    let decision = best
+        .map(|(m, peak)| (m.into(), peak, cutoff))
+        .ok_or(if completed {
+            // When no order beats the budget, no early break can occur.
+            Decline::Cost {
+                spent_ns: pass.spent() + attempts as f64 * ns_per_tree,
+            }
+        } else {
+            Decline::NoOrder {
+                spent_ns: pass.spent() + attempts as f64 * ns_per_tree,
+            }
+        });
     if completed || !original {
         memo::remember(
             leaves,
@@ -530,7 +654,7 @@ mod tests {
 
     #[test]
     fn pinned_search_has_no_minimum_and_charges_both_prior_searches() {
-        let pass = Pass::Pinned { spent_ns: 96.0 };
+        let pass = Pass::Bounded { spent_ns: 96.0 };
         assert!(pass.exhausted(0, 5.0, 2500.0, false));
         assert!(!pass.exhausted(0, 4.0, 2500.0, false));
         assert!(pass.exhausted(1, 4.0, 2500.0, false));
@@ -546,7 +670,7 @@ mod tests {
         // 2% of 6000 = 120, exactly enough for 20 further orders.
         assert!(!pass.exhausted(19, 2.0, 6000.0, false));
         assert!(pass.exhausted(20, 2.0, 6000.0, false));
-        assert!(!Pass::Original.exhausted(20, 2.0, 6000.0, false));
+        assert!(!Pass::ORIGINAL.exhausted(20, 2.0, 6000.0, false));
         // Both the original successful retry and a lowered cutoff stop expansion.
         assert!(pass.exhausted(12, 2.0, 6000.0, true));
         assert!(pass.exhausted(16, 2.0, 5200.0, true));

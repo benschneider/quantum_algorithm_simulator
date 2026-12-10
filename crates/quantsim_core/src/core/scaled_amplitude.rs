@@ -104,6 +104,27 @@ impl ScaledAmplitude {
         Self::from_complex(self.mantissa * rhs.mantissa).shifted(self.exponent2 + rhs.exponent2)
     }
 
+    /// Add or subtract after aligning the mantissas to their larger binary exponent.
+    pub(crate) fn signed_sum(self, rhs: Self, subtract: bool) -> Self {
+        if rhs == Self::ZERO {
+            return self;
+        }
+        if self == Self::ZERO {
+            return if subtract {
+                Self {
+                    mantissa: -rhs.mantissa,
+                    ..rhs
+                }
+            } else {
+                rhs
+            };
+        }
+        let exponent = self.exponent2.max(rhs.exponent2);
+        let a = self.shifted(-exponent).to_complex64();
+        let b = rhs.shifted(-exponent).to_complex64();
+        Self::from_complex(if subtract { a - b } else { a + b }).shifted(exponent)
+    }
+
     pub(crate) fn product_of(factors: impl Iterator<Item = Complex64>) -> Self {
         let mut product = Self::ONE;
         for factor in factors {

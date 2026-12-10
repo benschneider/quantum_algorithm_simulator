@@ -86,8 +86,8 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) -> Option<Message> {
         ui.label("");
         ui.strong("Gate bound")
             .on_hover_text("Upper limits from the product input and the gates through this step.");
-        ui.strong("Dense state")
-            .on_hover_text("Computed from the simulated amplitudes on the two sides of this cut.");
+        ui.strong("Simulated state")
+            .on_hover_text("Schmidt readout from the state retained by the simulator.");
         ui.end_row();
         ui.label("Schmidt rank")
             .on_hover_text("How many product terms the state needs across this cut. Rank one means the two sides are separable.");
@@ -96,9 +96,20 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) -> Option<Message> {
             Ok(rank) => ui.label(format!("≤ {rank}")),
             Err(_) => ui.label("—"),
         };
-        let measured = inspection.dense.as_ref().and_then(|r| r.as_ref().ok());
-        ui.label(measured.map_or_else(|| "—".into(), |r| r.rank.to_string()))
-            .on_hover_text("Numerical rank counts normalized Schmidt coefficients above 0.000001.");
+        let measured = inspection.state_readout.as_ref().and_then(|r| r.as_ref().ok());
+        if let Some(rank) = measured.and_then(|r| r.certified_rank.as_ref()) {
+            let text = if rank.bits() > 20 && rank.count_ones() == 1 {
+                format!("2^{}", rank.bits() - 1)
+            } else {rank.to_string()};
+            ui.label(text).on_hover_text("Rank certified by the nonzero amplitudes of the independent factors.");
+        } else {
+            ui.label(match measured.map(|r| r.rank) {
+                Some(Some(0)) => "0 above threshold".into(),
+                Some(Some(rank)) => rank.to_string(),
+                Some(None) => "Count exceeds budget".into(),
+                None => "—".into(),
+            }).on_hover_text("Numerical rank counts normalized Schmidt coefficients above 0.000001.");
+        }
         ui.end_row();
         ui.label("Entropy (bits)")
             .on_hover_text("Entanglement between the two sides. Equally weighted Schmidt terms give the largest entropy for a given rank.");
@@ -114,10 +125,10 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) -> Option<Message> {
     if let Err(reason) = &inspection.rank_bound {
         ui.label(format!("Gate bound unavailable. {reason}"));
     }
-    if let Some(Err(reason)) = &inspection.dense {
-        ui.label(format!("Dense calculation unavailable. {reason}"));
+    if let Some(Err(reason)) = &inspection.state_readout {
+        ui.label(format!("State readout unavailable. {reason}"));
     }
-    if wires > MAX_SCHMIDT_QUBITS {
+    if wires > MAX_SCHMIDT_QUBITS && inspection.state_readout.is_none() {
         ui.small(format!(
             "Dense cut readout is available through {MAX_SCHMIDT_QUBITS} qubits."
         ));
@@ -143,7 +154,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) -> Option<Message> {
             ));
         }
     }
-    if wires <= MAX_SCHMIDT_QUBITS && !state.simulation_state.has_readout() {
+    if !state.simulation_state.has_readout() {
         return ui
             .button(format!("Read step {step}"))
             .clicked()

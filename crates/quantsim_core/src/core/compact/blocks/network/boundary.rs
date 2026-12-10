@@ -96,7 +96,7 @@ pub(in super::super) fn peel(
     if interactions == 0 {
         return None;
     }
-    let leaves = compile_skipping(circuit, depth, &mut removed)?;
+    let leaves = compile_skipping(circuit, depth, &mut removed, None)?;
     Some(Boundary {
         leaves,
         addresses,

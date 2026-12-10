@@ -10,6 +10,7 @@ keywords = ["quantum", "simulation", "circuit", "physics", "education"]
 categories = ["science", "simulation"]
 
 [features]
+accelerate-gemm = []
 quadratic-stabilizer-index = []
 mps-ladder = []
 

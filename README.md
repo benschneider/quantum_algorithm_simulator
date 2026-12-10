@@ -18,7 +18,7 @@ Watch the 3D Inspector step through a **53-qubit phase echo**. A gate on q33 lea
 
 Try it under **File → Load Template → Qubit layouts → sycamore echo 53**. Remove the Z on q33 and run it again. [Watch the echo in 2D (29 seconds)](https://benschneider.github.io/quantum_algorithm_simulator/showcase/sycamore-echo-53.mp4) · [Follow a single 1 across the chip (36 seconds)](https://benschneider.github.io/quantum_algorithm_simulator/showcase/sycamore-3d-walkthrough.mp4)
 
-For the **2019 Sycamore random-sampling experiment**, choose **File → Load Template → Scale experiments → Sycamore random sampling (53 qubits)**. You can step through all 81 layers. At the default 1 MiB budget, all 53 wire probabilities are available through step 14, some through step 42, and unavailable values appear as **?**. [Verified walkthrough](docs/benchmarks/sycamore-sampling/editor-walkthrough.md) · [Checkpoints and experimental data](crates/quantsim_ui/assets/docs/tutorials/template_guide.md#try-the-2019-sycamore-sampling-experiment)
+For the **2019 Sycamore random-sampling experiment**, choose **File → Load Template → Scale experiments → Sycamore random sampling (53 qubits)**. You can step through all 81 layers. At the default 1 MiB budget, all 53 wire probabilities are available through step 14, some through step 42, and unavailable values appear as **?**. [Checkpoints and experimental data](crates/quantsim_ui/assets/docs/tutorials/template_guide.md#try-the-2019-sycamore-sampling-experiment)
 
 ## Your first experiment
 
@@ -91,7 +91,7 @@ Two experiments show how a problem becomes a circuit you can edit:
 
 ## How the solver is checked
 
-Quantsim chooses a representation from the gates, their interactions and the requested output. For example, a symmetry can prove that half the requested bit strings have zero amplitude. On a 128-qubit shuffled circuit, skipping those eight contractions reduced a 16-address lookup from 591 to 380 ms. With all sixteen addresses allowed, the same lookup took 593 ms before and 601 ms after. The release checks include edited circuits and comparisons with independent complex amplitudes. [Measurements](docs/benchmarks/cyclotomic/phase-counting.md#native-batched-amplitude-lookup) · [Solver selection](docs/benchmarks/solver-selection.md)
+Quantsim checks which gates interact, which outputs you requested and how much memory is available. If the gates preserve a parity, for example, the solver can return zero immediately for an impossible output. Tests change gates, wire order and readout addresses, then compare the resulting amplitudes against independent calculations. [Solver selection](docs/solver-selection.md) · [What helped and what remains open](docs/solver-checkpoint.md)
 
 ## Explore further
 

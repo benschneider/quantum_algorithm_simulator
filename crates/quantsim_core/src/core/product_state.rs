@@ -120,10 +120,15 @@ impl Wire {
                 Gate::H | Gate::X | Gate::Y | Gate::Z | Gate::SqrtX | Gate::SqrtY | Gate::SqrtZ
             );
         // All built-in one-wire gates are unitary and are registered in big-endian form.
-        let coefficients = registry
-            .single_qubit_coefficients(op)
-            .ok_or_else(|| format!("Could not evaluate single-qubit gate {}.", op.id))?;
-        let [aa, ab, ba, bb] = coefficients.map(|z| Complex64::new(z.re as f64, z.im as f64));
+        let [aa, ab, ba, bb] = if matches!(op.id, Gate::XPow | Gate::YPow) {
+            let m = crate::core::gates::pauli_power_matrix(&op.id, param);
+            [m[(0, 0)], m[(0, 1)], m[(1, 0)], m[(1, 1)]]
+        } else {
+            registry
+                .single_qubit_coefficients(op)
+                .ok_or_else(|| format!("Could not evaluate single-qubit gate {}.", op.id))?
+                .map(|z| Complex64::new(z.re as f64, z.im as f64))
+        };
         let next = [aa * a + ab * b, ba * a + bb * b];
         let norm = (next[0].norm_sqr() + next[1].norm_sqr()).sqrt();
         if !norm.is_finite() || norm == 0.0 {
@@ -139,15 +144,7 @@ impl Wire {
     }
 }
 
-pub(super) fn z_eigenvalue(exponent: f64) -> Complex64 {
-    match exponent % 2.0 {
-        0.0 => Complex64::ONE,
-        1.0 | -1.0 => -Complex64::ONE,
-        0.5 | -1.5 => Complex64::I,
-        -0.5 | 1.5 => -Complex64::I,
-        turns => Complex64::from_polar(1.0, std::f64::consts::PI * turns),
-    }
-}
+pub(super) use super::gates::z_eigenvalue;
 
 /// A pure product state. Each wire retains its relative phase through later gates.
 #[derive(Debug, Clone)]

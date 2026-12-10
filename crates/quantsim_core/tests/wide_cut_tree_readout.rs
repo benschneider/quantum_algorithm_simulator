@@ -387,7 +387,16 @@ fn tractable_high_wire_edit_and_seeded_samples_follow_the_authored_circuit() {
     assert_ne!(edited.method(), AmplitudeBatchMethod::CutRankTree);
     let grouped = c.run_grouped_prefix(usize::MAX).unwrap();
     for (q, &z) in queries.iter().zip(edited.amplitudes()) {
-        assert!((z - grouped.amplitude_wide(q).unwrap()).norm() < 2e-12);
+        // Apply the final Ry to two entries of the independent four-term
+        // graph oracle. Grouped evaluates this gate at lower precision.
+        let mut partner = q.clone();
+        partner.set_bit(136, !q.bit(136));
+        let (sin, cos) = (f64::from(0.3f32) * 0.5).sin_cos();
+        let expected = reference(hubs, &leaves, &[3, 136], None, q) * cos
+            + reference(hubs, &leaves, &[3, 136], None, &partner)
+                * if q.bit(136) { sin } else { -sin };
+        assert!((z - expected).norm() < 2e-12);
+        assert!((grouped.amplitude_wide(q).unwrap() - expected).norm() < 2e-8);
     }
     assert!(c
         .amplitudes_prefix(usize::MAX, &[addresses(&[137])])

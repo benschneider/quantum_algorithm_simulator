@@ -3,6 +3,8 @@
 //! A final one-wire unitary mixes just two amplitudes per exterior address.
 mod export;
 mod local;
+mod near_clifford;
+pub(in crate::core) use near_clifford::NearClifford;
 use super::{
     Circuit, CliffordOperation, ExactStabilizerAmplitude, StabilizerAmplitudes, StabilizerState,
     ValidationError,
@@ -82,13 +84,28 @@ impl Phase {
     }
 
     fn at(&self, address: &BasisIndex) -> Complex64 {
+        self.at_bits(|q| address.bit(q.into()))
+    }
+
+    fn at_bits(&self, bit: impl Fn(u32) -> bool) -> Complex64 {
         match self {
-            Self::All(wires, factor, _) if wires.iter().all(|&q| address.bit(q.into())) => *factor,
+            Self::All(wires, factor, _) if wires.iter().copied().all(&bit) => *factor,
             Self::All(..) => Complex64::ONE,
-            Self::Rz(q, high, _) if address.bit((*q).into()) => *high,
+            Self::Rz(q, high, _) if bit(*q) => *high,
             Self::Rz(_, high, _) => high.conj(),
         }
     }
+}
+
+/// Gate diagonal in operand order, first operand in bit zero.
+pub(in crate::core) fn gate_diagonal(op: &Operation) -> Option<[Complex64; 8]> {
+    let phase = Phase::decode(op)?;
+    Some(std::array::from_fn(|word| {
+        phase.at_bits(|q| {
+            let bit = op.qubits.iter().position(|&wire| wire == q).unwrap();
+            word & (1 << bit) != 0
+        })
+    }))
 }
 
 pub(in crate::core) struct DiagonalPlan {

@@ -779,7 +779,7 @@ mod tests {
             quantsim_core::mps_ladder::CutOrder::WireOrder,
             1,
         );
-        assert_eq!(cut.dense.as_ref().unwrap().as_ref().unwrap().rank, 2);
+        assert_eq!(cut.state_readout.as_ref().unwrap().as_ref().unwrap().rank, Some(2));
         assert!(readout.quantum_state.is_none());
     }
 

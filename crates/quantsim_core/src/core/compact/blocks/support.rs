@@ -2,10 +2,13 @@
 //! Generators span a subgroup of the state's stabilizers. Through a non-Clifford
 //! gate we keep the subgroup that provably commutes with it. Products of
 //! generators can survive even when neither generator survives individually.
+use super::network;
 use crate::{
     circuit::Circuit,
     types::{Gate, Param, QubitPrep},
 };
+use nalgebra::SMatrix;
+use num_complex::Complex64;
 
 #[derive(Clone, Copy)]
 struct Row {
@@ -63,6 +66,62 @@ fn rotate(rows: &mut Vec<Row>, x: u128, z: u128, quarter_turns: Option<u8>) {
 fn exact_turns(power: f32) -> Option<u8> {
     let turns = 2.0 * (f64::from(power) % 2.0);
     (turns.fract() == 0.).then(|| (turns as i8).rem_euclid(4) as u8)
+}
+
+// For U[r,c] != 0, an input Z parity must equal the transported output
+// parity, up to a common sign. A mask therefore annihilates all differences
+// between columns in a row. The resulting row signs must also be affine.
+fn transport_z<const D: usize>(
+    rows: &mut Vec<Row>,
+    wires: &[u32],
+    matrix: SMatrix<Complex64, D, D>,
+) -> Option<()> {
+    debug_assert!(matches!(D, 2 | 4) && D == 1 << wires.len());
+    if matrix.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let physical = |local: usize| -> u128 {
+        wires.iter().rev().enumerate().fold(0, |mask, (bit, &q)| {
+            mask | ((((local >> bit) & 1) as u128) << q)
+        })
+    };
+    let mut first = [0; D];
+    let mut differences = [false; D];
+    for r in 0..D {
+        let pivot = (0..D).find(|&c| matrix[(r, c)] != Complex64::ZERO)?;
+        first[r] = pivot;
+        for c in pivot + 1..D {
+            if matrix[(r, c)] != Complex64::ZERO {
+                differences[c ^ pivot] = true;
+            }
+        }
+    }
+    if D == 4 {
+        // f(00) ^ f(01) ^ f(10) ^ f(11) vanishes for an affine bit function.
+        differences[first.iter().fold(0, |a, &b| a ^ b)] = true;
+    }
+
+    for &q in wires {
+        restrict(rows, |r| r.x & (1 << q) != 0);
+    }
+    for (delta, &needed) in differences.iter().enumerate().skip(1) {
+        if needed {
+            let mask = physical(delta);
+            restrict(rows, |r| parity(r.z & mask) != 0);
+        }
+    }
+    let fixed = physical(first[0]);
+    let input_masks: [_; D] = std::array::from_fn(|r| physical(first[r] ^ first[0]));
+    let operands = physical(D - 1);
+    for row in rows {
+        let input = row.z;
+        row.phase ^= 2 * parity(input & fixed);
+        row.z &= !operands;
+        for (bit, &q) in wires.iter().rev().enumerate() {
+            row.z |= u128::from(parity(input & input_masks[1 << bit])) << q;
+        }
+    }
+    Some(())
 }
 
 pub(super) fn checks(circuit: &Circuit, depth: usize) -> Vec<(u128, bool)> {
@@ -166,21 +225,21 @@ pub(super) fn checks(circuit: &Circuit, depth: usize) -> Vec<(u128, bool)> {
                     };
                     rotate(&mut rows, x, z, turns);
                 }
-                (Gate::FSim, &[a, b], [_, _]) | (Gate::SYC | Gate::MOVE, &[a, b], []) => {
-                    // Generic excitation exchange preserves I and Z_a Z_b.
-                    restrict(&mut rows, |r| (r.x >> a) & 1 != 0);
-                    restrict(&mut rows, |r| (r.x >> b) & 1 != 0);
-                    restrict(&mut rows, |r| ((r.z >> a) ^ (r.z >> b)) & 1 != 0);
+                (_, [_], _) => {
+                    if network::one_wire(circuit, op)
+                        .and_then(|m| transport_z(&mut rows, &op.qubits, m))
+                        .is_none()
+                    {
+                        return Vec::new();
+                    }
                 }
-                (Gate::CZPow | Gate::CRz, &[a, b], [_]) => {
-                    restrict(&mut rows, |r| (r.x >> a) & 1 != 0);
-                    restrict(&mut rows, |r| (r.x >> b) & 1 != 0);
-                }
-                (Gate::PhasedXPow, &[q], [_, _]) => {
-                    // An arbitrary equatorial axis may take a Pauli outside
-                    // the Pauli group. Untouched-wire checks still survive.
-                    restrict(&mut rows, |r| (r.x >> q) & 1 != 0);
-                    restrict(&mut rows, |r| (r.z >> q) & 1 != 0);
+                (_, [_, _], _) => {
+                    if network::two_wire(circuit, op)
+                        .and_then(|m| transport_z(&mut rows, &op.qubits, m))
+                        .is_none()
+                    {
+                        return Vec::new();
+                    }
                 }
                 _ => return Vec::new(),
             }
@@ -333,7 +392,7 @@ mod tests {
                 let a = rng.gen_range(0..4);
                 let b = (a + rng.gen_range(1..4)) % 4;
                 let angle = [0.137, -0.5, 1.5, -1.0, 0.0][rng.gen_range(0..5)];
-                match rng.gen_range(0..23) {
+                match rng.gen_range(0..26) {
                     i @ 0..=6 => push(
                         &mut c,
                         [X, Y, Z, SqrtX, SqrtY, SqrtZ, H][i].clone(),
@@ -356,12 +415,73 @@ mod tests {
                     19 => push(&mut c, PhasedXPow, &[a], &[0.23, angle]),
                     20 => push(&mut c, CRz, &[b, a], &[angle]),
                     21 => push(&mut c, CZPow, &[a, b], &[angle]),
+                    22 => push(&mut c, CY, &[a, b], &[]),
+                    23 => push(&mut c, CXPow, &[b, a], &[angle]),
+                    24 => push(&mut c, CYPow, &[a, b], &[angle]),
                     _ => push(&mut c, H, &[b], &[]),
                 };
                 rejected += compare_dense(&c, c.steps.len());
             }
         }
         assert!(rejected > 1000);
+    }
+
+    #[test]
+    fn transported_parities_exhaust_all_two_wire_matrix_supports() {
+        // Track the original parity on spectator wires 2 and 3. Each remaining
+        // generator then identifies both sides of U Z(in) = ±Z(out) U.
+        for support in 1..=u16::MAX {
+            if (0..4).any(|r| (support >> (4 * r)) & 15 == 0) {
+                continue;
+            }
+            let present = |r: usize, c: usize| support & (1 << (4 * r + c)) != 0;
+            let matrix = SMatrix::<Complex64, 4, 4>::from_fn(|r, c| {
+                if present(r, c) {
+                    Complex64::new(0.0, f64::from_bits(1))
+                } else {
+                    Complex64::ZERO
+                }
+            });
+            let mut generators = vec![
+                Row {
+                    x: 0,
+                    z: 5,
+                    phase: 0,
+                },
+                Row {
+                    x: 0,
+                    z: 10,
+                    phase: 0,
+                },
+            ];
+            transport_z(&mut generators, &[1, 0], matrix).unwrap();
+            let mut certified = [false; 32];
+            for subset in 0..1 << generators.len() {
+                let mut product = Row {
+                    x: 0,
+                    z: 0,
+                    phase: 0,
+                };
+                for (i, &row) in generators.iter().enumerate() {
+                    if subset & (1 << i) != 0 {
+                        product.multiply(row);
+                    }
+                }
+                certified[product.z as usize + 8 * product.phase as usize] = true;
+            }
+            for (index, &found) in certified.iter().enumerate() {
+                let input_mask = (index >> 2) & 3;
+                let output_mask = index & 3;
+                let sign = (index >> 4) as u32;
+                let exact = (0..4).all(|r| {
+                    (0..4).all(|c| {
+                        !present(r, c)
+                            || ((c & input_mask) ^ (r & output_mask)).count_ones() & 1 == sign
+                    })
+                });
+                assert_eq!(found, exact, "support {support:04x}, signed pair {index}");
+            }
+        }
     }
 
     #[test]

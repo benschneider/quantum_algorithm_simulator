@@ -30,9 +30,11 @@ jobs:
         with:
           tool: trunk@0.21.14
       - run: ./deploy-web.sh
+      - name: Stage the public site
+        run: rsync -a --exclude='/benchmarks/' docs/ "$RUNNER_TEMP/quantsim-pages/"
       - uses: actions/upload-pages-artifact@v4
         with:
-          path: docs
+          path: ${{ runner.temp }}/quantsim-pages
       # Branch-based Pages already publishes docs/. Only one workflow should deploy.
       - name: Check Pages publishing source
         id: pages

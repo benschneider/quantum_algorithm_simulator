@@ -153,6 +153,29 @@ impl ColumnMps {
         }
     }
 
+    pub(super) fn center(&self) -> usize {
+        self.center
+    }
+
+    /// Obtain the tensor at a new center without changing the stored chain.
+    /// The Q factors left behind are isometries and need not be constructed.
+    pub(super) fn tensor_at_center(&self, target: usize) -> DMatrix<Complex64> {
+        let mut tensor = self.sites[self.center].clone();
+        if target > self.center {
+            for next in &self.sites[self.center + 1..=target] {
+                let r = tensor.qr().unpack_r();
+                let rows = PHYSICAL * r.nrows();
+                tensor = (r * right_unfold(next)).reshape_generic(Dyn(rows), Dyn(next.ncols()));
+            }
+        } else {
+            for prev in self.sites[target..self.center].iter().rev() {
+                let r = right_unfold(&tensor).adjoint().qr().unpack_r();
+                tensor = prev * r.adjoint();
+            }
+        }
+        tensor
+    }
+
     /// Tensors changed by moving the center to the first site. All sites
     /// after the current center already form a right-isometric suffix.
     pub(super) fn sampling_prefix(&self) -> Vec<DMatrix<Complex64>> {

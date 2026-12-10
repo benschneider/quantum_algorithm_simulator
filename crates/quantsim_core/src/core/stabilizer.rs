@@ -4,7 +4,7 @@
 mod diagonal;
 mod tableau;
 pub use diagonal::CliffordDiagonalState;
-pub(super) use diagonal::DiagonalPlan;
+pub(super) use diagonal::{gate_diagonal, DiagonalPlan, NearClifford};
 
 use super::circuit::{Circuit, ValidationError};
 use super::types::{Gate, Operation, QubitPrep};

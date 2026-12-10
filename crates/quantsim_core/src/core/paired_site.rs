@@ -25,6 +25,7 @@ pub use readout::PairedSiteReadout;
 pub(super) mod linear;
 mod linear_order;
 mod sampling;
+mod schmidt;
 mod strip_output;
 pub(in crate::core) mod strip_plan;
 pub(in crate::core) mod strip_replay;

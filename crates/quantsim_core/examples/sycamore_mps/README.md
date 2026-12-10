@@ -13,10 +13,6 @@ The patch uses 22 links from the built-in 53-site layout. Its upper row is chip 
 
 Each MPS tensor holds one column of two qubits. A vertical gate acts within one tensor. A horizontal gate factors a pair of tensors using column-pivoted QR. The uncapped run retains all bond directions above numerical roundoff, with a local discarded Frobenius norm at most `max(rows, cols) × f64::EPSILON × norm(pair)`. Its CSV records all seven bond dimensions and the accumulated squared local residuals.
 
-In the recorded 16 rounds the MPS tensors occupied 264.5 KiB at round 5. At round 7 the middle bond reached 256 and the tensors occupied 2.13 MiB. The double-precision dense state uses 1 MiB throughout, and the app’s single-precision state uses 512 KiB. The largest absolute amplitude differences were 5.56 × 10⁻¹⁶ against double precision and 1.50 × 10⁻⁷ against the app. [Growth chart](growth.png) · [Measurements](rounds.csv) · [Editable circuit](patch.json)
-
-Peak MPS heap reached 6.13 MiB during round 9 in a native Apple Silicon release build. The meter counts requested heap bytes for the state and temporary allocations during evolution. Circuit preparation, validation, allocator overhead, and the dense contraction used for comparison are outside that measurement.
-
 ## Capped bonds and fidelity
 
 The cap sweep evolves one MPS per requested cap and an uncapped control on the same gate sequence. After each horizontal gate, a binding cap keeps the largest Schmidt components across that bond and renormalizes the retained state. Later gates act on that approximate state. Each round compares it to all dense amplitudes using squared normalized overlap, $F = |\langle\psi_{\rm dense}|\psi_{\rm MPS}\rangle|^2/(\|\psi_{\rm dense}\|^2\|\psi_{\rm MPS}\|^2)$.
@@ -25,17 +21,6 @@ The cap sweep evolves one MPS per requested cap and an uncapped control on the s
 cargo run --release --locked --manifest-path crates/quantsim_core/Cargo.toml \
   --example sycamore_mps -- --caps 16,32,64 16 > bond_caps.csv
 ```
-
-Caps 16 and 32 first lose fidelity in round 5, reaching 40.34% and 67.48%. Cap 64 first loses fidelity in round 7, reaching 52.95%. A vertical round applies the same within-column unitaries to both states, so their overlap stays constant. The figures below are for the seed-53 patch and its gate ordering.
-
-| Bond cap | Round-16 fidelity | Round-16 tensor storage | Peak evolution heap over 16 rounds |
-|---|---:|---:|---:|
-| 16 | 0.77% | 72.5 KiB | 332 KiB |
-| 32 | 3.24% | 200.5 KiB | 1.20 MiB |
-| 64 | 17.11% | 648.5 KiB | 4.65 MiB |
-| Uncapped | 100% | 2.13 MiB | 6.13 MiB |
-
-The double-precision dense reference used 1 MiB for amplitudes and peaked at 1 MiB plus 256 bytes during evolution. The sweep measures each backend separately. [Fidelity and memory chart](bond_caps.png) · [Round-by-round data](bond_caps.csv)
 
 ## Paired gates and per-cut caps
 
@@ -60,5 +45,3 @@ cargo run --release --locked --manifest-path crates/quantsim_core/Cargo.toml \
 ```
 
 The CSV pairs each MPS value with the dense value at the input and after every round. It gives the probability of reading 1 on each of the 16 patch wires and three Z-basis measurements for all 22 hardware links, including links idle in that round. The pair measurements are the probability of reading 11, the raw expectation $\langle Z_a Z_b\rangle$, and the connected correlation $C_{ab}=\langle Z_a Z_b\rangle-\langle Z_a\rangle\langle Z_b\rangle$. Values come from summing the full normalized basis probabilities of the 16-qubit verification states. Wire IDs 0–7 are the upper row and 8–15 the lower row.
-
-At round 7, cap 64 predicted 73.12% on wire 7, versus 62.50% dense. At round 16, its mean absolute error was 0.42 percentage points across wires and 0.00681 in connected correlation across links. By then the dense values clustered so closely around 50% and zero that those constant predictions had smaller mean errors of 0.14 percentage points and 0.00268. [Mean and worst error by round](local_readouts.png) · [All individual readouts](local_readouts.csv)

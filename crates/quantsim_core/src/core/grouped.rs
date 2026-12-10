@@ -13,7 +13,9 @@ use std::alloc::Layout;
 mod bound;
 mod budget;
 pub use bound::amplitude_bound;
-pub(super) use bound::{certifies_product_operations, estimated_factor_visits, may_form_large_group};
+pub(super) use bound::{
+    certifies_product_operations, estimated_factor_visits, may_form_large_group,
+};
 pub(super) use budget::DenseBudget;
 
 mod dense;
@@ -39,6 +41,7 @@ mod real_rows;
 mod real_run;
 mod rejoin;
 mod schedule;
+mod schmidt;
 mod split;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -180,9 +183,16 @@ impl Factor {
         &mut self,
         op: &Operation,
         registry: &GateRegistry,
+        param: f64,
         input_norm: f64,
         scratch: &mut EvolutionScratch,
     ) -> Result<FactorUpdate, String> {
+        if matches!(op.id, Gate::XPow | Gate::YPow | Gate::CXPow | Gate::CYPow) {
+            let squared_norm = self
+                .apply_power_pairs(op, param, input_norm, &mut scratch.tiles)
+                .expect("validated power gate on grouped amplitudes");
+            return self.finish_pair_update(op, squared_norm);
+        }
         let Some(GateMatrix::BigEndian(matrix)) = registry.eval(&op.id, &op.params, &op.qubits)
         else {
             return Err(format!("Could not evaluate built-in gate {}.", op.id));
@@ -201,17 +211,22 @@ impl Factor {
             .apply_dense_pairs(op, matrix, input_norm, &mut scratch.tiles)
             .or_else(|| self.apply_matrix_pairs(op, matrix, input_norm, &mut scratch.tiles))
         {
-            #[cfg(not(target_arch = "wasm32"))]
-            let defer = self.wires.len() >= MIN_PROBE_WIRES;
-            #[cfg(target_arch = "wasm32")]
-            let defer = false;
-            return self.finish_normalization(op, squared_norm.sqrt(), defer);
+            return self.finish_pair_update(op, squared_norm);
         }
         if input_norm != 1.0 {
             self.materialize_norm(input_norm);
         }
         self.apply_matrix_entries(op, matrix);
         self.normalize_group(op)
+    }
+
+    fn finish_pair_update(
+        &mut self,
+        op: &Operation,
+        squared_norm: f64,
+    ) -> Result<FactorUpdate, String> {
+        let defer = !cfg!(target_arch = "wasm32") && self.wires.len() >= MIN_PROBE_WIRES;
+        self.finish_normalization(op, squared_norm.sqrt(), defer)
     }
 
     fn matrix_bits(&self, op: &Operation) -> SmallVec<[usize; 3]> {
@@ -659,7 +674,7 @@ impl GroupedState {
         match &mut factor.state {
             FactorState::Single(wire) => wire.apply_single(op, registry, param),
             FactorState::Group(_) => {
-                match factor.apply_matrix(op, registry, input_norm, scratch)? {
+                match factor.apply_matrix(op, registry, param, input_norm, scratch)? {
                     FactorUpdate::CheckSplit(pivot) => self.split_singletons(index, pivot)?,
                     FactorUpdate::DivideLater(norm) => scratch.division = Some((index, norm)),
                     FactorUpdate::Complete => {}
@@ -673,6 +688,77 @@ impl GroupedState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn controlled_pauli_powers_retain_complex64_phase_in_both_operand_orders() {
+        let exponent = -0.37_f32;
+        let angle = std::f64::consts::FRAC_PI_2 * f64::from(exponent);
+        // Cirq's convention is exp(i angle) (cos(angle) I - i sin(angle) P).
+        let phase = Complex64::from_polar(1., angle);
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        for (controlled, single, axis) in [
+            (Gate::CXPow, Gate::XPow, Complex64::ONE),
+            (Gate::CYPow, Gate::YPow, Complex64::I),
+        ] {
+            for control in 0..2 {
+                let target = 1 - control;
+                for (control_prep, control_amplitudes) in [
+                    (QubitPrep::Zero, [1., 0.]),
+                    (QubitPrep::One, [0., 1.]),
+                    (QubitPrep::Plus, [half, half]),
+                ] {
+                    for (target_prep, [a, b]) in [
+                        (QubitPrep::Zero, [1., 0.]),
+                        (QubitPrep::One, [0., 1.]),
+                        (QubitPrep::Plus, [half, half]),
+                        (QubitPrep::Minus, [half, -half]),
+                    ] {
+                        let mut c = Circuit::new(2);
+                        c.initial_preps[control] = Some(control_prep);
+                        c.initial_preps[target] = Some(target_prep);
+                        c.steps.push(vec![Operation::new(
+                            controlled.clone(),
+                            vec![control as u32, target as u32],
+                            vec![exponent],
+                        )]);
+                        let grouped = c.run_grouped_prefix(1).unwrap();
+                        c.steps[0][0] =
+                            Operation::new(single.clone(), vec![target as u32], vec![exponent]);
+                        let product = c.run_product_prefix(1).unwrap();
+                        let rotated = [
+                            phase
+                                * (Complex64::from(a * angle.cos())
+                                    - Complex64::I * axis.conj() * (b * angle.sin())),
+                            phase
+                                * (Complex64::from(b * angle.cos())
+                                    - Complex64::I * axis * (a * angle.sin())),
+                        ];
+                        for address in 0..4 {
+                            let cb = (address >> control) & 1;
+                            let tb = (address >> target) & 1;
+                            let expected = if cb == 1 {
+                                rotated[tb]
+                            } else {
+                                [a, b][tb].into()
+                            };
+                            assert!(
+                                (grouped.amplitude(address as u128).unwrap()
+                                    - expected * control_amplitudes[cb])
+                                    .norm()
+                                    < 2e-15
+                            );
+                            assert!(
+                                (product.amplitude(address as u128).unwrap()
+                                    - rotated[tb] * control_amplitudes[cb])
+                                    .norm()
+                                    < 2e-15
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn explicit_budget_checks_live_factor_buffers_before_joining() {

@@ -15,6 +15,8 @@ A pure Rust library for quantum circuit simulation. This crate provides the core
 - **Introspection API**: Detailed per-timestep snapshots of quantum state evolution
 - **JSON Serialization**: Easy circuit persistence and sharing
 
+On macOS, the optional Cargo feature `accelerate-gemm` uses Apple Accelerate for large complex matrix products in block amplitude queries. The existing Rayon pool splits the output into tiles. For a fixed worker comparison, set `VECLIB_MAXIMUM_THREADS=1` before starting the process and set `RAYON_NUM_THREADS` to the desired worker count. Accelerate can use additional scratch memory, and its summation order can change floating-point rounding. Other platforms use the portable kernel.
+
 ## Usage
 
 Add this to your `Cargo.toml`:
@@ -66,7 +68,7 @@ The native GHZ50 test measured **28,264 bytes of peak additional live heap** on 
 
 `Circuit::run_compact_prefix` automatically plans and executes a compact state. To inspect the route first, call `let plan = circuit.plan_compact_prefix(depth)?;`, read `plan.method()`, then call `plan.execute()?`. The plan borrows the circuit and carries its validated prefix and any inferred pair layout into execution. `ProductOrGrouped` means that controlled gates must be checked against the evolving wire states. Paired-site MPS recognizes zero-input H/CX Bell pairs linked in a single path by one same-leg CZPow per edge, with optional ZPow phases on prepared pairs. The planner also estimates tensor storage and dense group growth for local gates on a paired-site layout. Both MPS routes support wide basis-address readout and reproducible joint sampling.
 
-For a grouped candidate, the wide editor can also call `circuit.monomial_readout_with_budget(depth, bytes)`. It accepts a product preparation followed by supported phase and reversible gates when it can certify the output distribution. It retains the phases for `amplitude_wide`, gives exact wire probabilities and samples joint outcomes. A supported terminal Hadamard layer combines the amplitudes whose phases can interfere. Full Run, the budgeted walkthrough and the RAM estimate share this readout decision. [Selection criteria and measurements](https://github.com/benschneider/quantum_algorithm_simulator/blob/main/docs/benchmarks/solver-selection.md)
+For a grouped candidate, the wide editor can also call `circuit.monomial_readout_with_budget(depth, bytes)`. It accepts a product preparation followed by supported phase and reversible gates when it can certify the output distribution. It retains the phases for `amplitude_wide`, gives exact wire probabilities and samples joint outcomes. A supported terminal Hadamard layer combines the amplitudes whose phases can interfere. Full Run, the budgeted walkthrough and the RAM estimate share this readout decision. [Selection criteria and measurements](https://github.com/benschneider/quantum_algorithm_simulator/blob/main/docs/solver-selection.md)
 
 The Ising VQE example takes the requested readouts up front. Run `vqe_energy_probe auto` for the energy and gradient, or `auto-state` to prepare the MPS once at the converged angle for further readouts. Each optimizer run builds its plan once. [Output selection](https://github.com/benschneider/quantum_algorithm_simulator/blob/735b481d5659d03b5f8a9a919480ac9a9cd60f43/crates/quantsim_core/examples/vqe_energy_probe/plan.rs)
 
@@ -87,7 +89,7 @@ For native dense quadratic indexes, the builder uses blocked dot products starti
 
 ### Matrix product state experiment on a 2×8 Sycamore patch
 
-The native `sycamore_mps` example compares all 65,536 amplitudes with dense simulation after each round. Its guide includes replay commands, bond-cap sweeps, and local readouts. [Sycamore experiment guide](https://github.com/benschneider/quantum_algorithm_simulator/blob/735b481d5659d03b5f8a9a919480ac9a9cd60f43/crates/quantsim_core/examples/sycamore_mps/README.md)
+The native `sycamore_mps` example compares all 65,536 amplitudes with dense simulation after each round. Its guide gives replay commands and explains how to interpret fidelity and local readouts. [Sycamore experiment guide](https://github.com/benschneider/quantum_algorithm_simulator/blob/main/crates/quantsim_core/examples/sycamore_mps/README.md)
 
 ### Loading Built-in Templates
 

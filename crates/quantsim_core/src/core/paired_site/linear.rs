@@ -210,9 +210,27 @@ pub(super) fn leg(wire: usize) -> usize {
 }
 
 // Registry coefficients use ascending physical wire order (lower wire first).
-// Restore unitarity after widening the registry's f32 coefficients. The polar
-// Newton step removes first-order roundoff in U†U, preserving the MPS gauge.
 pub(super) fn gate_matrix(op: &Operation, registry: &GateRegistry) -> Option<DMatrix<Complex64>> {
+    match (&op.id, op.params.as_slice(), op.qubits.as_slice()) {
+        (Gate::XPow | Gate::YPow, [Param::Scalar(a)], [_]) if a.is_finite() => {
+            let block = crate::core::gates::pauli_power_matrix(&op.id, (*a).into());
+            return Some(DMatrix::from_column_slice(2, 2, block.as_slice()));
+        }
+        (Gate::CXPow | Gate::CYPow, [Param::Scalar(a)], [control, target]) if a.is_finite() => {
+            let block = crate::core::gates::pauli_power_matrix(&op.id, (*a).into());
+            let mut matrix = DMatrix::identity(4, 4);
+            let active = if control < target { [2, 3] } else { [1, 3] };
+            for (i, row) in active.into_iter().enumerate() {
+                for (j, col) in active.into_iter().enumerate() {
+                    matrix[(row, col)] = block[(i, j)];
+                }
+            }
+            return Some(matrix);
+        }
+        _ => {}
+    }
+    // The registry supplies f32 coefficients. A polar Newton step restores
+    // unitarity to first order after widening them, preserving the MPS gauge.
     let GateMatrix::BigEndian(matrix) = registry.eval(&op.id, &op.params, &op.qubits)? else {
         return None;
     };
@@ -491,6 +509,62 @@ mod tests {
                     mps.amplitude_wide(&index).unwrap() - reference.amplitude_wide(&index).unwrap();
                 assert!(error.norm() < 1e-12, "width {n}, index {index}");
             }
+        }
+    }
+
+    #[test]
+    fn power_chain_matches_dense_pauli_rotations() {
+        use crate::core::compact::CompactState;
+        let width = 10;
+        let mut circuit = Circuit::new(width);
+        let mut reference = vec![Complex64::ZERO; 1 << width];
+        reference[0] = Complex64::ONE;
+        let mut gates = Vec::new();
+        for q in 0..width as u32 {
+            gates.push((Gate::YPow, vec![q], 0.21 + q as f32 * 0.017));
+        }
+        for q in 1..width as u32 {
+            gates.push((Gate::CXPow, vec![q - 1, q], -0.73));
+            gates.push((Gate::CYPow, vec![q, q - 1], 0.81));
+        }
+        gates.push((Gate::XPow, vec![0], -0.27));
+        for (gate, wires, exponent) in gates {
+            let target = 1 << wires.last().unwrap();
+            let y = matches!(gate, Gate::YPow | Gate::CYPow);
+            let control = if wires.len() == 2 { 1 << wires[0] } else { 0 };
+            // Apply exp(i angle) * (cos(angle) I - i sin(angle) P) in address order.
+            let angle = std::f64::consts::FRAC_PI_2 * f64::from(exponent);
+            let phase = Complex64::from_polar(1., angle);
+            let (sin, cos) = angle.sin_cos();
+            for lo in 0..reference.len() {
+                if lo & target != 0 || lo & control != control {
+                    continue;
+                }
+                let hi = lo | target;
+                let (a, b) = (reference[lo], reference[hi]);
+                let (pa, pb) = if y {
+                    (-Complex64::I * b, Complex64::I * a)
+                } else {
+                    (b, a)
+                };
+                reference[lo] = phase * (cos * a - Complex64::I * sin * pa);
+                reference[hi] = phase * (cos * b - Complex64::I * sin * pb);
+            }
+            circuit
+                .steps
+                .push(vec![Operation::new(gate, wires, vec![exponent])]);
+        }
+        let CompactState::PairedSite(state) =
+            circuit.run_compact_prefix(circuit.steps.len()).unwrap()
+        else {
+            panic!("expected a paired-site chain")
+        };
+        for (address, expected) in reference.iter().enumerate() {
+            let error = (state.amplitude_wide(&address.into()).unwrap() - expected).norm();
+            assert!(
+                error < 1e-12,
+                "address {address}, amplitude error {error:e}"
+            );
         }
     }
 

@@ -140,39 +140,11 @@ fn test_all_gates_with_builder() {
             continue;
         }
 
-        // Create appropriate number of qubits for the gate
-        let num_qubits = match meta.arity {
-            quantsim_core::core::types::Arity::OneQ => 1,
-            quantsim_core::core::types::Arity::TwoQ => 2,
-            quantsim_core::core::types::Arity::ThreeQ => 3,
-        };
-
+        let num_qubits = meta.arity.as_usize();
+        let qubits: Vec<u32> = (0..num_qubits as u32).collect();
+        let params = vec![0.5; meta.parameter_labels().len()];
         let mut builder = quantsim_core::core::builder::CircuitBuilder::new(num_qubits);
-
-        // Add the gate using the builder
-        match meta.arity {
-            quantsim_core::core::types::Arity::OneQ => {
-                if meta.is_parametric {
-                    builder.add_gate(gate.clone(), &[0], &[0.5]);
-                } else {
-                    builder.add_gate(gate.clone(), &[0], &[]);
-                }
-            }
-            quantsim_core::core::types::Arity::TwoQ => {
-                if meta.is_parametric {
-                    builder.add_gate(gate.clone(), &[0, 1], &[0.5]);
-                } else {
-                    builder.add_gate(gate.clone(), &[0, 1], &[]);
-                }
-            }
-            quantsim_core::core::types::Arity::ThreeQ => {
-                if meta.is_parametric {
-                    builder.add_gate(gate.clone(), &[0, 1, 2], &[0.5]);
-                } else {
-                    builder.add_gate(gate.clone(), &[0, 1, 2], &[]);
-                }
-            }
-        }
+        builder.add_gate(gate.clone(), &qubits, &params);
 
         // Build the circuit
         let circuit = builder.build();

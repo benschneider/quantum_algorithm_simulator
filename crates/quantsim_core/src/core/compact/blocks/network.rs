@@ -3,6 +3,7 @@
 use super::{Leaf, MAX_LEAVES};
 use crate::{
     circuit::Circuit,
+    core::gates::{pauli_power_matrix, phased_x_power},
     core::product_state::{z_eigenvalue, Wire},
     types::{Gate, GateMatrix, Operation, Param, QubitPrep},
 };
@@ -36,6 +37,33 @@ impl Pending {
         Self {
             edge: Some(edge),
             matrix: One::identity(),
+        }
+    }
+
+    fn output_leaf(&self, mask: u128) -> Leaf {
+        let mut values = Vec::with_capacity(2 * self.columns());
+        for bit in 0..2 {
+            for col in 0..self.columns() {
+                values.push(self.matrix[(bit, col)]);
+            }
+        }
+        Leaf {
+            axes: self.edge.into_iter().collect(),
+            mask,
+            values,
+        }
+    }
+
+    fn fixed_bit(&self) -> Option<usize> {
+        if self.edge.is_some() {
+            return None;
+        }
+        if self.matrix[(1, 0)] == Complex64::ZERO {
+            Some(0)
+        } else if self.matrix[(0, 0)] == Complex64::ZERO {
+            Some(1)
+        } else {
+            None
         }
     }
 
@@ -76,7 +104,39 @@ fn fold_cx_input(wires: &mut [Pending], a: usize, b: usize) -> bool {
     false
 }
 
-fn one_wire(circuit: &Circuit, op: &Operation) -> Option<One> {
+// A known input wire can stay independent even when the full gate is
+// entangling. Only columns reachable from the two pending inputs matter.
+fn fold_fixed_input(wires: &mut [Pending], a: usize, b: usize, gate: &Two) -> bool {
+    let fixed = [wires[a].fixed_bit(), wires[b].fixed_bit()];
+    for (side, wire, other) in [(0, a, b), (1, b, a)] {
+        let Some(input) = fixed[side] else { continue };
+        let index = |local: usize, partner: usize| {
+            if side == 0 {
+                2 * local + partner
+            } else {
+                2 * partner + local
+            }
+        };
+        for output in 0..2 {
+            let stays_fixed = (0..2)
+                .filter(|&j| fixed[1 - side].is_none_or(|required| j == required))
+                .all(|j| {
+                    (0..2).all(|i| gate[(index(1 - output, i), index(input, j))] == Complex64::ZERO)
+                });
+            if stays_fixed {
+                let block = One::from_fn(|i, j| gate[(index(output, i), index(input, j))]);
+                wires[other].matrix = block * wires[other].matrix;
+                if input != output {
+                    wires[wire].matrix.swap_rows(0, 1);
+                }
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub(super) fn one_wire(circuit: &Circuit, op: &Operation) -> Option<One> {
     let z = Complex64::ZERO;
     match (&op.id, op.params.as_slice()) {
         (Gate::H, []) => {
@@ -96,12 +156,7 @@ fn one_wire(circuit: &Circuit, op: &Operation) -> Option<One> {
             Some(One::new(Complex64::ONE, z, z, z_eigenvalue((*t).into())))
         }
         (Gate::XPow | Gate::YPow, [Param::Scalar(a)]) if a.is_finite() => {
-            let axis = if op.id == Gate::YPow {
-                Complex64::I
-            } else {
-                Complex64::ONE
-            };
-            Some(phased_x_power(axis, f64::from(*a)))
+            Some(pauli_power_matrix(&op.id, (*a).into()))
         }
         (Gate::PhasedXPow, [Param::Scalar(p), Param::Scalar(a)])
             if p.is_finite() && a.is_finite() =>
@@ -116,19 +171,15 @@ fn one_wire(circuit: &Circuit, op: &Operation) -> Option<One> {
     }
 }
 
-// I and the equatorial Pauli have eigenprojectors (I ± P)/2.
-// Keeping the identity term preserves the global phase of a power gate.
-fn phased_x_power(axis: Complex64, exponent: f64) -> One {
-    let e = z_eigenvalue(exponent);
-    let diagonal = (Complex64::ONE + e) * 0.5;
-    let off = (Complex64::ONE - e) * 0.5;
-    One::new(diagonal, off * axis.conj(), off * axis, diagonal)
-}
-
-fn two_wire(circuit: &Circuit, op: &Operation) -> Option<Two> {
+pub(super) fn two_wire(circuit: &Circuit, op: &Operation) -> Option<Two> {
     match (&op.id, op.params.as_slice()) {
-        (Gate::CX | Gate::CY | Gate::CZ | Gate::MOVE | Gate::SYC, [])
-        | (Gate::CXPow | Gate::CYPow, [Param::Scalar(_)]) => {
+        (Gate::CXPow | Gate::CYPow, [Param::Scalar(a)]) if a.is_finite() => {
+            let mut m = Two::identity();
+            m.fixed_view_mut::<2, 2>(2, 2)
+                .copy_from(&pauli_power_matrix(&op.id, (*a).into()));
+            Some(m)
+        }
+        (Gate::CX | Gate::CY | Gate::CZ | Gate::MOVE | Gate::SYC, []) => {
             // The registry's ascending labels give a matrix whose first axis is
             // the first operand. The actual labels are already in our edge list.
             let GateMatrix::BigEndian(m) = circuit.registry.eval(&op.id, &op.params, &[0, 1])?
@@ -163,16 +214,37 @@ fn two_wire(circuit: &Circuit, op: &Operation) -> Option<Two> {
 }
 
 mod boundary;
+mod inverse;
 pub(super) use boundary::peel;
 
 pub(super) fn compile(circuit: &Circuit, depth: usize) -> Option<Vec<Leaf>> {
-    compile_skipping(circuit, depth, &mut Vec::new())
+    let compiled = compile_skipping(circuit, depth, &mut Vec::new(), None);
+    // Each wire contributes one output leaf. Product folding can already
+    // eliminate the entire interaction network.
+    if compiled
+        .as_ref()
+        .is_some_and(|leaves| leaves.len() <= circuit.num_qubits + 1)
+    {
+        return compiled;
+    }
+    let mut removed = inverse::cancelled(circuit, depth);
+    if removed.is_empty() {
+        return compiled;
+    }
+    compile_skipping(circuit, depth, &mut removed, None)
+        .filter(|reduced| {
+            compiled
+                .as_ref()
+                .is_none_or(|old| reduced.len() < old.len())
+        })
+        .or(compiled)
 }
 
-fn compile_skipping(
+pub(super) fn compile_skipping(
     circuit: &Circuit,
     depth: usize,
     skip: &mut Vec<(usize, usize)>,
+    window: Option<(&std::ops::Range<usize>, &[u32], u128)>,
 ) -> Option<Vec<Leaf>> {
     let width = circuit.num_qubits;
     if !(1..=128).contains(&width) || circuit.initial_state.is_some() {
@@ -191,17 +263,50 @@ fn compile_skipping(
         .collect();
     let mut leaves = Vec::new();
     for (step, column) in circuit.steps.get(..depth)?.iter().enumerate() {
+        if let Some((range, local, _)) = window {
+            if step == range.start {
+                // End the incoming wire with <i|, then start the outgoing wire
+                // in |o>. Their selectors are extra address bits, not circuit wires.
+                if leaves.len() + 2 * local.len() + width > MAX_LEAVES {
+                    return None;
+                }
+                for (j, &q) in local.iter().enumerate() {
+                    let wire = &mut wires[q as usize];
+                    leaves.push(wire.output_leaf(1u128 << (width + j)));
+                    let edge = 2 * leaves.len();
+                    leaves.push(Leaf {
+                        axes: vec![edge],
+                        mask: 1u128 << (width + local.len() + j),
+                        values: vec![
+                            Complex64::ONE,
+                            Complex64::ZERO,
+                            Complex64::ZERO,
+                            Complex64::ONE,
+                        ],
+                    });
+                    *wire = Pending::identity(edge);
+                }
+            }
+        }
         let mut occupied = 0u128;
         for (idx, op) in column.iter().enumerate() {
-            if skip.last() == Some(&(step, idx)) {
-                skip.pop();
-                continue;
-            }
             for &q in &op.qubits {
                 if q as usize >= width || occupied & (1u128 << q) != 0 {
                     return None;
                 }
                 occupied |= 1u128 << q;
+            }
+            if skip.last() == Some(&(step, idx)) {
+                skip.pop();
+                continue;
+            }
+            if let Some((range, _, mask)) = window {
+                if range.contains(&step) && op.qubits.iter().any(|q| mask & (1u128 << q) != 0) {
+                    if !op.qubits.iter().all(|q| mask & (1u128 << q) != 0) {
+                        return None;
+                    }
+                    continue;
+                }
             }
             if op.matrix.is_some() {
                 return None;
@@ -221,11 +326,15 @@ fn compile_skipping(
                     {
                         continue;
                     }
+                    let gate = two_wire(circuit, op)?;
+                    if gate == Two::identity() || fold_fixed_input(&mut wires, a, b, &gate) {
+                        continue;
+                    }
                     if leaves.len() + width >= MAX_LEAVES {
                         return None;
                     }
                     let (left, right) = (&wires[a], &wires[b]);
-                    let matrix = two_wire(circuit, op)? * left.matrix.kronecker(&right.matrix);
+                    let matrix = gate * left.matrix.kronecker(&right.matrix);
                     let first_edge = 2 * leaves.len();
                     let mut axes = vec![first_edge, first_edge + 1];
                     axes.extend(left.edge);
@@ -251,17 +360,7 @@ fn compile_skipping(
         }
     }
     for (q, p) in wires.into_iter().enumerate() {
-        let mut values = Vec::with_capacity(2 * p.columns());
-        for bit in 0..2 {
-            for col in 0..p.columns() {
-                values.push(p.matrix[(bit, col)]);
-            }
-        }
-        leaves.push(Leaf {
-            axes: p.edge.into_iter().collect(),
-            mask: 1 << q,
-            values,
-        });
+        leaves.push(p.output_leaf(1u128 << q));
     }
     Some(leaves)
 }
@@ -361,6 +460,133 @@ mod tests {
             0,
             1
         ));
+    }
+
+    #[test]
+    fn reachable_gate_columns_preserve_entangled_partners_and_input_phases() {
+        let circuit = Circuit::new(2);
+        for id in [Gate::CY, Gate::CZ, Gate::FSim, Gate::MOVE] {
+            let params = if id == Gate::FSim {
+                vec![0.41, -0.29]
+            } else {
+                vec![]
+            };
+            let gate = two_wire(&circuit, &Operation::new(id.clone(), vec![0, 1], params)).unwrap();
+            let mut hits = 0;
+            for known_left in [None, Some(QubitPrep::Zero), Some(QubitPrep::One)] {
+                for known_right in [None, Some(QubitPrep::Zero), Some(QubitPrep::One)] {
+                    let mut wires = [Pending::identity(4), Pending::identity(5)];
+                    for (wire, prep) in wires.iter_mut().zip([known_left, known_right]) {
+                        if let Some(prep) = prep {
+                            *wire = Pending::input(prep);
+                            wire.matrix *= Complex64::I;
+                        } else {
+                            wire.matrix =
+                                One::new(Complex64::I, 0.5.into(), (-0.5).into(), -Complex64::I);
+                        }
+                    }
+                    let before = gate * wires[0].matrix.kronecker(&wires[1].matrix);
+                    if fold_fixed_input(&mut wires, 0, 1, &gate) {
+                        hits += 1;
+                        assert_eq!(before, wires[0].matrix.kronecker(&wires[1].matrix));
+                    } else if id == Gate::FSim
+                        && matches!(
+                            (known_left, known_right),
+                            (Some(QubitPrep::One), Some(QubitPrep::Zero))
+                                | (Some(QubitPrep::Zero), Some(QubitPrep::One))
+                        )
+                    {
+                        assert!(
+                            before
+                                .column(0)
+                                .iter()
+                                .filter(|v| **v != Complex64::ZERO)
+                                .count()
+                                == 2
+                        );
+                    }
+                }
+            }
+            assert!(hits > 0);
+        }
+    }
+
+    #[test]
+    fn fixed_inputs_survive_long_prefixes_and_tiny_mixing_still_creates_a_bond() {
+        let mut c = Circuit::new(2);
+        let gate = |theta| Operation::new(Gate::FSim, vec![0, 1], vec![theta, 0.41]);
+        c.steps = vec![vec![gate(0.9)]; MAX_LEAVES + 1];
+        let depth = c.steps.len();
+        assert_eq!(compile(&c, depth).unwrap().len(), 2);
+        c.initial_preps[0] = Some(QubitPrep::One);
+        c.steps = vec![vec![gate(1e-15)]];
+        let leaves = compile(&c, 1).unwrap();
+        assert_eq!(leaves.len(), 3);
+        let transferred = amplitude(&leaves, 2);
+        assert!((transferred + Complex64::I * 1e-15).norm() < 1e-21);
+    }
+
+    #[test]
+    fn controlled_pauli_powers_preserve_the_control_phase() {
+        let c = Circuit::new(2);
+        for gate in [Gate::CXPow, Gate::CYPow] {
+            for exponent in [-1.5_f32, -0.37, 0., 0.25, 1., 2.] {
+                let op = Operation::new(gate.clone(), vec![1, 0], vec![exponent]);
+                let m = two_wire(&c, &op).unwrap();
+                let angle = std::f64::consts::FRAC_PI_2 * f64::from(exponent);
+                let (sin, cos) = angle.sin_cos();
+                let phase = Complex64::from_polar(1., angle);
+                let mut expected = Two::identity();
+                expected[(2, 2)] = phase * cos;
+                expected[(3, 3)] = phase * cos;
+                let (upper, lower) = if gate == Gate::CYPow {
+                    (-phase * sin, phase * sin)
+                } else {
+                    let v = -Complex64::I * phase * sin;
+                    (v, v)
+                };
+                expected[(2, 3)] = upper;
+                expected[(3, 2)] = lower;
+                assert!((m - expected).norm() < 1e-14);
+            }
+        }
+    }
+
+    #[test]
+    fn butterfly_prefix_matches_cirq_at_the_stored_angles() {
+        // Independent complex128 tensor contractions from butterfly_reference.py.
+        let mut c = crate::circuits::load_template("butterfly_scrambler_32").unwrap();
+        let references = [
+            [
+                Complex64::new(1.1276413237512575e-6, 1.5511492435611738e-6),
+                Complex64::new(5.886474454226244e-7, 1.0803491933814703e-6),
+            ],
+            [
+                Complex64::new(9.194967606453666e-7, 2.154682450148461e-6),
+                Complex64::new(-2.4213445772928725e-7, 7.161708568644547e-7),
+            ],
+        ];
+        for (edit, expected) in references.into_iter().enumerate() {
+            if edit == 1 {
+                assert_eq!(c.steps[7][0].id, Gate::CXPow);
+                c.steps[7][0].id = Gate::CYPow;
+            }
+            for (address, reference) in [0_u32, 0xa5124081].into_iter().zip(expected) {
+                let batch = c
+                    .amplitudes_prefix(12, &[crate::BasisIndex::from(address)])
+                    .unwrap();
+                let relative = (batch.amplitudes()[0] - reference).norm() / reference.norm();
+                eprintln!(
+                    "Cirq comparison {edit}/{address:x}: {:?} {relative:e}",
+                    batch.method()
+                );
+                assert!(
+                    relative < 1e-11,
+                    "{:?}, {address:x}: {relative:e}",
+                    batch.method()
+                );
+            }
+        }
     }
 
     #[test]

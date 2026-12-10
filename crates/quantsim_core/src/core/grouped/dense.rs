@@ -422,7 +422,7 @@ mod tests {
             reference.apply_matrix_entries(&op, &matrix);
             reference.normalize_group(&op).unwrap();
             let update = factor
-                .apply_matrix(&op, &registry, 1.0, &mut Default::default())
+                .apply_evaluated_matrix(&op, &matrix, 1.0, &mut Default::default())
                 .unwrap();
             // A public prefix materializes its last pending division.
             if let super::super::FactorUpdate::DivideLater(norm) = update {

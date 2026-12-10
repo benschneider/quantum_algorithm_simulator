@@ -10,6 +10,7 @@ struct Node {
 }
 
 struct LocalPlan {
+    nodes: Vec<Node>,
     closed: Vec<u32>,
     work: f64,
     unique_work: f64,
@@ -78,7 +79,45 @@ fn analyze(leaves: &[Leaf], plan: &partition::Plan) -> LocalPlan {
         uncut_macs: original.iter().sum(),
         largest_merge_macs: original.iter().copied().max().unwrap_or(0),
         peak: root.peak,
+        nodes,
     }
+}
+
+// A branch is visited once for every assignment closed above it, but its
+// result depends only on the bits with one endpoint inside the branch.
+fn retained_branch(
+    plan: &partition::Plan,
+    local: &LocalPlan,
+    budget: usize,
+) -> Option<(usize, u32, usize)> {
+    let n = local.nodes.len() - plan.merges.len();
+    let mut visits = vec![1u64; local.nodes.len()];
+    let mut best = None;
+    let mut largest_saving = 0.;
+    for (i, merge) in plan.merges.iter().enumerate().rev() {
+        let id = n + i;
+        let node = &local.nodes[id];
+        let calls = visits[id];
+        let child_calls = calls << local.closed[i].count_ones();
+        visits[merge.left] = child_calls;
+        visits[merge.right] = child_calls;
+        let rows = 1u64 << node.open.count_ones();
+        let Some(bytes) = usize::try_from(rows)
+            .ok()
+            .and_then(|n| node.bytes.checked_mul(n))
+        else {
+            continue;
+        };
+        if rows >= calls || bytes > budget.saturating_sub(local.peak) {
+            continue;
+        }
+        let saving = (calls - rows) as f64 * node.work - (bytes / 8) as f64;
+        if saving > largest_saving {
+            largest_saving = saving;
+            best = Some((id, node.open, bytes));
+        }
+    }
+    best
 }
 
 fn local_contract(mut leaves: Vec<Leaf>, plan: &partition::Plan, local: &LocalPlan) -> Complex64 {
@@ -97,9 +136,80 @@ fn early_sums_match_explicit_enumeration() {
         let plan = partition::search(&leaves, 1e7, 512).unwrap();
         assert!(!plan.cuts.is_empty());
         let local = analyze(&leaves, &plan);
+        let expected = enumerate(&network, address);
+        assert_eq!(local_contract(leaves.clone(), &plan, &local), expected);
+        for leaf in &mut leaves {
+            pack_rows(leaf, &plan.cuts);
+        }
+        // Force every internal branch, including branches with internal sums.
+        for id in leaves.len()..local.nodes.len() - 1 {
+            let value = evaluate::local_sum::with_cache(
+                &leaves,
+                &plan.merges,
+                &local.closed,
+                Some((id, local.nodes[id].open)),
+            );
+            assert_eq!(value, expected);
+        }
+    }
+}
+
+#[test]
+fn retained_rows_depend_only_on_cuts_crossing_the_branch() {
+    // Leaves 0 and 1 sum over c. Their result depends on a, while the
+    // outer loop supplies both b (bit 0) and a (bit 1).
+    let cuts = vec![1, 0];
+    let merges = [(0, 1), (5, 2), (3, 4), (6, 7)].map(|(left, right)| plan::Merge {
+        left,
+        right,
+        mask: 0,
+        axes: vec![],
+        cache: plan::Cache::None,
+    });
+    let plan = partition::Plan {
+        cuts,
+        merges: merges.into(),
+        work: 0.,
+        peak: 0,
+        workspace_bytes: 0,
+    };
+    let val = |re, im| Complex64::new(re, im);
+    for edit in [0., 0.625] {
+        let mut leaves = [vec![0, 2], vec![2], vec![1], vec![0], vec![1]]
+            .into_iter()
+            .enumerate()
+            .map(|(id, axes)| Leaf {
+                mask: 0,
+                values: (0..1 << axes.len())
+                    .map(|k| val((id + k + 1) as f64, k as f64 - edit))
+                    .collect(),
+                axes,
+            })
+            .collect::<Vec<_>>();
+        let mut expected = Complex64::ZERO;
+        for a in 0..2 {
+            for b in 0..2 {
+                for c in 0..2 {
+                    expected += leaves[0].values[2 * a + c]
+                        * leaves[1].values[c]
+                        * leaves[2].values[b]
+                        * leaves[3].values[a]
+                        * leaves[4].values[b];
+                }
+            }
+        }
+        let local = analyze(&leaves, &plan);
+        assert_eq!(retained_branch(&plan, &local, local.peak + 31), None);
         assert_eq!(
-            local_contract(leaves, &plan, &local),
-            enumerate(&network, address)
+            retained_branch(&plan, &local, local.peak + 32),
+            Some((5, 2, 32))
+        );
+        for leaf in &mut leaves {
+            pack_rows(leaf, &plan.cuts);
+        }
+        assert_eq!(
+            evaluate::local_sum::with_cache(&leaves, &plan.merges, &local.closed, Some((5, 2))),
+            expected
         );
     }
 }
@@ -124,6 +234,7 @@ fn independent_dots_close_their_cuts_before_multiplication() {
         merges: merges.into(),
         work: 0.,
         peak: 0,
+        workspace_bytes: 0,
     };
     let local = analyze(&leaves, &plan);
     assert_eq!(local.closed, [1, 2, 4, 0, 0]);
@@ -133,6 +244,81 @@ fn independent_dots_close_their_cuts_before_multiplication() {
         local_contract(leaves.into(), &plan, &local),
         Complex64::new(4., 4.).powu(3)
     );
+}
+
+#[test]
+#[ignore = "measure repeated branch work on a constructed tensor network"]
+fn retained_branch_timing_control() {
+    // Sum F(a,c) G(c) H(b) J(a,b) for one binary a, eight b bits and twelve c bits.
+    let c: Vec<_> = (9..21).collect();
+    let b: Vec<_> = (0..8).collect();
+    let a = [8];
+    let make = |axes: Vec<usize>, seed: usize| Leaf {
+        mask: 0,
+        values: (0..1 << axes.len())
+            .map(|i| {
+                Complex64::new(
+                    ((i * 17 + seed) % 73) as f64 - 36.,
+                    ((i * 11 + seed * 7) % 31) as f64 - 15.,
+                )
+            })
+            .collect(),
+        axes,
+    };
+    let mut leaves = vec![
+        make([a.as_slice(), &c].concat(), 1),
+        make(c, 2),
+        make(b.clone(), 3),
+        make([a.as_slice(), &b].concat(), 4),
+    ];
+    let expected: Complex64 = (0..2)
+        .map(|a| {
+            let inner: Complex64 = (0..4096)
+                .map(|c| leaves[0].values[a * 4096 + c] * leaves[1].values[c])
+                .sum();
+            let outer: Complex64 = (0..256)
+                .map(|b| leaves[2].values[b] * leaves[3].values[a * 256 + b])
+                .sum();
+            inner * outer
+        })
+        .sum();
+    let merges = [(0, 1), (4, 2), (5, 3)].map(|(left, right)| plan::Merge {
+        left,
+        right,
+        mask: 0,
+        axes: vec![],
+        cache: plan::Cache::None,
+    });
+    let plan = partition::Plan {
+        cuts: (0..9).collect(),
+        merges: merges.into(),
+        work: 0.,
+        peak: 0,
+        workspace_bytes: 0,
+    };
+    let local = analyze(&leaves, &plan);
+    let retained = retained_branch(&plan, &local, 1 << 20).unwrap();
+    assert_eq!(retained, (4, 1 << 8, 32));
+    for leaf in &mut leaves {
+        pack_rows(leaf, &plan.cuts);
+    }
+    for trial in 0..5 {
+        for cache in [trial % 2 == 0, trial % 2 != 0] {
+            let start = std::time::Instant::now();
+            let z = evaluate::local_sum::with_cache(
+                &leaves,
+                &plan.merges,
+                &local.closed,
+                cache.then_some((retained.0, retained.1)),
+            );
+            let elapsed = start.elapsed();
+            assert_eq!(z, expected);
+            eprintln!(
+                "control trial={trial} cache={cache} micros={}",
+                elapsed.as_micros()
+            );
+        }
+    }
 }
 
 #[test]
@@ -158,6 +344,8 @@ fn sycamore_local_cut_sums() {
         )
         .unwrap();
         let local = analyze(&leaves, &plan);
+        let retained = retained_branch(&plan, &local, 64 << 20);
+        eprintln!("retained_branch={retained:?}");
         let internal = plan.cuts.len() - local.closed.last().unwrap().count_ones() as usize;
         eprintln!(
             "depth={depth} cuts={} internal={internal} global={:.4e} local={:.4e} \
@@ -182,6 +370,17 @@ fn sycamore_local_cut_sums() {
             assert!(local.peak <= 64 << 20);
             let z = if std::env::var_os("QUANTSIM_GLOBAL_SUM").is_some() {
                 contract(leaves, plan)
+            } else if std::env::var_os("QUANTSIM_LOCAL_CACHE").is_some() {
+                let mut leaves = leaves;
+                for leaf in &mut leaves {
+                    pack_rows(leaf, &plan.cuts);
+                }
+                evaluate::local_sum::with_cache(
+                    &leaves,
+                    &plan.merges,
+                    &local.closed,
+                    retained.map(|(id, mask, _)| (id, mask)),
+                )
             } else {
                 local_contract(leaves, &plan, &local)
             } * factor;

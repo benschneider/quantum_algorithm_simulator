@@ -70,7 +70,7 @@ fn step_and_edit_a_bell_pair_while_inspecting_its_cut() {
     let initial = frame(&mut app, &ctx, vec![]);
     let inspect = label(&initial, "Entanglement cut");
     let input = click(&mut app, &ctx, inspect, PointerButton::Primary);
-    for text in ["Gate bound", "Dense state", "≤ 1", "Read step 0"] {
+    for text in ["Gate bound", "Simulated state", "≤ 1", "Read step 0"] {
         label(&input, text);
     }
 

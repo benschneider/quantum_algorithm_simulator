@@ -1,5 +1,6 @@
 //! Amplitude-only planning. A terminal basis permutation moves an output
 //! address to exactly one input address, without changing its complex phase.
+use super::phase_echo::PhaseEchoPlan;
 use super::{
     blocks, cut_rank, cut_tree, fourier_window, predicate, Circuit, CliffordDiagonalState,
     CompactMethod, CompactPlan, CompactState, Gate, ValidationError,
@@ -60,7 +61,12 @@ impl TerminalBasisRemap {
     }
 }
 
+use crate::core::stabilizer::NearClifford;
+
 enum AmplitudeSource {
+    NearClifford(NearClifford),
+    PhaseEcho(PhaseEchoPlan),
+    FixedCharge(blocks::charge::ChargeState),
     Clifford(CliffordDiagonalState),
     Product(crate::product_state::ProductState),
     Paired(crate::core::paired_site::PairedSiteState),
@@ -94,6 +100,12 @@ pub enum AmplitudeBatchMethod {
     CutRankTree,
     /// An exact Walsh transform on the free variables of a projected graph phase.
     GraphPhaseWalsh,
+    /// A local diagonal expanded in Pauli strings through verified inverse Clifford layers.
+    CliffordPhaseEcho,
+    /// Physical Clifford tableau with a bounded sum of Pauli insertions.
+    NearClifford,
+    /// Number-conserving evolution joined to independent suffix factors.
+    FixedCharge,
     /// Signed paths through reversible gates between wire-local Hadamards.
     BooleanPaths,
     /// Indexed Fourier transfer using sparse inputs or a short periodic diagonal.
@@ -127,6 +139,17 @@ impl AmplitudeBatch {
 }
 
 impl AmplitudeReadout {
+    /// Route backing this prepared amplitude view.
+    pub fn method(&self) -> AmplitudeBatchMethod {
+        match self.source {
+            AmplitudeSource::NearClifford(_) => AmplitudeBatchMethod::NearClifford,
+            AmplitudeSource::FixedCharge(_) => AmplitudeBatchMethod::FixedCharge,
+            AmplitudeSource::PhaseEcho(_) => AmplitudeBatchMethod::CliffordPhaseEcho,
+            AmplitudeSource::Dense(_) => AmplitudeBatchMethod::Dense,
+            _ => AmplitudeBatchMethod::Compact,
+        }
+    }
+
     /// Number of original timesteps evolved by the solver.
     pub fn source_depth(&self) -> usize {
         self.remap.source_depth()
@@ -141,6 +164,11 @@ impl AmplitudeReadout {
     pub fn amplitude_wide(&self, address: &BasisIndex) -> Option<Complex64> {
         let source = self.remap.map_address(address)?;
         match &self.source {
+            AmplitudeSource::NearClifford(s) => Some(s.scaled(&source).to_complex64()),
+            AmplitudeSource::FixedCharge(s) => {
+                Some(s.amplitude(u128::try_from(source.as_ref()).ok()?))
+            }
+            AmplitudeSource::PhaseEcho(s) => Some(s.amplitude(&source)),
             AmplitudeSource::Clifford(s) => s.amplitude_wide(&source),
             AmplitudeSource::Product(s) => s.amplitude_wide(&source),
             AmplitudeSource::Paired(s) => s.amplitude_wide(&source),
@@ -158,6 +186,27 @@ impl AmplitudeReadout {
     }
 
     fn batch_values(&self, addresses: &[BasisIndex]) -> Result<Vec<Complex64>, usize> {
+        if let AmplitudeSource::PhaseEcho(plan) = &self.source {
+            if let Some(i) = addresses
+                .iter()
+                .position(|a| a.bits() > self.remap.wires as u64)
+            {
+                return Err(i);
+            }
+            if self.remap.inverse.is_empty() {
+                return Ok(plan.amplitudes(addresses));
+            }
+            let mut values = Vec::with_capacity(addresses.len());
+            for window in addresses.chunks(crate::core::paired_site::PairedSiteState::BATCH_WINDOW)
+            {
+                let mapped: Vec<_> = window
+                    .iter()
+                    .map(|a| self.remap.source_index(a).expect("validated address"))
+                    .collect();
+                values.extend(plan.amplitudes(&mapped));
+            }
+            return Ok(values);
+        }
         if let AmplitudeSource::Paired(state) = &self.source {
             if addresses.len() > 1 && state.has_general_basis_readout() {
                 // Bound the number of remapped indices and branch rows live at once.
@@ -202,6 +251,11 @@ impl AmplitudeReadout {
     pub fn scaled_amplitude_wide(&self, address: &BasisIndex) -> Option<ScaledAmplitude> {
         let source = self.remap.map_address(address)?;
         match &self.source {
+            AmplitudeSource::NearClifford(s) => Some(s.scaled(&source)),
+            AmplitudeSource::FixedCharge(s) => Some(ScaledAmplitude::from_complex(
+                s.amplitude(u128::try_from(source.as_ref()).ok()?),
+            )),
+            AmplitudeSource::PhaseEcho(s) => Some(s.scaled_amplitude(&source)),
             AmplitudeSource::Clifford(s) => s.scaled_amplitude_wide(&source),
             AmplitudeSource::Product(s) => s.scaled_amplitude_wide(&source),
             AmplitudeSource::Grouped(s) => s.scaled_amplitude_wide(&source),
@@ -302,18 +356,65 @@ impl Circuit {
         }
     }
 
-    /// Prepare repeated indexed amplitude lookups, selecting a solver *after*
-    /// removing terminal basis permutations. Product preparations use the
-    /// automatic compact solver; explicit input vectors or matrix overrides use
-    /// dense evolution. Use the original circuit for sampling and snapshots.
+    // Try the authored prefix first because a peeled permutation can itself be
+    // part of the inverse Clifford. Otherwise an echo can end before the suffix.
+    fn plan_phase_echo_readout(
+        &self,
+        requested_depth: usize,
+        remap: &mut TerminalBasisRemap,
+        compact: &Result<CompactPlan<'_>, ValidationError>,
+        expected_queries: usize,
+    ) -> Option<PhaseEchoPlan> {
+        if !matches!(
+            compact.as_ref().map(|p| p.method()),
+            Ok(CompactMethod::Grouped | CompactMethod::ProductOrGrouped)
+        ) {
+            return None;
+        }
+        let end = requested_depth.min(self.steps.len());
+        if let Some(plan) = PhaseEchoPlan::compile(self, end, expected_queries) {
+            remap.depth = end;
+            remap.inverse.clear();
+            return Some(plan);
+        }
+        if remap.depth < end {
+            return PhaseEchoPlan::compile(self, remap.depth, expected_queries);
+        }
+        None
+    }
+
+    fn fixed_charge_source(
+        &self,
+        plan: &Result<CompactPlan<'_>, ValidationError>,
+        queries: usize,
+    ) -> Option<AmplitudeSource> {
+        let plan = plan.as_ref().ok()?;
+        if plan.method() != CompactMethod::Grouped {
+            return None;
+        }
+        blocks::charge::ChargeState::build(self, plan.depth, queries)
+            .map(AmplitudeSource::FixedCharge)
+    }
+
+    /// Prepare a reusable view for indexed physical amplitudes. The view owns
+    /// the selected prefix plan and can answer later requests in any order.
     pub fn prepare_amplitude_prefix(
         &self,
         depth: usize,
     ) -> Result<AmplitudeReadout, ValidationError> {
         let mut remap = self.terminal_basis_remap(depth)?;
         self.retain_fourier_swaps(depth, &mut remap);
-        let plan = self.plan_compact_prefix(remap.source_depth());
-        self.prepare_amplitude_source(remap, plan)
+        let plan = self.plan_before_strips(remap.source_depth());
+        if let Some(echo) = self.plan_phase_echo_readout(depth, &mut remap, &plan, 1) {
+            return Ok(AmplitudeReadout {
+                remap,
+                source: AmplitudeSource::PhaseEcho(echo),
+            });
+        }
+        if let Some(source) = self.fixed_charge_source(&plan, 1) {
+            return Ok(AmplitudeReadout { remap, source });
+        }
+        self.prepare_amplitude_source(remap, plan.map(CompactPlan::consider_strips))
     }
 
     /// Return physical complex amplitudes at the requested column. For a known
@@ -359,6 +460,25 @@ impl Circuit {
             }
         }
         let plan = self.plan_before_strips(depth);
+        if let Some(echo) =
+            self.plan_phase_echo_readout(requested_depth, &mut remap, &plan, addresses.len())
+        {
+            let view = AmplitudeReadout {
+                remap,
+                source: AmplitudeSource::PhaseEcho(echo),
+            };
+            return Ok(AmplitudeBatch::new(
+                view.method(),
+                view.batch_values(addresses).map_err(query_error)?,
+            ));
+        }
+        if let Some(source) = self.fixed_charge_source(&plan, addresses.len()) {
+            let view = AmplitudeReadout { remap, source };
+            return Ok(AmplitudeBatch::new(
+                view.method(),
+                view.batch_values(addresses).map_err(query_error)?,
+            ));
+        }
         if matches!(
             plan.as_ref().map(|p| p.method()),
             Ok(CompactMethod::Grouped | CompactMethod::ProductOrGrouped)
@@ -413,12 +533,9 @@ impl Circuit {
                 return Ok(batch);
             }
         }
-        let readout = self.prepare_amplitude_source(remap, plan.map(CompactPlan::consider_strips))?;
-        let method = if matches!(readout.source, AmplitudeSource::Dense(_)) {
-            AmplitudeBatchMethod::Dense
-        } else {
-            AmplitudeBatchMethod::Compact
-        };
+        let readout =
+            self.prepare_amplitude_source(remap, plan.map(CompactPlan::consider_strips))?;
+        let method = readout.method();
         let amplitudes = readout.batch_values(addresses).map_err(query_error)?;
         Ok(AmplitudeBatch { method, amplitudes })
     }
@@ -436,13 +553,26 @@ impl Circuit {
             Ok(plan) if plan.method() == CompactMethod::Stabilizer => {
                 AmplitudeSource::Clifford(CliffordDiagonalState::from_clifford(self, depth)?)
             }
-            Ok(plan) => match plan.execute()? {
-                CompactState::CliffordDiagonal(s) => AmplitudeSource::Clifford(s),
-                CompactState::Product(s) => AmplitudeSource::Product(s),
-                CompactState::PairedSite(s) => AmplitudeSource::Paired(s),
-                CompactState::Grouped(s) => AmplitudeSource::Grouped(s),
-                CompactState::Stabilizer(_) => unreachable!("Clifford plan handled above"),
-            },
+            Ok(plan) => {
+                if matches!(
+                    plan.method(),
+                    CompactMethod::Grouped | CompactMethod::ProductOrGrouped
+                ) {
+                    if let Some(state) = NearClifford::candidate(self, depth) {
+                        return Ok(AmplitudeReadout {
+                            remap,
+                            source: AmplitudeSource::NearClifford(state),
+                        });
+                    }
+                }
+                match plan.execute()? {
+                    CompactState::CliffordDiagonal(s) => AmplitudeSource::Clifford(s),
+                    CompactState::Product(s) => AmplitudeSource::Product(s),
+                    CompactState::PairedSite(s) => AmplitudeSource::Paired(s),
+                    CompactState::Grouped(s) => AmplitudeSource::Grouped(s),
+                    CompactState::Stabilizer(_) => unreachable!("Clifford plan handled above"),
+                }
+            }
             Err(_)
                 if self.initial_state.is_some()
                     || self.steps[..depth]
@@ -469,6 +599,48 @@ mod tests {
 
     fn op(gate: Gate, wires: &[u32]) -> Operation {
         Operation::new(gate, wires.to_vec(), vec![])
+    }
+
+    #[test]
+    fn prepared_echo_reuses_prefix_and_maps_appended_permutations_once() {
+        let mut c = Circuit::new(8);
+        let hs: Vec<_> = (0..8).map(|q| op(Gate::H, &[q])).collect();
+        let links = vec![op(Gate::CX, &[0, 4]), op(Gate::CZ, &[3, 6])];
+        c.steps = vec![
+            hs.clone(),
+            links.clone(),
+            vec![Operation::new(Gate::CCZPow, vec![4, 5, 6], vec![0.375])],
+            links,
+            hs,
+            vec![op(Gate::X, &[7]), op(Gate::SWAP, &[4, 2])],
+        ];
+        let depth = c.steps.len();
+        let expected = c.run(&Default::default()).final_state_vector.unwrap();
+        let view = c.prepare_amplitude_prefix(depth).unwrap();
+        assert_eq!(view.method(), AmplitudeBatchMethod::CliffordPhaseEcho);
+        assert_eq!(view.source_depth(), depth - 1);
+        let mut keys: Vec<_> = (0..256u32).rev().map(BasisIndex::from).collect();
+        keys.extend_from_within(24..35);
+        let once = c.amplitudes_prefix(depth, &keys).unwrap();
+        assert_eq!(once.method(), view.method());
+        assert_eq!(view.amplitudes_wide(&keys).unwrap(), once.amplitudes());
+        c.steps.clear();
+        for page in keys.chunks(17) {
+            let batch = view.amplitudes_wide(page).unwrap();
+            for (key, z) in page.iter().zip(batch) {
+                let idx = usize::try_from(key).unwrap();
+                assert_eq!(view.amplitude(idx as u128), Some(z));
+                assert!(
+                    (view.scaled_amplitude_wide(key).unwrap().to_complex64() - z).norm() < 1e-13
+                );
+                assert!(
+                    (Complex64::new(expected[idx].re.into(), expected[idx].im.into()) - z).norm()
+                        < 1e-6
+                );
+            }
+        }
+        assert!(view.amplitudes_wide(&[BasisIndex::from(256u32)]).is_none());
+        assert!(view.amplitudes_wide(&[]).unwrap().is_empty());
     }
 
     #[test]

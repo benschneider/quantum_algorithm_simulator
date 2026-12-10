@@ -1,0 +1,12 @@
+# Local timing drivers and generated measurements.
+/audit_benchmark.rs
+/audit_benchmark/heap.rs
+/cyclotomic_dictionary.rs
+/cyclotomic_dictionary/
+/cut_spectrum_readout.rs
+/paired_site_benchmark.rs
+/paired_site_lookup.rs
+/sparse_gate_hash.rs
+/sparse_gate_load.rs
+/sycamore_mps/*.csv
+/sycamore_mps/*.png

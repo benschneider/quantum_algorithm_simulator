@@ -1,8 +1,11 @@
 //! Local binary tensors for a known batch of output addresses.
+pub(super) mod charge;
 mod evaluate;
 #[cfg(test)]
 mod native_query_bench;
 mod network;
+mod response;
+pub use response::LocalAmplitudeResponse;
 mod pin;
 mod plan;
 mod sliced;
@@ -23,7 +26,7 @@ struct Leaf {
 
 impl Leaf {
     /// Rows are ordered by the selected address bits, least significant first.
-    fn row(&self, address: u128) -> &[Complex64] {
+    fn row_range(&self, address: u128) -> std::ops::Range<usize> {
         let len = 1 << self.axes.len();
         let mut mask = self.mask;
         let mut row = usize::from(address & mask != 0);
@@ -39,7 +42,11 @@ impl Leaf {
                 bit <<= 1;
             }
         }
-        &self.values[row * len..(row + 1) * len]
+        row * len..(row + 1) * len
+    }
+
+    fn row(&self, address: u128) -> &[Complex64] {
+        &self.values[self.row_range(address)]
     }
 }
 
@@ -64,6 +71,12 @@ pub(super) fn try_batch(
     let budget_ns = 1.15 * estimated_factor_visits(circuit, depth);
     if budget_ns < 1_000_000.0 {
         return None;
+    }
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    if let ([address], Some(rule)) = (addresses, std::env::var_os("QUANTSIM_PROJECT_FIRST")) {
+        return native_query_bench::project_first(
+            circuit, depth, leaves, *address, budget_ns, &rule,
+        );
     }
     if addresses.len() > 1 {
         let checks = support::checks(circuit, depth);
@@ -115,10 +128,27 @@ fn contract_batch(
     addresses: &[u128],
     budget_ns: f64,
 ) -> Option<Vec<Complex64>> {
+    contract_after(circuit, depth, leaves, addresses, budget_ns, 0.)
+}
+
+fn contract_after(
+    circuit: &Circuit,
+    depth: usize,
+    leaves: Vec<Leaf>,
+    addresses: &[u128],
+    budget_ns: f64,
+    previous_search_ns: f64,
+) -> Option<Vec<Complex64>> {
+    let pass = plan::Pass::Original {
+        spent_ns: previous_search_ns,
+    };
     let (spent_ns, original_had_order) =
-        match plan::search(&leaves, addresses, budget_ns, plan::Pass::Original) {
-            Ok((merges, peak)) => {
-                return Some(evaluate::evaluate(&leaves, &merges, addresses, peak))
+        match plan::search_priced(&leaves, addresses, budget_ns, pass) {
+            Ok((merges, peak, work_ns)) => {
+                if let Some(values) = try_fixed_outputs(&leaves, addresses, work_ns) {
+                    return Some(values);
+                }
+                return Some(evaluate::evaluate(&leaves, &merges, addresses, peak));
             }
             Err(plan::Decline::Structure) => return None,
             Err(plan::Decline::Cost { spent_ns }) => (spent_ns, true),
@@ -157,23 +187,53 @@ fn contract_batch(
     Some(values)
 }
 
+// Compete against the cost of the actual unsliced order. Even after folding
+// constants a poor tree may repeat a large tensor for every varying address.
+fn try_fixed_outputs(
+    leaves: &[Leaf],
+    addresses: &[u128],
+    original_ns: f64,
+) -> Option<Vec<Complex64>> {
+    let setup_ns = plan::estimated_order_ns(leaves.len());
+    let pass = plan::Pass::Bounded { spent_ns: setup_ns };
+    if addresses.len() < 2 || setup_ns >= 0.04 * original_ns {
+        return None;
+    }
+    let reduced = sliced::fixed_batch(leaves, addresses)?;
+    let (merges, peak) = plan::search(&reduced, addresses, original_ns - setup_ns, pass).ok()?;
+    Some(evaluate::evaluate(&reduced, &merges, addresses, peak))
+}
+
 fn pinned(
     mut leaves: Vec<Leaf>,
     addresses: &[u128],
     budget_ns: f64,
     spent_ns: f64,
 ) -> Option<Vec<Complex64>> {
-    if spent_ns >= 0.04 * budget_ns || pin::simplify(&mut leaves) == 0 {
+    if spent_ns >= 0.04 * budget_ns {
         return None;
     }
-    let (merges, peak) = plan::search(
-        &leaves,
-        addresses,
-        budget_ns,
-        plan::Pass::Pinned { spent_ns },
-    )
-    .ok()?;
-    Some(evaluate::evaluate(&leaves, &merges, addresses, peak))
+    let _spent = if pin::simplify(&mut leaves) == 0 {
+        spent_ns
+    } else {
+        match plan::search(
+            &leaves,
+            addresses,
+            budget_ns,
+            plan::Pass::Bounded { spent_ns },
+        ) {
+            Ok((merges, peak)) => {
+                return Some(evaluate::evaluate(&leaves, &merges, addresses, peak))
+            }
+            Err(plan::Decline::Cost { spent_ns } | plan::Decline::NoOrder { spent_ns }) => spent_ns,
+            Err(plan::Decline::Structure) => return None,
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    if let [address] = addresses {
+        return sliced::try_projected_order(leaves, *address, budget_ns, _spent);
+    }
+    None
 }
 
 #[cfg(test)]

@@ -18,6 +18,10 @@ impl Block {
                 Complex64::new(v.re as f64, v.im as f64)
             })
         });
+        Self::from_rows(rows)
+    }
+
+    fn from_rows(rows: [[Complex64; 2]; 2]) -> Self {
         let [[p, q], [r, s]] = rows;
         if q == Complex64::ZERO && r == Complex64::ZERO {
             if p == Complex64::ONE && s == Complex64::ONE {
@@ -104,12 +108,50 @@ impl Factor {
     ) -> Option<f64> {
         let delta = direction(matrix)?;
         let size = matrix.nrows();
+        self.apply_pair_blocks(op, size, delta, input_norm, tiles, |lo, hi| {
+            Block::new(matrix, lo, hi)
+        })
+    }
+
+    pub(super) fn apply_power_pairs(
+        &mut self,
+        op: &Operation,
+        exponent: f64,
+        input_norm: f64,
+        tiles: &mut dense::GateTiles,
+    ) -> Option<f64> {
+        let matrix = crate::core::gates::pauli_power_matrix(&op.id, exponent);
+        let active = Block::from_rows([0, 1].map(|r| [0, 1].map(|c| matrix[(r, c)])));
+        // The smaller physical wire is the more significant matrix bit.
+        let (size, target_bit) = match op.qubits.as_slice() {
+            [_] => (2, 1),
+            [control, target] => (4, 1 << usize::from(target < control)),
+            _ => return None,
+        };
+        self.apply_pair_blocks(op, size, target_bit, input_norm, tiles, |low, _| {
+            if size == 2 || low != 0 {
+                active
+            } else {
+                Block::Identity
+            }
+        })
+    }
+
+    fn apply_pair_blocks(
+        &mut self,
+        op: &Operation,
+        size: usize,
+        delta: usize,
+        input_norm: f64,
+        tiles: &mut dense::GateTiles,
+        block: impl Fn(usize, usize) -> Block,
+    ) -> Option<f64> {
         if op.qubits.len() != size.trailing_zeros() as usize {
             return None;
         }
         if size == 2 {
             let stride = 1 << self.local_bit(op.qubits[0]);
-            let pair = Block::new(matrix, 0, 1);
+            let pair = block(0, 1);
             let FactorState::Group(values) = &mut self.state else {
                 return None;
             };
@@ -143,10 +185,10 @@ impl Factor {
         // Inserting the target bit maps each selector value back to
         // the registry address in the low physical half.
         let m = 1 << bit;
-        let mut blocks = [Block::new(matrix, 0, delta); 4];
-        for (index, block) in blocks[..size / 2].iter_mut().enumerate().skip(1) {
+        let mut blocks = [block(0, delta); 4];
+        for (index, slot) in blocks[..size / 2].iter_mut().enumerate().skip(1) {
             let low = (index & (m - 1)) | ((index & !(m - 1)) << 1);
-            *block = Block::new(matrix, low, low ^ delta);
+            *slot = block(low, low ^ delta);
         }
         let FactorState::Group(values) = &mut self.state else {
             return None;
@@ -377,7 +419,9 @@ mod tests {
             let mut reference = EvolutionScratch::default();
             let rot = || Operation::new(Gate::XPow, vec![3], vec![0.37]);
             for (i, op) in [
-                rot(),
+                // The f32 registry coefficients produce a nonunit divisor,
+                // ensuring the following relabel and no-ops must preserve it.
+                Operation::new(Gate::Rx, vec![3], vec![0.37]),
                 Operation::new(Gate::SWAP, vec![0, 16], vec![]),
                 Operation::new(Gate::CXPow, vec![1, 2], vec![0.]),
                 Operation::new(Gate::CX, vec![17, 2], vec![]),

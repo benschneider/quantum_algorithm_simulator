@@ -6,6 +6,81 @@ use crate::{
 };
 use std::time::Instant;
 
+/// Compare early projection and the incumbent on the same public single-address lookup.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn project_first(
+    circuit: &Circuit,
+    depth: usize,
+    leaves: Vec<super::Leaf>,
+    address: u128,
+    budget: f64,
+    rule: &std::ffi::OsStr,
+) -> Option<Vec<super::Complex64>> {
+    use super::{contract_batch, network, plan, sliced, Complex64};
+    let addresses = [address];
+    let setup = plan::estimated_order_ns(leaves.len());
+    let reserve = rule == "reserve";
+    // Two preprocessing passes and the original twelve orders, priced at
+    // the larger network size before folding any fixed output tensors.
+    let comparable = budget <= 20e9 && 14.0 * setup <= 0.04 * budget;
+    if rule == "charged" || rule == "shared" || rule == "memo" {
+        // Leave room for the ordinary twelve trials even after both setup
+        // passes and four projected orders. All charges use pre-fold sizes.
+        if !comparable || 18.0 * setup > 0.04 * budget {
+            return contract_batch(circuit, depth, leaves, &addresses, budget);
+        }
+        let boundary =
+            network::peel(circuit, depth, &addresses).filter(|b| b.leaves.len() < leaves.len());
+        let (candidate, output, factor) = boundary.map_or_else(
+            || (leaves.clone(), address, Complex64::ONE),
+            |b| (b.leaves, b.addresses[0], b.factors[0]),
+        );
+        let reserve = (rule != "charged").then_some(12.0 * setup);
+        return match sliced::probe_fixed(candidate, output, budget, setup, reserve, rule == "memo")
+        {
+            Ok(mut values) => {
+                values[0] *= factor;
+                Some(values)
+            }
+            Err(spent) => {
+                let allowed_work = if reserve.is_some() {
+                    budget
+                } else {
+                    budget - spent
+                };
+                super::contract_after(circuit, depth, leaves, &addresses, allowed_work, spent)
+            }
+        };
+    }
+    let trial = if reserve { 0.25 * budget } else { budget };
+    if rule != "1" && (!comparable || (reserve && 3.0 * setup > 0.04 * trial)) {
+        return contract_batch(circuit, depth, leaves, &addresses, budget);
+    }
+    assert!(reserve || rule == "budgeted" || rule == "1");
+    if setup >= 0.04 * trial.min(20e9) {
+        return None;
+    }
+    let boundary =
+        network::peel(circuit, depth, &addresses).filter(|b| b.leaves.len() < leaves.len());
+    let evaluate = |leaves, output, factor| {
+        let mut values = sliced::try_projected_order(leaves, output, trial, setup)?;
+        values[0] *= factor;
+        Some(values)
+    };
+    if !reserve {
+        let (leaves, output, factor) = boundary.map_or((leaves, address, Complex64::ONE), |b| {
+            (b.leaves, b.addresses[0], b.factors[0])
+        });
+        return evaluate(leaves, output, factor);
+    }
+    let (candidate, output, factor) = boundary.map_or_else(
+        || (leaves.clone(), address, Complex64::ONE),
+        |b| (b.leaves, b.addresses[0], b.factors[0]),
+    );
+    evaluate(candidate, output, factor)
+        .or_else(|| contract_batch(circuit, depth, leaves, &addresses, budget - trial))
+}
+
 pub(super) fn ring(n: usize) -> Circuit {
     let mut circuit = Circuit::new(n);
     for round in 0..4 {

@@ -27,8 +27,8 @@ pub use readout::{
 mod span;
 mod temporal;
 mod weighted;
-pub use weighted::{LocalTransition, NumberProjectedPlan, WeightedResponsePlan};
 use frame::{Bits, Frame};
+pub use weighted::{LocalTransition, NumberProjectedPlan, WeightedResponsePlan};
 type Result<T> = std::result::Result<T, &'static str>;
 const LIMIT: &str = "Pauli response exceeds planning budget";
 const MAX_FREE: usize = 16;
@@ -36,7 +36,7 @@ const MAX_VISITS: usize = 1 << 22;
 const WORDS: usize = 8;
 const MAX_LABELS: usize = 64 * WORDS;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Gate {
     H(usize),
     S(usize),
@@ -53,6 +53,50 @@ pub enum Gate {
         slot: usize,
         scale: f64,
     },
+}
+
+/// Pull back each local Z through the Clifford circuit, in normal order i^p X^x Z^z.
+pub(super) fn pull_back_z(
+    n: usize,
+    gates: &[Gate],
+    wires: &[usize],
+) -> Option<Vec<(crate::BasisIndex, crate::BasisIndex, usize)>> {
+    let rows: Vec<_> = wires.iter().map(|&wire| vec![wire]).collect();
+    let frame = Frame::parities(n, 0, gates, &rows).ok()?;
+    Some(generator_masks(&frame, wires.len()))
+}
+
+/// Move marked Pauli insertions to the output of a Clifford circuit. The caller
+/// supplies the adjoint timeline; the backward scan visits insertions in their
+/// original order, including ones commuting with all earlier insertions.
+pub(super) fn output_paulis(
+    n: usize,
+    adjoint: &[Gate],
+    count: usize,
+) -> Option<Vec<(crate::BasisIndex, crate::BasisIndex, usize)>> {
+    let frame = Frame::generators(n, count, adjoint).ok()?;
+    Some(generator_masks(&frame, count))
+}
+
+fn generator_masks(
+    frame: &Frame,
+    count: usize,
+) -> Vec<(crate::BasisIndex, crate::BasisIndex, usize)> {
+    let mut paulis = Vec::with_capacity(count);
+    for label in 1..=count {
+        let mut x = crate::BasisIndex::ZERO;
+        let mut z = crate::BasisIndex::ZERO;
+        for (q, (flip, sign)) in frame.flips().iter().zip(frame.signs()).enumerate() {
+            if flip.has(label) {
+                x.set_bit(q as u64, true);
+            }
+            if sign.has(label) {
+                z.set_bit(q as u64, true);
+            }
+        }
+        paulis.push((x, z, frame.phase(label)));
+    }
+    paulis
 }
 
 /// Dimensions of the binary system before checking anticommutation on each path.

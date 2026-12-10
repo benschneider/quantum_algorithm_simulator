@@ -1,4 +1,4 @@
-//! Native decision-diagram experiment; see docs/benchmarks for measurements.
+//! Compare a decision diagram with dense evolution on the same circuit.
 //! run CASE SIZE {dense|qdd}, trace CASE SIZE, or check CASE SIZE.
 #[path = "sycamore_mps/dense.rs"]
 mod dense;

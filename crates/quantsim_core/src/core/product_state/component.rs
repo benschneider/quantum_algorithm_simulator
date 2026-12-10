@@ -53,8 +53,9 @@ impl<'a> ProductComponent<'a> {
         })
     }
 
-    /// Major live numerical buffers: both complex amplitudes and the eigenstate
-    /// flag per wire, plus a temporary 2x2 complex-f32 gate matrix.
+    /// Major heap buffers: both complex amplitudes and the eigenstate flag per
+    /// wire, plus space for a registry gate's temporary 2x2 complex-f32 matrix.
+    /// X and Y powers use fixed-size coefficients on the stack.
     pub fn workspace_bytes(&self) -> u64 {
         std::mem::size_of::<Wire>() as u64 * self.wires.len() as u64
             + std::mem::size_of::<[num_complex::Complex32; 4]>() as u64

@@ -8,6 +8,9 @@ pub(super) mod local_sum;
 #[cfg(not(target_arch = "wasm32"))]
 mod queries;
 
+#[cfg(all(target_os = "macos", feature = "accelerate-gemm"))]
+mod accelerate;
+
 use matrixmultiply::{zgemm, CGemmOption};
 use nalgebra::DMatrixViewMut;
 use num_complex::Complex64;
@@ -29,6 +32,17 @@ struct MatrixLayout {
     permutation_deltas: Vec<usize>,
 }
 
+// false denotes row-major and true a strided transpose. Both borrow the input.
+fn borrowed_matrix(axes: &[usize], rows: &[usize], cols: &[usize]) -> Option<bool> {
+    if axes.iter().eq(rows.iter().chain(cols)) {
+        Some(false)
+    } else if axes.iter().eq(cols.iter().chain(rows)) {
+        Some(true)
+    } else {
+        None
+    }
+}
+
 impl MatrixLayout {
     fn new(axes: &[usize], row_axes: &[usize], col_axes: &[usize]) -> Self {
         let (rows, cols) = (1 << row_axes.len(), 1 << col_axes.len());
@@ -39,12 +53,11 @@ impl MatrixLayout {
             col_stride: 1,
             permutation_deltas: Vec::new(),
         };
-        if axes.iter().eq(row_axes.iter().chain(col_axes)) {
-            return layout;
-        }
-        if axes.iter().eq(col_axes.iter().chain(row_axes)) {
-            layout.row_stride = 1;
-            layout.col_stride = rows;
+        if let Some(transpose) = borrowed_matrix(axes, row_axes, col_axes) {
+            if transpose {
+                layout.row_stride = 1;
+                layout.col_stride = rows;
+            }
             return layout;
         }
 
@@ -64,66 +77,164 @@ impl MatrixLayout {
         if self.permutation_deltas.is_empty() {
             return Cow::Borrowed(data);
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        if data.len() >= 2 * PACK_ENTRIES_PER_TASK && _workers > 1 {
-            use rayon::prelude::*;
-            let mut packed = vec![Complex64::ZERO; data.len()];
-            let grain = data.len().div_ceil(_workers).max(PACK_ENTRIES_PER_TASK);
-            packed
-                .par_chunks_mut(grain)
-                .enumerate()
-                .for_each(|(i, chunk)| {
-                    let start = i * grain;
-                    // Each delta is the XOR of all mapped bits through its
-                    // position. Gray coding recovers the mapped starting index.
-                    let mut flips = start ^ (start >> 1);
-                    let mut source = 0;
-                    while flips != 0 {
-                        source ^= self.permutation_deltas[flips.trailing_zeros() as usize];
-                        flips &= flips - 1;
-                    }
-                    chunk[0] = data[source];
-                    for (next, slot) in (start + 1..).zip(&mut chunk[1..]) {
-                        source ^= self.permutation_deltas[next.trailing_zeros() as usize];
-                        *slot = data[source];
-                    }
-                });
-            return Cow::Owned(packed);
-        }
-        let mut packed = Vec::with_capacity(data.len());
-        let mut source = 0;
-        packed.push(data[source]);
-        for next in 1..data.len() {
-            source ^= self.permutation_deltas[next.trailing_zeros() as usize];
-            packed.push(data[source]);
-        }
-        Cow::Owned(packed)
+        Cow::Owned(pack(data, &self.permutation_deltas, _workers))
     }
+}
+
+pub(super) fn pack(data: &[Complex64], deltas: &[usize], _workers: usize) -> Vec<Complex64> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if data.len() >= 2 * PACK_ENTRIES_PER_TASK && _workers > 1 {
+        use rayon::prelude::*;
+        let mut packed = vec![Complex64::ZERO; data.len()];
+        let grain = data.len().div_ceil(_workers).max(PACK_ENTRIES_PER_TASK);
+        packed
+            .par_chunks_mut(grain)
+            .enumerate()
+            .for_each(|(i, chunk)| {
+                let start = i * grain;
+                // Each delta is the XOR of all mapped bits through its
+                // position. Gray coding recovers the mapped starting index.
+                let mut flips = start ^ (start >> 1);
+                let mut source = 0;
+                while flips != 0 {
+                    source ^= deltas[flips.trailing_zeros() as usize];
+                    flips &= flips - 1;
+                }
+                chunk[0] = data[source];
+                for (next, slot) in (start + 1..).zip(&mut chunk[1..]) {
+                    source ^= deltas[next.trailing_zeros() as usize];
+                    *slot = data[source];
+                }
+            });
+        return packed;
+    }
+    let mut packed = Vec::with_capacity(data.len());
+    let mut source = 0;
+    // If low axes stayed in place, each permuted block is contiguous in both
+    // tensors. Incrementing the block index leaves those low bits unchanged.
+    let fixed = deltas
+        .iter()
+        .enumerate()
+        .take_while(|&(bit, &delta)| delta == (2usize << bit) - 1)
+        .count();
+    let block = 1usize << fixed;
+    if block >= 8 {
+        packed.extend_from_slice(&data[..block]);
+        for next in 1..data.len() / block {
+            source ^= deltas[fixed + next.trailing_zeros() as usize] ^ (block - 1);
+            packed.extend_from_slice(&data[source..source + block]);
+        }
+        return packed;
+    }
+    packed.push(data[source]);
+    for next in 1..data.len() {
+        source ^= deltas[next.trailing_zeros() as usize];
+        packed.push(data[source]);
+    }
+    packed
+}
+
+// Measure one representative complex matrix product and one axis permutation.
+// No circuit timings participate in these two coefficients.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) fn calibration() -> (f64, f64) {
+    let workers = rayon::current_num_threads();
+    let left: Vec<_> = (0..14).collect();
+    let right: Vec<_> = (7..21).collect();
+    let op = Contraction::new(&left, &right);
+    let matrix = vec![Complex64::new(0.5, -0.25); 128 * 128];
+    let tensor = vec![Complex64::new(0.5, -0.25); 1 << 17];
+    let axes: Vec<_> = (0..17).collect();
+    let layout = MatrixLayout::new(
+        &axes,
+        &axes[8..],
+        &axes[..8].iter().rev().copied().collect::<Vec<_>>(),
+    );
+    assert!(!layout.permutation_deltas.is_empty());
+    let median = |f: &mut dyn FnMut()| {
+        f();
+        let mut times = [0; 9];
+        for t in &mut times {
+            let start = std::time::Instant::now();
+            f();
+            *t = start.elapsed().as_nanos();
+        }
+        times.sort_unstable();
+        times[4] as f64
+    };
+    let mac = median(&mut || {
+        std::hint::black_box(op.apply(&matrix, &matrix, workers));
+    }) / 128f64.powi(3);
+    let byte = median(&mut || {
+        std::hint::black_box(pack(&tensor, &layout.permutation_deltas, workers));
+    }) / (16 * tensor.len()) as f64;
+    (mac, byte)
+}
+
+fn matrix_axes(left: &[usize], right: &[usize]) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
+    let (common, free_left): (Vec<_>, Vec<_>) =
+        left.iter().copied().partition(|edge| right.contains(edge));
+    let free_right: Vec<_> = right
+        .iter()
+        .copied()
+        .filter(|e| !left.contains(e))
+        .collect();
+    // The shared index can be summed in either operand's native order.
+    // Prefer borrowing the larger operand when only one can remain a view.
+    if common.len() > 1
+        && (right.starts_with(&free_right) || right.ends_with(&free_right))
+        && borrowed_matrix(right, &common, &free_right).is_none()
+        && (right.len() > left.len() || borrowed_matrix(left, &free_left, &common).is_none())
+    {
+        let right_order: Vec<_> = right.iter().copied().filter(|e| left.contains(e)).collect();
+        return (right_order, free_left, free_right);
+    }
+    (common, free_left, free_right)
+}
+
+/// Extra tensor copies during this matrix product, before any cache reuse.
+pub(super) fn operand_pack_bytes(left: &[usize], right: &[usize]) -> (usize, usize) {
+    let (common, rows, cols) = matrix_axes(left, right);
+    let entries = |axes: &[usize], m: &[usize], n: &[usize]| {
+        usize::from(borrowed_matrix(axes, m, n).is_none()) << axes.len()
+    };
+    (
+        entries(left, &rows, &common) * size_of::<Complex64>(),
+        entries(right, &common, &cols) * size_of::<Complex64>(),
+    )
 }
 
 struct Contraction {
     left: MatrixLayout,
     right: MatrixLayout,
+    cache_permutation: Vec<usize>,
 }
 
 impl Contraction {
     fn new(left: &[usize], right: &[usize]) -> Self {
-        let (common, free_left): (Vec<_>, Vec<_>) =
-            left.iter().copied().partition(|edge| right.contains(edge));
-        let free_right: Vec<_> = right
-            .iter()
-            .copied()
-            .filter(|e| !left.contains(e))
-            .collect();
+        let (common, free_left, free_right) = matrix_axes(left, right);
         Self {
             left: MatrixLayout::new(left, &free_left, &common),
             right: MatrixLayout::new(right, &common, &free_right),
+            cache_permutation: Vec::new(),
+        }
+    }
+
+    fn cache_order(&self, value: Vec<Complex64>, workers: usize) -> Vec<Complex64> {
+        if self.cache_permutation.is_empty() {
+            value
+        } else {
+            pack(&value, &self.cache_permutation, workers)
         }
     }
 
     fn apply(&self, a: &[Complex64], b: &[Complex64], workers: usize) -> Vec<Complex64> {
         let a = self.left.matrix(a, workers);
         let b = self.right.matrix(b, workers);
+        self.multiply(&a, &b, workers)
+    }
+
+    fn multiply(&self, a: &[Complex64], b: &[Complex64], workers: usize) -> Vec<Complex64> {
         let (m, k, n) = (self.left.rows, self.left.cols, self.right.cols);
         let (ar, ac) = (self.left.row_stride, self.left.col_stride);
         let (br, bc) = (self.right.row_stride, self.right.col_stride);
@@ -153,7 +264,18 @@ impl Contraction {
         // matrixmultiply's internal packing and Rayon scheduling both cost
         // work per tile. Keep at least this many complex MACs per task.
         let tasks = ((m * n).saturating_mul(k) / MACS_PER_TASK).clamp(1, workers);
-        self.gemm(&a, &b, output, tasks);
+        #[cfg(test)]
+        let timing = {
+            static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            let enabled =
+                *ENABLED.get_or_init(|| std::env::var_os("QUANTSIM_GEMM_PROFILE").is_some());
+            (enabled && (m * n).saturating_mul(k) >= MACS_PER_TASK).then(std::time::Instant::now)
+        };
+        self.gemm(a, b, output, tasks);
+        #[cfg(test)]
+        if let Some(timer) = timing {
+            eprintln!("gemm_shape {m} {k} {n} {}", timer.elapsed().as_nanos());
+        }
         result
     }
 
@@ -190,6 +312,14 @@ impl Contraction {
             }
             return;
         }
+        #[cfg(all(target_os = "macos", feature = "accelerate-gemm"))]
+        // Narrow tiles spend more time on BLAS setup and operand packing.
+        if m.min(n).min(self.left.cols) >= 16
+            && (m * n).saturating_mul(self.left.cols) >= MACS_PER_TASK
+            && accelerate::multiply(self, a, b, &mut output)
+        {
+            return;
+        }
         let (cc, cr) = output.strides();
         // SAFETY: MatrixLayout supplies the operand strides. Each split
         // offsets the corresponding input by its output-axis position and
@@ -220,6 +350,7 @@ impl Contraction {
 enum Tensor<'a> {
     Leaf(&'a [Complex64]),
     Computed(Rc<Vec<Complex64>>),
+    Packed(Vec<Complex64>),
 }
 
 impl Tensor<'_> {
@@ -227,6 +358,15 @@ impl Tensor<'_> {
         match self {
             Self::Leaf(data) => data,
             Self::Computed(data) => data,
+            Self::Packed(data) => data,
+        }
+    }
+
+    fn into_matrix(self, layout: &MatrixLayout, workers: usize) -> Self {
+        if layout.permutation_deltas.is_empty() {
+            self
+        } else {
+            Self::Packed(pack(self.values(), &layout.permutation_deltas, workers))
         }
     }
 }
@@ -243,6 +383,25 @@ struct Evaluator<'a> {
 
 impl<'a> Evaluator<'a> {
     fn contractions(leaves: &[Leaf], merges: &[Merge]) -> Vec<Contraction> {
+        let mut ops = Self::raw_contractions(leaves, merges);
+        // Every intermediate has one consumer. Store a retained value in that
+        // consumer's matrix order once, then borrow it on each cache hit.
+        for (i, merge) in merges.iter().enumerate() {
+            let (children, parents) = ops.split_at_mut(i);
+            let op = &mut parents[0];
+            for (index, layout) in [(merge.left, &mut op.left), (merge.right, &mut op.right)] {
+                if let Some(child) = index.checked_sub(leaves.len()) {
+                    if merges[child].cache != Cache::None {
+                        children[child].cache_permutation =
+                            std::mem::take(&mut layout.permutation_deltas);
+                    }
+                }
+            }
+        }
+        ops
+    }
+
+    fn raw_contractions(leaves: &[Leaf], merges: &[Merge]) -> Vec<Contraction> {
         let axes = |index: usize| -> &[usize] {
             match leaves.get(index) {
                 Some(leaf) => &leaf.axes,
@@ -287,10 +446,17 @@ impl<'a> Evaluator<'a> {
         {
             self.computed[offset] += 1;
         }
-        let left = self.visit(merge.left, address);
-        let right = self.visit(merge.right, address);
-        let result =
-            Rc::new(self.contractions[offset].apply(left.values(), right.values(), self.workers));
+        let value = {
+            let left = self.visit(merge.left, address);
+            let right = self.visit(merge.right, address);
+            let op = &self.contractions[offset];
+            // Release each unshared source immediately after packing, before
+            // packing the next operand or allocating the product.
+            let left = left.into_matrix(&op.left, self.workers);
+            let right = right.into_matrix(&op.right, self.workers);
+            op.multiply(left.values(), right.values(), self.workers)
+        };
+        let result = Rc::new(self.contractions[offset].cache_order(value, self.workers));
         if merge.cache != Cache::None {
             self.cache[offset].insert(key, Rc::clone(&result));
         }
@@ -361,6 +527,89 @@ pub(super) fn slice_batch(
     sums
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) fn scalar_groups(
+    leaves: &[Leaf],
+    merges: &[Merge],
+    assignments: &[u128],
+    lanes: usize,
+) -> Option<Vec<Complex64>> {
+    let kernels = Evaluator::contractions(leaves, merges);
+    queries::batch_groups(
+        leaves,
+        merges,
+        &kernels,
+        assignments,
+        lanes,
+        rayon::current_num_threads() / lanes,
+    )
+}
+
+#[cfg(any(test, not(target_arch = "wasm32")))]
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct KernelWork {
+    pub(super) macs: u128,
+    pub(super) packed_bytes: u128,
+    pub(super) large_calls: u128,
+}
+
+#[cfg(any(test, not(target_arch = "wasm32")))]
+impl KernelWork {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn dominates(&self, prior: &Self) -> bool {
+        self.macs <= prior.macs
+            && self.packed_bytes <= prior.packed_bytes
+            && self.large_calls <= prior.large_calls
+    }
+
+    fn count(&mut self, op: &Contraction, calls: usize) {
+        let (m, k, n) = (op.left.rows, op.left.cols, op.right.cols);
+        let macs = m as u128 * k as u128 * n as u128;
+        self.macs += calls as u128 * macs;
+        let entries = usize::from(!op.left.permutation_deltas.is_empty()) * m * k
+            + usize::from(!op.right.permutation_deltas.is_empty()) * k * n
+            + usize::from(!op.cache_permutation.is_empty()) * m * n;
+        self.packed_bytes += entries as u128 * calls as u128 * size_of::<Complex64>() as u128;
+        if macs >= MACS_PER_TASK as u128 && k > 1 && (m > 1 || n > 1) {
+            self.large_calls += calls as u128;
+        }
+    }
+}
+
+// All assignments of the binary cuts are visited once. A retained subtree
+// runs once per distinct key and its descendants inherit that visit count.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn sliced_kernel_work(leaves: &[Leaf], merges: &[Merge], cuts: &[usize]) -> KernelWork {
+    let shapes: Vec<_> = leaves
+        .iter()
+        .map(|l| Leaf {
+            axes: l
+                .axes
+                .iter()
+                .copied()
+                .filter(|e| !cuts.contains(e))
+                .collect(),
+            mask: 0,
+            values: Vec::new(),
+        })
+        .collect();
+    let ops = Evaluator::contractions(&shapes, merges);
+    let mut calls = vec![1usize << cuts.len(); merges.len()];
+    let mut work = KernelWork::default();
+    for (i, m) in merges.iter().enumerate().rev() {
+        if m.cache == Cache::CurrentKey {
+            calls[i] = 1 << m.mask.count_ones();
+        }
+        work.count(&ops[i], calls[i]);
+        for id in [m.left, m.right] {
+            if let Some(j) = id.checked_sub(leaves.len()) {
+                calls[j] = calls[i];
+            }
+        }
+    }
+    work
+}
+
 /// Stream each root tensor while the budgeted cut cache remains live.
 pub(super) fn slice_outputs(
     leaves: &[Leaf],
@@ -372,13 +621,66 @@ pub(super) fn slice_outputs(
     let workers = rayon::current_num_threads();
     #[cfg(target_arch = "wasm32")]
     let workers = 1;
-    Evaluator::new(
+    let mut evaluator = Evaluator::new(
         leaves,
         merges,
         Evaluator::contractions(leaves, merges),
         workers,
-    )
-    .visit_batch(assignments, read)
+    );
+    #[cfg(test)]
+    if std::env::var_os("QUANTSIM_SECOND_SLOT").is_some() {
+        if let (Some(primary), Some(secondary)) = (
+            merges.iter().position(|m| m.cache == Cache::CurrentKey),
+            merges.iter().position(|m| m.cache == Cache::AllKeys),
+        ) {
+            let mut order: Vec<_> = (0..assignments.len()).collect();
+            order.sort_unstable_by_key(|&i| assignments[i] & merges[primary].mask);
+            let root = leaves.len() + merges.len() - 1;
+            let mut last = None;
+            let mut read = read;
+            for i in order {
+                let addr = assignments[i];
+                for slot in [primary, secondary] {
+                    if last.is_none_or(|prev| (prev ^ addr) & merges[slot].mask != 0) {
+                        evaluator.cache[slot].clear();
+                    }
+                }
+                read(i, evaluator.visit(root, addr).values());
+                last = Some(addr);
+            }
+            return;
+        }
+    }
+    evaluator.visit_batch(assignments, read);
+    #[cfg(test)]
+    if std::env::var_os("QUANTSIM_PACK_PROFILE").is_some() {
+        // Count explicit tensor permutations once per actual evaluation, including
+        // the producer-side permutation of a retained result. BLAS packing is internal.
+        let mut work = KernelWork::default();
+        for (op, &calls) in evaluator.contractions.iter().zip(&evaluator.computed) {
+            work.count(op, calls);
+        }
+        eprintln!(
+            "executed contractions: macs={} packed_bytes={} large_calls={}",
+            work.macs, work.packed_bytes, work.large_calls
+        );
+        for (i, (merge, op)) in merges.iter().zip(&evaluator.contractions).enumerate() {
+            for (index, layout) in [(merge.left, &op.left), (merge.right, &op.right)] {
+                let Some(child) = index.checked_sub(leaves.len()) else {
+                    continue;
+                };
+                if merges[child].cache != Cache::None {
+                    let packed = !evaluator.contractions[child].cache_permutation.is_empty();
+                    eprintln!(
+                        "retained tensor: entries={} builds={} uses={} packed_on_build={packed}",
+                        layout.rows * layout.cols,
+                        evaluator.computed[child],
+                        evaluator.computed[i]
+                    );
+                }
+            }
+        }
+    }
 }
 
 pub(super) fn evaluate(
@@ -422,6 +724,182 @@ pub(super) fn evaluate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packing_releases_an_unshared_intermediate_and_preserves_matrix_order() {
+        let values = Rc::new(
+            (0..8)
+                .map(|i| Complex64::new(i as f64, 0.))
+                .collect::<Vec<_>>(),
+        );
+        let observer = Rc::downgrade(&values);
+        let layout = MatrixLayout::new(&[0, 1, 2], &[0, 2], &[1]);
+        let expected = layout.matrix(&values, 1).into_owned();
+        let packed = Tensor::Computed(values).into_matrix(&layout, 1);
+        assert!(observer.upgrade().is_none());
+        assert_eq!(packed.values(), expected);
+    }
+
+    #[test]
+    fn predicted_operand_copies_match_matrix_buffers() {
+        let data = [Complex64::ONE; 32];
+        for left in [[0, 1, 2, 3], [0, 2, 1, 3], [3, 2, 0, 1]] {
+            for right in [[2, 3, 4, 5], [5, 4, 3, 2], [2, 4, 3, 5]] {
+                for cut in [None, Some(0), Some(2), Some(5)] {
+                    let filtered = |axes: [usize; 4]| {
+                        axes.into_iter()
+                            .filter(|a| Some(*a) != cut)
+                            .collect::<Vec<_>>()
+                    };
+                    let (a, b) = (filtered(left), filtered(right));
+                    let op = Contraction::new(&a, &b);
+                    let owned_bytes = |layout: MatrixLayout| match layout
+                        .matrix(&data[..layout.rows * layout.cols], 1)
+                    {
+                        Cow::Owned(buffer) => buffer.len() * size_of::<Complex64>(),
+                        Cow::Borrowed(_) => 0,
+                    };
+                    assert_eq!(
+                        operand_pack_bytes(&a, &b),
+                        (owned_bytes(op.left), owned_bytes(op.right))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn packed_rows_follow_source_bits_for_each_contiguous_suffix() {
+        const BITS: usize = 10;
+        let values: Vec<_> = (0..1 << BITS)
+            .map(|i| Complex64::new(i as f64, -(i as f64)))
+            .collect();
+        // Reverse the other axes. This covers single entries, short runs,
+        // long runs and the identity permutation used by some sliced leaves.
+        for fixed in 0..=BITS {
+            let order: Vec<_> = (0..fixed).chain((fixed..BITS).rev()).collect();
+            let mut mask = 0;
+            let deltas: Vec<_> = order
+                .iter()
+                .map(|bit| {
+                    mask ^= 1 << bit;
+                    mask
+                })
+                .collect();
+            let result = pack(&values, &deltas, 1);
+            for (i, z) in result.iter().enumerate() {
+                let source = order
+                    .iter()
+                    .enumerate()
+                    .fold(0, |v, (j, b)| v | (((i >> j) & 1) << b));
+                assert_eq!(*z, values[source]);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "release timing for serial tensor packing across different axis orders"]
+    fn time_contiguous_tensor_runs() {
+        use std::{hint::black_box, time::Instant};
+        const BITS: usize = 19;
+        let data: Vec<_> = (0..1 << BITS)
+            .map(|i| Complex64::new(i as f64, 1.))
+            .collect();
+        for fixed in [0, 2, 3, 4, 6, 10] {
+            let mut mask = 0;
+            let deltas: Vec<_> = (0..fixed)
+                .chain((fixed..BITS).rev())
+                .map(|b| {
+                    mask ^= 1 << b;
+                    mask
+                })
+                .collect();
+            let scalar = || {
+                let mut source = 0;
+                let mut out = Vec::with_capacity(data.len());
+                out.push(data[0]);
+                for i in 1..data.len() {
+                    source ^= deltas[i.trailing_zeros() as usize];
+                    out.push(data[source]);
+                }
+                out
+            };
+            assert_eq!(scalar(), pack(&data, &deltas, 1));
+            for by_run in [false, true, true, false] {
+                let start = Instant::now();
+                for _ in 0..16 {
+                    black_box(if by_run {
+                        pack(black_box(&data), &deltas, 1)
+                    } else {
+                        scalar()
+                    });
+                }
+                eprintln!(
+                    "fixed={fixed} by_run={by_run} elapsed={:.6}",
+                    start.elapsed().as_secs_f64()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn contracts_in_the_larger_operands_order_without_changing_output_axes() {
+        // Two shared axes run in opposite directions. Only the smaller
+        // tensor must be packed; the result is indexed by [2, 3, 4, 5].
+        let small = [2, 0, 1];
+        let large = [1, 0, 3, 4, 5];
+        let a: Vec<_> = (0..8).map(|i| Complex64::new(i as f64 - 3., 2.)).collect();
+        let b: Vec<_> = (0..32).map(|i| Complex64::new(1., i as f64 - 5.)).collect();
+        let op = Contraction::new(&small, &large);
+        assert!(!op.left.permutation_deltas.is_empty());
+        assert!(op.right.permutation_deltas.is_empty());
+        let result = op.apply(&a, &b, 1);
+        for (i, z) in result.iter().enumerate() {
+            let x = i / 8;
+            let y = i % 8;
+            let mut expected = Complex64::ZERO;
+            for u in 0..2 {
+                for v in 0..2 {
+                    expected += a[4 * x + 2 * u + v] * b[16 * v + 8 * u + y];
+                }
+            }
+            assert_eq!(*z, expected);
+        }
+    }
+
+    #[test]
+    #[ignore = "measure packed operands with conflicting contracted axes"]
+    fn conflicting_matrix_axes() {
+        use std::hint::black_box;
+        use std::time::Instant;
+        let left = [4, 0, 1, 2, 3];
+        let right = (0..4).rev().chain(5..21).collect::<Vec<_>>();
+        let a: Vec<_> = (0..1 << left.len())
+            .map(|i| Complex64::new(i as f64 - 8., 1.))
+            .collect();
+        let b: Vec<_> = (0..1 << right.len())
+            .map(|i| Complex64::new((i % 31) as f64 - 12., (i % 17) as f64))
+            .collect();
+        let optimized = Contraction::new(&left, &right);
+        let legacy = Contraction {
+            cache_permutation: Vec::new(),
+            left: MatrixLayout::new(&left, &[4], &left[1..]),
+            right: MatrixLayout::new(&right, &left[1..], &right[4..]),
+        };
+        assert_eq!(optimized.apply(&a, &b, 1), legacy.apply(&a, &b, 1));
+        for (name, op) in [
+            ("old", &legacy),
+            ("new", &optimized),
+            ("new", &optimized),
+            ("old", &legacy),
+        ] {
+            let start = Instant::now();
+            for _ in 0..20 {
+                black_box(op.apply(&a, &b, 1));
+            }
+            eprintln!("{name} seconds={:.6}", start.elapsed().as_secs_f64());
+        }
+    }
 
     #[test]
     fn contracts_interleaved_and_transposed_axes_without_conjugation() {
@@ -476,6 +954,56 @@ mod tests {
             let expected = contraction.apply(&a, &b, 1);
             let actual = pool.install(|| contraction.apply(&a, &b, 3));
             assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn retained_interleaved_axes_are_packed_once_per_key() {
+        let leaf = |axes: [usize; 2], mask: u128| Leaf {
+            axes: axes.to_vec(),
+            mask,
+            values: (0..4 << mask.count_ones())
+                .map(|x| Complex64::new(x as f64 - 1., x as f64 + 2.))
+                .collect(),
+        };
+        let leaves = [
+            leaf([0, 1], 1),
+            leaf([2, 3], 0),
+            leaf([1, 3], 2),
+            leaf([0, 2], 4),
+        ];
+        let merge = |left, right, axes: &[usize], mask, cache| Merge {
+            left,
+            right,
+            axes: axes.to_vec(),
+            mask,
+            cache,
+        };
+        let addresses = [7, 1, 0, 3, 7, 5, 2];
+        for cache in [Cache::CurrentKey, Cache::AllKeys] {
+            for (left, right) in [(4, 2), (2, 4)] {
+                let merges = [
+                    merge(0, 1, &[0, 1, 2, 3], 1, cache),
+                    merge(left, right, &[0, 2], 3, Cache::None),
+                    merge(5, 3, &[], 7, Cache::None),
+                ];
+                let raw = Evaluator::raw_contractions(&leaves, &merges);
+                let expected = Evaluator::new(&leaves, &merges, raw, 1).batch(&addresses);
+                let ops = Evaluator::contractions(&leaves, &merges);
+                assert!(!ops[0].cache_permutation.is_empty());
+                assert!(
+                    ops[1].left.permutation_deltas.is_empty()
+                        && ops[1].right.permutation_deltas.is_empty()
+                );
+                #[cfg(not(target_arch = "wasm32"))]
+                assert_eq!(
+                    queries::batch_groups(&leaves, &merges, &ops, &addresses, 4, 1),
+                    Some(expected.clone())
+                );
+                let mut evaluator = Evaluator::new(&leaves, &merges, ops, 1);
+                assert_eq!(evaluator.batch(&addresses), expected);
+                assert_eq!(evaluator.computed, [2, addresses.len(), addresses.len()]);
+            }
         }
     }
 

@@ -6,7 +6,7 @@ use quantsim_core::{
 };
 
 // Independent Cirq component wavefunctions contracted across a temporal cut.
-// See docs/benchmarks/sycamore-sampling/edited_prefix_reference.py.
+// See https://github.com/benschneider/quantum_algorithm_simulator/blob/699a6fb78ee39ffbc8fe538e5e4c6b184b49bbb3/docs/benchmarks/sycamore-sampling/edited_prefix_reference.py.
 #[test]
 fn automatic_amplitudes_after_sycamore_gate_and_topology_edits() {
     let cases = [

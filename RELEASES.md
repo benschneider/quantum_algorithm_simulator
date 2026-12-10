@@ -1,11 +1,15 @@
 # Quantum Algorithm Simulator releases
 
+## Main checkpoint · 10 December 2026
+
+The amplitude solver can exploit fixed populations, cancel inverse gates and reuse contractions across local gate edits. The Inspector can read more entanglement cuts directly from retained states. [Solver checkpoint and remaining gaps](docs/solver-checkpoint.md)
+
 ## 0.4.6
 
 - Build editable circuits from student-placed atoms, select the molecular active space and inspect spin sectors. New lessons cover Steane error correction, lattice surgery, period finding and reversible truth tables.
 - Float and zoom the 3D Inspector, follow interacting wires and inspect skipped readouts. Full Run and the walkthrough use the planner’s workspace estimate. Eligible wide circuits calculate amplitudes as the student scrolls.
-- The calibrated 53-qubit Sycamore template includes reference-checked amplitude and wire-probability experiments. The benchmark records exact readouts and approximate sampling separately. [Sycamore results](docs/benchmarks/sycamore-sampling/README.md)
-- Batched tensor contractions can skip output addresses that violate a proven parity check. On a 128-qubit shuffled circuit this reduced a mixed 16-address lookup from 591 to 380 ms. [Measurements and controls](docs/benchmarks/cyclotomic/phase-counting.md#native-batched-amplitude-lookup)
+- The calibrated 53-qubit Sycamore template includes reference-checked amplitude and wire-probability experiments. The benchmark records exact readouts and approximate sampling separately. [Sycamore results](https://github.com/benschneider/quantum_algorithm_simulator/blob/699a6fb78ee39ffbc8fe538e5e4c6b184b49bbb3/docs/benchmarks/sycamore-sampling/README.md)
+- Batched tensor contractions can skip output addresses that violate a proven parity check. On a 128-qubit shuffled circuit this reduced a mixed 16-address lookup from 591 to 380 ms. [Measurements and controls](https://github.com/benschneider/quantum_algorithm_simulator/blob/699a6fb78ee39ffbc8fe538e5e4c6b184b49bbb3/docs/benchmarks/cyclotomic/phase-counting.md#native-batched-amplitude-lookup)
 
 ## 0.4.5
 
@@ -27,7 +31,7 @@
 - The editor automatically selects paired-site matrix product states for eligible chains of Bell pairs. Complete forward QFT blocks in dense simulation use an FFT when snapshots are off. Partial blocks and per-step snapshots retain gate-by-gate execution.
 - Wide stabilizer index construction uses adaptive elimination panels and skips inactive X words in the backward pass. On the 20,480-qubit scrambled circuit, compacting forward product tables made construction 12.3% slower than the production kernel in a matched native release benchmark. The web bundle includes the production kernel. [Timings and correctness checks](https://github.com/benschneider/quantum_algorithm_simulator/blob/3d0310e8de397280a0a52de7dd646d1603847596/docs/benchmarks/README.md#compact-forward-product-tables-2026-11-28)
 
-- The compact selector analyzes the requested prefix. It can choose uncapped paired-site MPS using bond and storage estimates for local interactions. Native VQE examples reuse contraction plans and support adjoint gradients. [Selection rules](docs/benchmarks/solver-selection.md)
+- The compact selector analyzes the requested prefix. It can choose uncapped paired-site MPS using bond and storage estimates for local interactions. Native VQE examples reuse contraction plans and support adjoint gradients. [Selection rules](docs/solver-selection.md)
 - MPS amplitude lookup rejects unsupported Bell-pair addresses early and reuses contraction buffers. The VQE adjoint reuses gradient buffers, builds only the retained Q columns, and selects the next QR pivot as each reflected column is completed. [64-qubit benchmark](https://github.com/benschneider/quantum_algorithm_simulator/blob/3d0310e8de397280a0a52de7dd646d1603847596/docs/benchmarks/README.md#selecting-the-next-pivot-during-the-householder-update-2026-12-01)
 - The core library, editor and desktop package share version 0.4.4.
 

@@ -5,6 +5,25 @@ use super::{
 };
 use rand::{rngs::StdRng, seq::SliceRandom, SeedableRng};
 use std::collections::VecDeque;
+#[cfg(test)]
+mod coarsen;
+#[cfg(test)]
+mod cut_restoration;
+#[cfg(test)]
+mod diffusion;
+#[cfg(test)]
+mod local_budget;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod distance_split;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod distance_split_cost;
+mod memo;
+#[cfg(not(target_arch = "wasm32"))]
+mod relocate;
+#[cfg(test)]
+mod reuse_bounds;
+#[cfg(test)]
+pub(super) use reuse_bounds::second_slot;
 mod window;
 
 #[derive(Clone)]
@@ -12,25 +31,28 @@ pub(super) struct Plan {
     pub cuts: Vec<usize>,
     pub merges: Vec<Merge>,
     pub peak: usize,
+    // Total simultaneous tree and retained-entry payload plus cache bookkeeping.
+    pub workspace_bytes: usize,
     pub work: f64,
 }
 
+const CACHE_ENTRY_OVERHEAD: usize = 128;
+
 fn cache_bytes(rank: usize) -> usize {
-    (size_of::<num_complex::Complex64>() << rank) + 128
+    (size_of::<num_complex::Complex64>() << rank) + CACHE_ENTRY_OVERHEAD
 }
 
 impl Plan {
     pub(super) fn fits(&self, budget: f64, workspace: usize) -> bool {
-        let retained = self
-            .merges
-            .iter()
-            .find(|m| m.cache == Cache::CurrentKey)
-            .map_or(0, |m| cache_bytes(m.axes.len()));
-        self.work < budget && self.peak + retained <= workspace
+        self.work < budget && self.workspace_bytes <= workspace
     }
 }
 
 struct Graph {
+    #[cfg(test)]
+    traversal_rank: Option<Vec<usize>>,
+    #[cfg(test)]
+    diffuse_order: bool,
     neighbors: Vec<Vec<usize>>,
     edge_count: usize,
 }
@@ -53,6 +75,10 @@ impl Graph {
             }
         }
         Self {
+            #[cfg(test)]
+            diffuse_order: false,
+            #[cfg(test)]
+            traversal_rank: None,
             neighbors,
             edge_count,
         }
@@ -97,6 +123,14 @@ impl Graph {
         }
         for &v in vertices {
             side[v] = 0;
+        }
+        #[cfg(test)]
+        if self.diffuse_order && n >= 12 {
+            diffusion::reorder(&self.neighbors, &side, &mut traversal);
+        }
+        #[cfg(test)]
+        if let Some(rank) = &self.traversal_rank {
+            traversal.sort_unstable_by_key(|&v| rank[v]);
         }
         let minimum = n.div_ceil(4);
         let mut cut = 0;
@@ -266,6 +300,10 @@ fn refine(mut axes: Vec<Vec<usize>>, path: &[(usize, usize)]) -> Vec<(usize, usi
 }
 
 fn postorder(base: usize, children: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    postorder_from(base, children, base + children.len() - 1)
+}
+
+fn postorder_from(base: usize, children: &[(usize, usize)], root: usize) -> Vec<(usize, usize)> {
     fn emit(
         id: usize,
         base: usize,
@@ -282,13 +320,47 @@ fn postorder(base: usize, children: &[(usize, usize)]) -> Vec<(usize, usize)> {
         base + out.len() - 1
     }
     let mut out = Vec::with_capacity(children.len());
-    emit(base + children.len() - 1, base, children, &mut out);
+    emit(root, base, children, &mut out);
     out
+}
+
+// During the first visit the entry is empty. On later visits the evaluator
+// returns the entry immediately, skipping every allocation inside its subtree.
+// One downward pass prices each possible entry in both situations.
+fn retained_peaks(
+    path: &[(usize, usize)],
+    axes: &[Vec<usize>],
+    peaks: &[f64],
+    local: &[usize],
+) -> Vec<usize> {
+    let bytes = |node: usize| size_of::<num_complex::Complex64>() << axes[node].len();
+    let leaves = axes.len() - path.len();
+    let mut held = vec![0usize; axes.len()];
+    let mut outside = vec![0usize; axes.len()];
+    let mut result = vec![0usize; path.len()];
+    for (i, &(a, b)) in path.iter().enumerate().rev() {
+        let node = leaves + i;
+        let start = held[node];
+        let entry = bytes(node);
+        // Prepacking a retained value may briefly need its original and
+        // reordered outputs. Old entries are evicted before computing a new key.
+        let build = start + (peaks[node] as usize).max(2 * entry);
+        // Keep counting the operand at its parent even on hits. This is a
+        // conservative bound, including when the parent borrows the entry.
+        let reuse = outside[node].max(start + entry) + entry;
+        result[i] = build.max(reuse) + CACHE_ENTRY_OVERHEAD;
+        let parent = outside[node].max(start + local[i]);
+        held[a] = start;
+        held[b] = start + bytes(a);
+        outside[a] = parent.max(held[b] + peaks[b] as usize);
+        outside[b] = parent.max(start + peaks[a] as usize);
+    }
+    result
 }
 
 // Retain one subtree while visiting all assignments that agree on its cuts.
 // Choosing by subtree work also counts contractions below the retained result.
-fn choose_reuse(leaves: &[Leaf], plan: &mut Plan, workspace: usize) {
+fn choose_reuse(leaves: &[Leaf], plan: &mut Plan, workspace: usize, retained_peaks: &[usize]) {
     let slices = 1usize << plan.cuts.len();
     let mut nodes: Vec<_> = leaves
         .iter()
@@ -313,15 +385,57 @@ fn choose_reuse(leaves: &[Leaf], plan: &mut Plan, workspace: usize) {
         nodes.push((m.mask, rank, work));
         let keys = 1usize << m.mask.count_ones();
         let saved = (slices - keys) as f64 * work;
-        if saved > saving && cache_bytes(rank) <= workspace.saturating_sub(plan.peak) {
-            best = Some(i);
+        let independent = plan.peak.saturating_add(cache_bytes(rank));
+        let required = retained_peaks
+            .get(i)
+            .map_or(independent, |&peak| peak.min(independent));
+        if saved > saving && required <= workspace {
+            best = Some((i, required));
             saving = saved;
         }
     }
-    if let Some(i) = best {
+    if let Some((i, required)) = best {
+        plan.workspace_bytes = required;
         plan.work -= saving;
         plan.merges[i].cache = Cache::CurrentKey;
     }
+}
+
+// A final binary cut halves only the incident buffers. Discard cuts that
+// cannot fit even the two packed operands and the result of a single merge.
+// The regular pricing pass then checks held siblings, reuse and the work limit.
+fn final_cut_candidates(
+    path: &[(usize, usize)],
+    axes: &[Vec<usize>],
+    votes: &[f64],
+    workspace: f64,
+) -> Vec<usize> {
+    let mut ranked: Vec<_> = (0..votes.len()).filter(|&e| votes[e] > 0.).collect();
+    let leaves = axes.len() - path.len();
+    for (j, &(a, b)) in path.iter().enumerate() {
+        let out = &axes[leaves + j];
+        if out.len() > MAX_RANK {
+            ranked.retain(|e| out.contains(e));
+        }
+        let buffers = [(&axes[a], 32.), (&axes[b], 32.), (out, 16.)]
+            .map(|(row, entry)| (row, entry * 2f64.powi(row.len() as i32)));
+        let excess = buffers.iter().map(|(_, size)| size).sum::<f64>() - workspace;
+        if excess > 0. {
+            ranked.retain(|e| {
+                buffers
+                    .iter()
+                    .filter(|(row, _)| row.contains(e))
+                    .map(|(_, size)| 0.5 * size)
+                    .sum::<f64>()
+                    >= excess
+            });
+        }
+        if ranked.is_empty() {
+            break;
+        }
+    }
+    ranked.sort_unstable_by(|&a, &b| votes[b].total_cmp(&votes[a]).then(b.cmp(&a)));
+    ranked
 }
 
 fn price(
@@ -333,6 +447,44 @@ fn price(
     budget: f64,
     workspace: usize,
 ) -> Option<Plan> {
+    price_tree::<false>(
+        leaves,
+        path,
+        edge_count,
+        max_cuts,
+        initial_cuts,
+        budget,
+        workspace,
+    )
+}
+
+// The greedy search uses a monotone two-copy bound. Once the cuts are
+// fixed, deleting axes can no longer change which operand needs a pack.
+fn price_tree<const FIXED_LAYOUT: bool>(
+    leaves: &[Leaf],
+    path: &[(usize, usize)],
+    edge_count: usize,
+    max_cuts: usize,
+    initial_cuts: &[usize],
+    budget: f64,
+    workspace: usize,
+) -> Option<Plan> {
+    price_at_rank::<FIXED_LAYOUT, MAX_RANK>(
+        leaves, path, edge_count, max_cuts, initial_cuts, budget, workspace,
+    )
+}
+
+fn price_at_rank<const FIXED_LAYOUT: bool, const RANK_LIMIT: usize>(
+    leaves: &[Leaf],
+    path: &[(usize, usize)],
+    edge_count: usize,
+    max_cuts: usize,
+    initial_cuts: &[usize],
+    budget: f64,
+    workspace: usize,
+) -> Option<Plan> {
+    debug_assert!(FIXED_LAYOUT || RANK_LIMIT == MAX_RANK);
+    debug_assert!(!FIXED_LAYOUT || max_cuts == initial_cuts.len());
     let mut cuts = initial_cuts.to_vec();
     let mut removed = vec![false; edge_count];
     for &edge in &cuts {
@@ -340,6 +492,8 @@ fn price(
     }
     // Estimate in floating point so a rejected tree never allocates exponential storage.
     loop {
+        let remaining = max_cuts.saturating_sub(cuts.len());
+        let recoverable_peak = workspace as f64 * 2f64.powi(remaining as i32);
         let mut axes: Vec<Vec<usize>> = leaves
             .iter()
             .map(|l| l.axes.iter().copied().filter(|&e| !removed[e]).collect())
@@ -348,14 +502,37 @@ fn price(
         let mut peak: Vec<_> = axes.iter().map(|v| bytes(v.len())).collect();
         let mut work = 0.;
         let mut fits = true;
+        let mut locals = Vec::new();
         for &(a, b) in path {
             let (la, lb) = (&axes[a], &axes[b]);
             let out = outer(la, lb);
             let shared = (la.len() + lb.len() - out.len()) / 2;
             let (ba, bb, bo) = (bytes(la.len()), bytes(lb.len()), bytes(out.len()));
-            let local = 2. * (ba + bb) + bo;
+            let local = if FIXED_LAYOUT {
+                if la.len().max(lb.len()).max(out.len()) > RANK_LIMIT {
+                    return None;
+                }
+                let (pack_a, pack_b) = super::super::evaluate::operand_pack_bytes(la, lb);
+                let (pack_a, pack_b) = (pack_a as f64, pack_b as f64);
+                // The evaluator consumes its two intermediate sources in
+                // order. Input rows are borrowed and remain resident. Any
+                // packed cache entry is charged separately by choose_reuse.
+                let held_a = if a < leaves.len() { pack_a } else { 0. };
+                let held_b = if b < leaves.len() { pack_b } else { 0. };
+                ba + bb + pack_a.max(held_a + pack_b).max(held_a + held_b + bo)
+            } else {
+                2. * (ba + bb) + bo
+            };
+            if FIXED_LAYOUT {
+                locals.push(local as usize);
+            }
             let p = peak[a].max(ba + peak[b]).max(local);
-            if p > workspace as f64 || out.len() > MAX_RANK {
+            if p > workspace as f64 || out.len() > RANK_LIMIT {
+                // Each remaining binary cut can at most halve a tensor. The
+                // same bound holds for sums of live tensors and their peak.
+                if p > recoverable_peak || out.len() > RANK_LIMIT + remaining {
+                    return None;
+                }
                 fits = false;
             }
             work += 250. + (ba + bb + bo) / 8. + 2f64.powi((out.len() + shared) as i32);
@@ -371,6 +548,11 @@ fn price(
             return None;
         }
         if fits && peak.last().is_some_and(|&p| p <= workspace as f64) {
+            let retained = if FIXED_LAYOUT && !cuts.is_empty() {
+                retained_peaks(path, &axes, &peak, &locals)
+            } else {
+                Vec::new()
+            };
             let merges = path
                 .iter()
                 .zip(axes.into_iter().skip(leaves.len()))
@@ -387,9 +569,10 @@ fn price(
                 cuts,
                 merges,
                 peak: *peak.last()? as usize,
+                workspace_bytes: *peak.last()? as usize,
             };
             if !plan.cuts.is_empty() {
-                choose_reuse(leaves, &mut plan, workspace);
+                choose_reuse(leaves, &mut plan, workspace, &retained);
             }
             return (plan.work < budget).then_some(plan);
         }
@@ -409,7 +592,7 @@ fn price(
             );
             allowance[a] = allowance[i];
             allowance[b] = allowance[i] - ba;
-            if 2. * (ba + bb) + bo > allowance[i] || axes[i].len() > MAX_RANK {
+            if 2. * (ba + bb) + bo > allowance[i] || axes[i].len() > RANK_LIMIT {
                 for (id, weight) in [(a, ba), (b, bb), (i, bo)] {
                     for &e in &axes[id] {
                         votes[e] += weight;
@@ -422,6 +605,16 @@ fn price(
                 }
             }
         }
+        if remaining == 1 {
+            return final_cut_candidates(path, &axes, &votes, workspace as f64)
+                .into_iter()
+                .find_map(|edge| {
+                    cuts.push(edge);
+                    let plan = price(leaves, path, edge_count, max_cuts, &cuts, budget, workspace);
+                    cuts.pop();
+                    plan
+                });
+        }
         let (edge, vote) = votes.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))?;
         if *vote == 0. {
             return None;
@@ -431,30 +624,165 @@ fn price(
     }
 }
 
-pub(super) fn search(leaves: &[Leaf], budget: f64, workspace: usize) -> Option<Plan> {
-    search_with_cut_limit(leaves, budget, workspace, 8)
+fn trial_charge(leaves: usize) -> f64 {
+    250.0 * (leaves as f64).powi(2)
 }
 
+// For a fixed unsliced tree the two children are independent until their
+// parent runs. Minimize its peak bottom up, keeping the old order on ties.
+// After k binary cuts no live buffer can shrink by more than a factor of 2^k.
+fn orient_for_memory(
+    leaves: &[Leaf],
+    path: &mut [(usize, usize)],
+    max_cuts: usize,
+    workspace: usize,
+) -> bool {
+    let limit = workspace as f64 * 2f64.powi(max_cuts as i32);
+    let bytes = |rank: usize| 16. * 2f64.powi(rank as i32);
+    let mut axes: Vec<_> = leaves.iter().map(|l| l.axes.clone()).collect();
+    let mut peaks: Vec<_> = axes.iter().map(|row| bytes(row.len())).collect();
+    let mut changed = false;
+    for pair in path {
+        let (a, b) = *pair;
+        let out = outer(&axes[a], &axes[b]);
+        let (ba, bb) = (bytes(axes[a].len()), bytes(axes[b].len()));
+        let local = 2. * (ba + bb) + bytes(out.len());
+        let left = peaks[a].max(ba + peaks[b]).max(local);
+        let right = peaks[b].max(bb + peaks[a]).max(local);
+        let peak = left.min(right);
+        if peak > limit || out.len() > MAX_RANK + max_cuts {
+            return false;
+        }
+        if right < left {
+            *pair = (b, a);
+            changed = true;
+        }
+        peaks.push(peak);
+        axes.push(out);
+    }
+    changed
+}
+
+fn partition_trials(leaves: usize, budget: f64) -> usize {
+    ((0.04 * budget / trial_charge(leaves)) as usize).min(48)
+}
+
+pub(super) fn search(leaves: &[Leaf], budget: f64, workspace: usize) -> Option<Plan> {
+    let (plan, _remaining) = memo::search(leaves, budget, workspace)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let (plan, _remaining) = relocate::for_readout(leaves, plan, workspace, _remaining);
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    if std::env::var_os("QUANTSIM_DISTANCE_TRIAL").is_some() {
+        return Some(distance_split::for_readout(leaves, plan, workspace, _remaining));
+    }
+    Some(plan)
+}
+
+#[cfg(test)]
 pub(super) fn search_with_cut_limit(
     leaves: &[Leaf],
-    mut budget: f64,
+    budget: f64,
     workspace: usize,
     max_cuts: usize,
 ) -> Option<Plan> {
+    partition_plan(leaves, budget, workspace, max_cuts).map(|(plan, _)| plan)
+}
+
+fn partition_plan(
+    leaves: &[Leaf],
+    budget: f64,
+    workspace: usize,
+    max_cuts: usize,
+) -> Option<(Plan, f64)> {
+    let (plan, remaining) = partition_search(
+        leaves,
+        budget,
+        workspace,
+        max_cuts,
+        workspace.saturating_add(workspace / 2),
+    )?;
+    Some(restore_layout_cuts(leaves, plan, workspace, remaining))
+}
+
+// Revisit one cut at a time on the winning tree. Keeping another axis may
+// make matrix packing cheaper or dearer, so compile its actual layout anew.
+fn restore_layout_cuts(
+    leaves: &[Leaf],
+    mut plan: Plan,
+    workspace: usize,
+    mut remaining: f64,
+) -> (Plan, f64) {
+    if plan.cuts.is_empty() {
+        return (plan, remaining);
+    }
+    let path: Vec<_> = plan.merges.iter().map(|m| (m.left, m.right)).collect();
+    let edges = leaves
+        .iter()
+        .flat_map(|l| &l.axes)
+        .max()
+        .map_or(0, |e| e + 1);
+    let charge = 250. * path.len() as f64;
+    if charge <= 0.01 * plan.work && plan.work < remaining - charge {
+        remaining -= charge;
+        if let Some(repriced) = price_tree::<true>(
+            leaves,
+            &path,
+            edges,
+            plan.cuts.len(),
+            &plan.cuts,
+            plan.work - charge,
+            workspace,
+        ) {
+            plan = repriced;
+        }
+    }
+    while !plan.cuts.is_empty() {
+        let charge = 250. * (path.len() * plan.cuts.len()) as f64;
+        if charge > 0.01 * plan.work || plan.work >= remaining - charge {
+            break;
+        }
+        remaining -= charge;
+        let mut ceiling = plan.work - charge;
+        let mut best = None;
+        for remove in 0..plan.cuts.len() {
+            let mut cuts = plan.cuts.clone();
+            cuts.remove(remove);
+            if let Some(p) =
+                price_tree::<true>(leaves, &path, edges, cuts.len(), &cuts, ceiling, workspace)
+            {
+                ceiling = p.work;
+                best = Some(p);
+            }
+        }
+        let Some(p) = best else { break };
+        plan = p;
+    }
+    (plan, remaining)
+}
+
+fn partition_search(
+    leaves: &[Leaf],
+    budget: f64,
+    workspace: usize,
+    max_cuts: usize,
+    planning_cap: usize,
+) -> Option<(Plan, f64)> {
     // Reserve a fraction of the estimated fallback cost for the partition search.
     // Vertex-move refinement checks O(n²) candidates per trial. Cap the
     // number of trials on larger networks before building any orders.
-    let trial_charge = 250.0 * (leaves.len() as f64).powi(2);
-    let trials = ((0.04 * budget / trial_charge) as usize).min(48);
+    let trial_charge = trial_charge(leaves.len());
+    let trials = partition_trials(leaves.len(), budget);
     if trials == 0 || leaves.is_empty() {
         return None;
     }
-    budget -= trials as f64 * trial_charge;
+    let mut remaining = budget - trials as f64 * trial_charge;
+    let mut ceiling = remaining;
     let graph = Graph::new(leaves);
     let vertices = (0..leaves.len()).collect::<Vec<_>>();
     let mut rng = StdRng::seed_from_u64(42);
     let mut best = None;
     let full_axes: Vec<_> = leaves.iter().map(|l| l.axes.clone()).collect();
+    let mut alternate_orders = Vec::new();
     for _ in 0..trials {
         let mut path = Vec::with_capacity(leaves.len() - 1);
         graph.tree(&vertices, &mut path, &mut rng);
@@ -465,16 +793,97 @@ pub(super) fn search_with_cut_limit(
             graph.edge_count,
             max_cuts,
             &[],
-            budget,
+            ceiling,
             workspace,
         ) {
-            budget = p.work;
+            ceiling = p.work;
             best = Some(p);
+            alternate_orders.clear();
+        } else if best.is_none() {
+            alternate_orders.push(path);
         }
     }
-    let winner = best?;
+    if let Some(winner) = best {
+        return Some((
+            refine_cuts(leaves, graph.edge_count, winner, workspace),
+            remaining,
+        ));
+    }
+
+    // Keep the original trees for a possible second pricing pass. Only the
+    // order of evaluating children changes in the first rescue search.
+    let oriented: Vec<_> = alternate_orders
+        .iter()
+        .filter_map(|path| {
+            let mut order = path.clone();
+            orient_for_memory(leaves, &mut order, max_cuts, workspace).then_some(order)
+        })
+        .collect();
+    remaining -= oriented.len() as f64 * trial_charge;
+    let best_at = |paths: &[Vec<(usize, usize)>], cap, limit| {
+        let mut ceiling = limit;
+        let mut best = None;
+        for order in paths {
+            if let Some(p) = price(leaves, order, graph.edge_count, max_cuts, &[], ceiling, cap) {
+                ceiling = p.work;
+                best = Some(p);
+            }
+        }
+        best.map(|p| refine_cuts(leaves, graph.edge_count, p, cap))
+    };
+    let strict = best_at(&oriented, workspace, remaining);
+    drop(oriented);
+
+    // The greedy cut choices can change at a higher planning ceiling. Only
+    // spend another trial allowance if the fallback can afford it even when
+    // the speculative candidate fails. All tensor allocation uses the real cap.
+    let charge = alternate_orders.len() as f64 * trial_charge;
+    if planning_cap == workspace
+        || strict
+            .as_ref()
+            .is_some_and(|p| charge > 0.04 * p.work || p.work + charge >= remaining)
+    {
+        return strict.map(|p| (p, remaining));
+    }
+    remaining -= charge;
+    let candidate = best_at(&alternate_orders, planning_cap, remaining)
+        .and_then(|p| at_workspace(leaves, graph.edge_count, p, remaining, workspace));
+    let plan = match (strict, candidate) {
+        (Some(original), Some(candidate)) if candidate.work + charge < original.work => candidate,
+        (Some(original), _) => original,
+        (None, candidate) => candidate?,
+    };
+    Some((plan, remaining))
+}
+
+fn at_workspace(
+    leaves: &[Leaf],
+    edges: usize,
+    plan: Plan,
+    budget: f64,
+    workspace: usize,
+) -> Option<Plan> {
+    if plan.fits(budget, workspace) {
+        return Some(plan);
+    }
+    // The looser search assumed two copies of every operand. Its cuts and
+    // traversal are now fixed, so check the actual packs and select a cache
+    // that fits the execution limit, even if the old tree peak exceeded it.
+    let path: Vec<_> = plan.merges.iter().map(|m| (m.left, m.right)).collect();
+    price_tree::<true>(
+        leaves,
+        &path,
+        edges,
+        plan.cuts.len(),
+        &plan.cuts,
+        budget,
+        workspace,
+    )
+}
+
+fn refine_cuts(leaves: &[Leaf], edges: usize, winner: Plan, workspace: usize) -> Plan {
     if winner.cuts.is_empty() {
-        return Some(winner);
+        return winner;
     }
     // Cutting an index changes the dimensions of both operands. Revisit
     // the winning tree at those dimensions, keeping its cuts and limits.
@@ -505,7 +914,7 @@ pub(super) fn search_with_cut_limit(
         if let Some(p) = price(
             leaves,
             &path,
-            graph.edge_count,
+            edges,
             best.cuts.len(),
             &best.cuts,
             best.work,
@@ -514,7 +923,7 @@ pub(super) fn search_with_cut_limit(
             best = p;
         }
     }
-    Some(best)
+    best
 }
 
 #[cfg(test)]
@@ -543,10 +952,276 @@ mod tests {
         assert!(!plan.fits(1400., footprint - 1));
         assert!(!plan.fits(plan.work, footprint));
         assert_eq!(plan.merges[0].cache, Cache::CurrentKey);
+        // A looser discovery budget may have paid for a cache that will not
+        // fit at execution. Recheck both limits after dropping that cache.
+        // The unsliced dot product borrows two 32-byte rows and returns a scalar.
+        // At the smaller limit it fits exactly if the retained entry is released.
+        let tight_cap = 2 * 32 + 16;
+        assert!(at_workspace(&leaves, 2, plan.clone(), 2_000., tight_cap - 1).is_none());
+        let tight = at_workspace(&leaves, 2, plan.clone(), 2_000., tight_cap).unwrap();
+        assert_eq!(tight.peak, tight_cap);
+        assert!(tight.fits(2_000., tight_cap));
+        assert_eq!(
+            super::super::contract(leaves.to_vec(), tight),
+            Complex64::new(4., 0.)
+        );
+        assert!(at_workspace(&leaves, 2, plan.clone(), 1_400., plan.peak).is_none());
+        let uncached = at_workspace(&leaves, 2, plan.clone(), 2_000., plan.peak).unwrap();
+        assert!(uncached.fits(2_000., plan.peak));
+        assert_eq!(uncached.work, 1552.);
+        assert_eq!(
+            super::super::contract(leaves.to_vec(), uncached),
+            Complex64::new(4., 0.)
+        );
         assert_eq!(
             super::super::contract(leaves.to_vec(), plan),
             Complex64::new(4., 0.)
         );
+    }
+
+    #[test]
+    fn retained_entry_reuses_its_build_space_with_either_visit_order() {
+        let leaves =
+            [vec![0, 1, 2, 3], vec![1, 2, 3, 4], vec![0, 4, 5], vec![5]].map(|axes| Leaf {
+                values: vec![Complex64::ONE; 1 << axes.len()],
+                axes,
+                mask: 0,
+            });
+        // Cutting 5 repeats the first matrix product. It needs two 256-byte
+        // inputs and a 64-byte output. While filling the sole cache slot,
+        // only the slot's overhead is additional. Visiting it second also
+        // holds the 64-byte result from the other side of the root.
+        for (root, cap) in [((4, 5), 704), ((5, 4), 768)] {
+            let path = [(0, 1), (2, 3), root];
+            let price_at = |cap| price_tree::<true>(&leaves, &path, 6, 1, &[5], 1e9, cap).unwrap();
+            let yes = price_at(cap);
+            let no = price_at(cap - 1);
+            assert_eq!(yes.merges[0].cache, Cache::CurrentKey);
+            assert_eq!(no.merges[0].cache, Cache::None);
+            assert_eq!(yes.workspace_bytes, cap);
+            assert!(yes.fits(1e9, cap) && !yes.fits(1e9, cap - 1));
+            assert!(yes.work < no.work);
+            assert_eq!(
+                super::super::contract(leaves.to_vec(), yes),
+                Complex64::new(64., 0.)
+            );
+        }
+    }
+
+    #[test]
+    fn a_final_cut_fits_at_the_exact_workspace_limit() {
+        let leaf = Leaf {
+            axes: vec![0],
+            values: vec![Complex64::ONE, Complex64::I],
+            mask: 0,
+        };
+        let leaves = vec![leaf.clone(), leaf];
+        // The uncut dot product needs 144 bytes; fixing the shared binary
+        // index reduces both packed operands to scalars and needs 80 bytes.
+        let path = [(0, 1)];
+        let fit = |limit| price(&leaves, &path, 1, 1, &[], 1e9, limit);
+        assert!(fit(79).is_none());
+        let plan = fit(80).unwrap();
+        assert_eq!(plan.peak, 80);
+        assert_eq!(plan.cuts, vec![0]);
+        assert_eq!(super::super::contract(leaves, plan), Complex64::ZERO);
+    }
+
+    #[test]
+    fn fixed_layout_charges_the_held_sibling_and_drops_a_redundant_cut() {
+        // Two independent dots followed by a scalar product. Each dot
+        // borrows its two input rows. The right dot holds the left scalar.
+        let axes: Vec<_> = (0..14).collect();
+        let other: Vec<_> = (14..28).collect();
+        let leaves = [axes.clone(), axes, other.clone(), other].map(|axes| Leaf {
+            axes,
+            mask: 0,
+            values: vec![Complex64::ONE; 16384],
+        });
+        let path = [(0, 1), (2, 3), (4, 5)];
+        let cap = (2 * 16384 + 2) * size_of::<Complex64>();
+        let fit = |limit| price_tree::<true>(&leaves, &path, 28, 0, &[], 1e12, limit);
+        assert!(fit(cap - 1).is_none());
+        let p = fit(cap).unwrap();
+        assert_eq!(p.peak, cap);
+        let sliced = price_tree::<true>(&leaves, &path, 28, 1, &[0], 1e12, cap).unwrap();
+        let tight = sliced.work + 1.;
+        let (unchanged, available) = restore_layout_cuts(&leaves, sliced.clone(), cap, tight);
+        assert_eq!(unchanged.cuts, sliced.cuts);
+        assert_eq!(available, tight);
+        let (restored, available) = restore_layout_cuts(&leaves, sliced, cap, 1e12);
+        assert_eq!(available, 1e12 - 500. * path.len() as f64);
+        assert!(restored.cuts.is_empty());
+        assert_eq!(restored.peak, p.peak);
+        assert_eq!(
+            super::super::contract(leaves.to_vec(), restored),
+            Complex64::new(268435456., 0.)
+        );
+    }
+
+    #[test]
+    fn last_cut_recovers_a_feasible_order_when_the_highest_vote_misses() {
+        let axes = [vec![0], vec![1, 2, 3], vec![4], vec![1, 3], vec![0, 2, 4]];
+        let leaves = axes.map(|axes| Leaf {
+            values: (0..1 << axes.len())
+                .map(|i| Complex64::new(i as f64 + 1., 1.))
+                .collect(),
+            axes,
+            mask: 0,
+        });
+        let path = [(0, 3), (5, 1), (4, 6), (7, 2)];
+        let fit = |cuts: &[usize], limit| price(&leaves, &path, 5, 1, cuts, f64::INFINITY, limit);
+        assert!(fit(&[2], 448).is_none());
+        assert!(fit(&[], 447).is_none());
+        let recovered = fit(&[], 448).unwrap();
+        assert_eq!(recovered.peak, 448);
+        assert!([1, 3].contains(&recovered.cuts[0]));
+        let unsliced = fit(&[], 4096).unwrap();
+        assert_eq!(
+            super::super::contract(leaves.to_vec(), recovered),
+            super::super::contract(leaves.to_vec(), unsliced)
+        );
+    }
+
+    #[test]
+    fn fixed_layout_checks_rank_and_workspace_independently() {
+        let leaves = [vec![0, 1, 2], vec![0, 1, 2]].map(|axes| Leaf {
+            values: vec![Complex64::ONE; 8],
+            axes,
+            mask: 0,
+        });
+        let path = [(0, 1)];
+        let cap = (8 + 8 + 1) * size_of::<Complex64>();
+        assert!(price_at_rank::<true, 2>(&leaves, &path, 3, 0, &[], 1e9, cap).is_none());
+        assert!(price_at_rank::<true, 3>(&leaves, &path, 3, 0, &[], 1e9, cap - 1).is_none());
+        let plan = price_at_rank::<true, 3>(&leaves, &path, 3, 0, &[], 1e9, cap).unwrap();
+        assert_eq!(plan.peak, cap);
+        assert_eq!(
+            super::super::contract(leaves.to_vec(), plan),
+            Complex64::new(8., 0.)
+        );
+    }
+
+    #[test]
+    fn computing_the_larger_subtree_first_preserves_open_output_order() {
+        use super::super::outputs::{read_outputs, OUTPUT_BASE};
+        // Each subtree retains one open bit. The right subtree has the
+        // larger internal contraction, so it should finish first.
+        let leaves = [
+            vec![0, OUTPUT_BASE, 1],
+            vec![1],
+            vec![2, 3, 4],
+            vec![2, 3, 4, 0, OUTPUT_BASE + 1],
+        ]
+        .map(|axes| Leaf {
+            values: (0..1 << axes.len())
+                .map(|n| Complex64::new(1. + n as f64, 1. - 0.25 * n as f64))
+                .collect(),
+            axes,
+            mask: 0,
+        });
+        let path = [(0, 1), (2, 3), (4, 5)];
+        let cost =
+            |path: &[(usize, usize)], cap| price(&leaves, path, OUTPUT_BASE + 2, 0, &[], 1e9, cap);
+        let original = cost(&path, usize::MAX).unwrap();
+        let cap = original.peak - 64; // four complex entries held by the left child
+        assert!(cost(&path, cap).is_none());
+        let mut order = path;
+        assert!(!orient_for_memory(&leaves, &mut order, 0, cap - 1));
+        order = path;
+        assert!(orient_for_memory(&leaves, &mut order, 0, cap));
+        let recovered = cost(&order, cap).unwrap();
+        assert_eq!(recovered.peak, cap);
+        assert_ne!(
+            original.merges.last().unwrap().axes,
+            recovered.merges.last().unwrap().axes
+        );
+        let addresses = [2, 0, 3, 1, 2];
+        assert_eq!(
+            read_outputs(leaves.to_vec(), &original, 3, &addresses),
+            read_outputs(leaves.to_vec(), &recovered, 3, &addresses)
+        );
+    }
+
+    #[test]
+    fn refined_grid_plan_is_admitted_under_its_execution_cap() {
+        let circuit = crate::circuits::load_template("sycamore_sampling_53").unwrap();
+        let (leaves, _) = super::super::tests::folded_zero_output(&circuit, 40);
+        let workspace = 14 << 20;
+        let (plan, remaining) = partition_plan(&leaves, 20e9, workspace, 8).unwrap();
+        assert!(plan.fits(remaining, workspace));
+    }
+
+    #[test]
+    fn tight_butterfly_search_recovers_the_cirq_amplitude() {
+        let circuit = crate::circuits::load_template("butterfly_scrambler_32").unwrap();
+        let (leaves, factor) = super::super::tests::folded_zero_output(&circuit, 13);
+        let workspace = 20 << 10;
+        let (plan, remaining) = partition_plan(&leaves, 20e9, workspace, 8).unwrap();
+        assert!(plan.fits(remaining, workspace));
+        let amplitude = super::super::contract(leaves, plan) * factor;
+        let reference = Complex64::new(-3.2756706746183476e-6, -3.5111475755383462e-6);
+        assert!((amplitude - reference).norm() < 1e-12 * reference.norm());
+    }
+
+    #[test]
+    fn final_cut_recovers_one_trial_butterfly_amplitude() {
+        let circuit = crate::circuits::load_template("butterfly_scrambler_32").unwrap();
+        let (leaves, factor) = super::super::tests::folded_zero_output(&circuit, 13);
+        let workspace = 28 << 10;
+        let budget = 37.5 * trial_charge(leaves.len());
+        assert_eq!(partition_trials(leaves.len(), budget), 1);
+        let plan = search_with_cut_limit(&leaves, budget, workspace, 8).unwrap();
+        assert!(plan.fits(budget - trial_charge(leaves.len()), workspace));
+        let amplitude = super::super::contract(leaves, plan) * factor;
+        // Cirq at the original editor angles, zero input and output.
+        let reference = Complex64::new(-3.2756706746183476e-6, -3.5111475755383462e-6);
+        assert!((amplitude - reference).norm() < 1e-12 * reference.norm());
+    }
+
+    #[test]
+    fn last_cut_admission_matches_explicit_binary_cuts_on_small_trees() {
+        use rand::Rng;
+        let mut rng = StdRng::seed_from_u64(311);
+        for _ in 0..40 {
+            let n = rng.gen_range(4..=9);
+            let mut rows = vec![Vec::new(); n];
+            // Start with a cycle, then add parallel or long-range edges.
+            for edge in 0..2 * n {
+                let a = edge % n;
+                let b = if edge < n {
+                    (a + 1) % n
+                } else {
+                    (a + rng.gen_range(1..n)) % n
+                };
+                rows[a].push(edge);
+                rows[b].push(edge);
+            }
+            let leaves: Vec<_> = rows
+                .into_iter()
+                .map(|axes| Leaf {
+                    values: vec![Complex64::ONE; 1 << axes.len()],
+                    axes,
+                    mask: 0,
+                })
+                .collect();
+            let mut active: Vec<_> = (0..n).collect();
+            let mut path = Vec::new();
+            while active.len() > 1 {
+                let a = active.swap_remove(rng.gen_range(0..active.len()));
+                let b = active.swap_remove(rng.gen_range(0..active.len()));
+                active.push(n + path.len());
+                path.push((a, b));
+            }
+            let fit =
+                |cuts: &[usize], cap| price(&leaves, &path, 2 * n, 1, cuts, f64::INFINITY, cap);
+            let minimum = (0..2 * n)
+                .map(|e| fit(&[e], usize::MAX).unwrap().peak)
+                .min()
+                .unwrap();
+            assert!(fit(&[], minimum - 1).is_none());
+            assert!(fit(&[], minimum).is_some());
+        }
     }
 
     #[test]
@@ -586,6 +1261,104 @@ mod tests {
         assert_ne!(expected, Complex64::ZERO);
         let plan = price(&leaves, &next, 12, 0, &[], 1e12, 64 << 20).unwrap();
         assert_eq!(super::super::contract(leaves, plan), expected);
+    }
+
+    #[test]
+    #[ignore = "time native cut pricing on fixed candidate trees"]
+    fn sycamore_cut_pricing() {
+        use super::super::tests::folded_zero_output;
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let circuit = crate::circuits::load_template("sycamore_sampling_53").unwrap();
+        for depth in [29, 44, 53, 81] {
+            let (leaves, _) = folded_zero_output(&circuit, depth);
+            let graph = Graph::new(&leaves);
+            let vertices = (0..leaves.len()).collect::<Vec<_>>();
+            let mut rng = StdRng::seed_from_u64(42);
+            let orders: Vec<_> = (0..12)
+                .map(|_| {
+                    let mut path = Vec::new();
+                    graph.tree(&vertices, &mut path, &mut rng);
+                    refine(leaves.iter().map(|l| l.axes.clone()).collect(), &path)
+                })
+                .collect();
+            for workspace in [16 << 20, 128 << 20] {
+                let start = Instant::now();
+                let mut accepted = 0;
+                let mut selected = Vec::new();
+                for repeat in 0..5 {
+                    for path in &orders {
+                        let plan = black_box(price(
+                            &leaves,
+                            path,
+                            graph.edge_count,
+                            8,
+                            &[],
+                            f64::INFINITY,
+                            workspace,
+                        ));
+                        if let Some(plan) = plan {
+                            accepted += 1;
+                            if repeat == 0 {
+                                selected.push((plan.cuts, plan.peak, plan.work.to_bits()));
+                            }
+                        }
+                    }
+                }
+                eprintln!("price depth={depth} workspace={workspace} accepted={accepted} seconds={:.6} plans={selected:?}",
+                    start.elapsed().as_secs_f64());
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "survey final-cut feasibility across native workspace limits"]
+    fn final_cut_workspace_sweep() {
+        use super::super::tests::folded_zero_output;
+
+        let mut caps: Vec<_> = (10..27)
+            .flat_map(|p| (8..16).map(move |part| part << (p - 3)))
+            .collect();
+        caps.push(128 << 20);
+        for (name, depths) in [
+            ("sycamore_sampling_53", &[29, 36, 44, 53, 81][..]),
+            ("butterfly_scrambler_32", &[9, 13, 19][..]),
+            ("rewired_butterfly", &[9, 13, 19][..]),
+        ] {
+            let circuit = cut_restoration::sweep_circuit(name);
+            for &depth in depths {
+                let (leaves, _) = folded_zero_output(&circuit, depth);
+                let graph = Graph::new(&leaves);
+                let vertices = (0..leaves.len()).collect::<Vec<_>>();
+                let mut rng = StdRng::seed_from_u64(42);
+                for id in 0..12 {
+                    let mut path = Vec::new();
+                    graph.tree(&vertices, &mut path, &mut rng);
+                    let path = refine(leaves.iter().map(|l| l.axes.clone()).collect(), &path);
+                    for &cap in &caps {
+                        for limit in [1, 4, 8] {
+                            if let Some(p) = price(
+                                &leaves,
+                                &path,
+                                graph.edge_count,
+                                limit,
+                                &[],
+                                f64::INFINITY,
+                                cap,
+                            ) {
+                                println!(
+                                    "sweep,{name},{depth},{id},{cap},{limit},{},{},{}",
+                                    p.cuts.len(),
+                                    p.peak,
+                                    p.work
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

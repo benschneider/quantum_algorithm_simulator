@@ -83,6 +83,8 @@ Open **Qubit layouts > Sycamore 2×8 patch**. Choose **Entanglement cut** and us
 
 Compare rounds 7 and 11. Both states occupy all 256 Schmidt terms across the cut. The entropy drops at round 11 because their weights become less evenly distributed.
 
+The **Simulated state** column also works on wide product states and on cuts that pass once through the retained MPS chain, either between sites or between the two wires of one site. It uses the actual site order chosen for the circuit. For interleaved cuts it tries both directions along the chain and uses the cheaper sweep that fits. If both exceed the cut readout limits, it marks the state result unavailable. The gate bound is reported separately.
+
 ## Find a correlation
 
 - **Bell** — Click step 1. The two populated rows are `00` and `01`, so only q0 is uncertain. At step 2 the rows are `00` and `11`. Each wire now reads 1 half the time, and the two always agree.

@@ -194,3 +194,103 @@ fn bell_chain_matches_the_complex_analytic_state() {
         assert!((actual - expected).norm() < 1e-12, "address {bits}");
     }
 }
+
+#[test]
+fn thousand_wire_cuts_use_the_retained_chain() {
+    use quantsim_core::mps_ladder::CutOrder;
+    for wires in [999, 1000] {
+        let mut circuit = Circuit::new(wires);
+        circuit.initial_preps.fill(Some(QubitPrep::Plus));
+        phase_sweep(&mut circuit);
+        let state = run_mps(&circuit);
+        let shots = state.sample_wide(8, 311);
+        // Only one CRz crosses each wire-order cut. The smaller squared Schmidt value is
+        // (1 - cos(theta / 2)) / 2. All other gates are local to one side.
+        let p = (1. - (0.125_f64 / 2.).cos()) / 2.;
+        let entropy = -p * p.log2() - (1. - p) * (1. - p).log2();
+        for cut in [1, 2, 499, 500, wires - 1] {
+            let actual = state
+                .cut_readout(CutOrder::WireOrder, cut)
+                .unwrap()
+                .unwrap();
+            assert_eq!(actual.rank, 2);
+            assert!(
+                (actual.entropy_bits - entropy).abs() < 1e-10,
+                "{wires} wires, cut {cut}: {actual:?}"
+            );
+        }
+        if wires % 2 == 0 {
+            // q0 crosses one edge and q500 crosses two edges that share q500.
+            // Tracing either neighbor multiplies the coherence by cos(theta/2).
+            let q = (1. - (0.125_f64 / 2.).cos().powi(2)) / 2.;
+            let two = state
+                .cut_readout(CutOrder::PairedColumns, 1)
+                .unwrap()
+                .unwrap();
+            assert_eq!(two.rank, 4);
+            assert!(
+                (two.entropy_bits - (entropy - q * q.log2() - (1. - q) * (1. - q).log2())).abs()
+                    < 1e-10
+            );
+            // The middle half-register partition crosses three disjoint edges.
+            let balanced = state
+                .cut_readout(CutOrder::PairedColumns, 250)
+                .unwrap()
+                .unwrap();
+            assert_eq!(balanced.rank, 8);
+            assert!((balanced.entropy_bits - 3. * entropy).abs() < 1e-10);
+        }
+        assert_eq!(state.sample_wide(8, 311), shots);
+    }
+}
+
+#[test]
+#[ignore = "release timing of readout on already-prepared chain states"]
+fn time_physical_cut_readouts() {
+    use quantsim_core::{core::schmidt::cut_readout, mps_ladder::CutOrder};
+    use std::{hint::black_box, time::Instant};
+
+    for wires in [16, 1000] {
+        let mut circuit = Circuit::new(wires);
+        circuit.initial_preps.fill(Some(QubitPrep::Plus));
+        phase_sweep(&mut circuit);
+        let chain = run_mps(&circuit);
+        let dense = (wires == 16).then(|| {
+            circuit
+                .run_prefix(circuit.steps.len(), &Default::default())
+                .final_state_vector
+                .unwrap()
+        });
+        for (order, cut) in [
+            (CutOrder::WireOrder, wires / 2),
+            (CutOrder::WireOrder, wires / 2 + 1),
+            (CutOrder::PairedColumns, 1),
+            (CutOrder::PairedColumns, wires / 4),
+        ] {
+            let mut mps_us = Vec::new();
+            let mut dense_us = Vec::new();
+            for round in 0..15 {
+                for mps in [round % 2 == 0, round % 2 != 0] {
+                    let start = Instant::now();
+                    if mps {
+                        for _ in 0..16 {
+                            black_box(chain.cut_readout(order, cut).unwrap().unwrap());
+                        }
+                        mps_us.push(start.elapsed().as_secs_f64() * 1e6 / 16.0);
+                    } else if let Some(dense) = &dense {
+                        black_box(cut_readout(dense, wires, order, cut).unwrap());
+                        dense_us.push(start.elapsed().as_secs_f64() * 1e6);
+                    }
+                }
+            }
+            mps_us.sort_by(f64::total_cmp);
+            dense_us.sort_by(f64::total_cmp);
+            eprintln!(
+                "{wires} wires, {order:?} cut {cut}, MPS {:.2} us, dense {:?} us, retained {} bytes",
+                mps_us[7],
+                dense_us.get(7),
+                chain.retained_bytes()
+            );
+        }
+    }
+}

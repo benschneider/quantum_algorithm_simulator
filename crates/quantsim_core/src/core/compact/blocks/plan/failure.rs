@@ -63,8 +63,39 @@ mod tests {
                 edge += 1;
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use super::super::probe_projected;
+            // A refused contraction incurs the setup and only the trials
+            // launched. Each of these 13-leaf orders costs 13,000 units.
+            for (reserve, expected) in [
+                (None, 76_000.),
+                (Some(195_000.), 37_000.),
+                (Some(240_000.), 24_000.),
+            ] {
+                assert_eq!(
+                    probe_projected(&leaves, 6e6, 24_000., reserve, false).err(),
+                    Some(expected)
+                );
+            }
+            assert_eq!(
+                probe_projected(&leaves, 6e6, 24_000., None, true).err(),
+                Some(76_000.)
+            );
+            assert_eq!(
+                probe_projected(&leaves, 6e6, 24_000., None, true).err(),
+                Some(24_000.)
+            );
+        }
         assert!(select(&leaves, &[1, 2, 3], 1e6).is_none());
         assert!(known(&leaves, 2, 12));
+        // Reusing a structural failure is free, but an earlier projection
+        // in this lookup still counts against subsequent search allowances.
+        use super::super::{search_priced, Decline, Pass};
+        assert!(matches!(
+            search_priced(&leaves, &[1, 2, 3], 1e6, Pass::Original { spent_ns: 500. }),
+            Err(Decline::NoOrder { spent_ns: 500. })
+        ));
         assert!(!known(&leaves, 2, 13));
         assert!(!known(&leaves, 1, 12));
         assert!(select(&leaves, &[5, 5, 7, 8], f64::MAX).is_none());

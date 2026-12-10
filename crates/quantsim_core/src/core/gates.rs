@@ -7,6 +7,7 @@
 pub mod matrix_builders;
 pub mod parametric;
 pub mod registry;
+pub(in crate::core) use parametric::{pauli_power_matrix, phased_x_power, z_eigenvalue};
 #[cfg(test)]
 mod tests;
 pub use crate::core::endian_utils::*;

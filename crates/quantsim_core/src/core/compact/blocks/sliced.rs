@@ -6,9 +6,10 @@ mod partition;
 fn project(leaves: &mut [Leaf], address: u128) {
     for l in leaves {
         if l.mask != 0 {
-            let n = 1 << l.axes.len();
-            if l.mask & address != 0 {
-                l.values.copy_within(n..2 * n, 0);
+            let row = l.row_range(address);
+            let n = row.len();
+            if row.start != 0 {
+                l.values.copy_within(row, 0);
             }
             l.values.truncate(n);
             l.mask = 0;
@@ -32,11 +33,15 @@ fn fold_small(leaves: &mut Vec<Leaf>) {
     }
     let mut pending = (0..leaves.len()).collect::<Vec<_>>();
     while let Some(i) = pending.pop() {
+        if leaves[i].mask != 0 {
+            continue;
+        }
         let a = &leaves[i].axes;
         let choice = a
             .iter()
             .filter(|&&e| e < internal_end)
             .map(|&e| owners[e] ^ i)
+            .filter(|&j| leaves[j].mask == 0)
             .filter_map(|j| {
                 let b = &leaves[j].axes;
                 let common = a.iter().filter(|e| b.contains(e)).count();
@@ -67,6 +72,28 @@ fn fold_small(leaves: &mut Vec<Leaf>) {
     leaves.retain(|l| !l.values.is_empty());
 }
 
+/// Contract fixed output bras and their constant neighbors once for the batch.
+/// Varying bras retain their original row order and address masks.
+pub(super) fn fixed_batch(leaves: &[Leaf], addresses: &[u128]) -> Option<Vec<Leaf>> {
+    let &first = addresses.first()?;
+    let varying = addresses.iter().fold(0, |bits, a| bits | (first ^ a));
+    if varying == 0
+        || !leaves
+            .iter()
+            .any(|l| l.mask != 0 && l.mask & varying == 0 && !l.axes.is_empty())
+    {
+        return None;
+    }
+    let mut reduced = leaves.to_vec();
+    for leaf in &mut reduced {
+        if leaf.mask & varying == 0 {
+            project(std::slice::from_mut(leaf), first);
+        }
+    }
+    fold_small(&mut reduced);
+    (reduced.len() < leaves.len()).then_some(reduced)
+}
+
 // Turn a cut assignment into an ordinary batch address. Each leaf keeps
 // only the bits for cuts touching it; its other axes stay in their old order.
 fn pack_rows(leaf: &mut Leaf, cuts: &[usize]) {
@@ -87,24 +114,77 @@ fn pack_rows(leaf: &mut Leaf, cuts: &[usize]) {
         .collect();
     strides.extend(bits);
     leaf.axes.retain(|edge| !cuts.contains(edge));
-    let mut values = Vec::with_capacity(leaf.values.len());
-    let mut source = 0;
+    if strides.iter().enumerate().all(|(i, &bit)| bit == 1 << i) {
+        // The cut bits already index consecutive rows in assignment order.
+        return;
+    }
     let mut delta = 0;
     for bit in &mut strides {
         delta ^= *bit;
         *bit = delta;
     }
-    values.push(leaf.values[0]);
-    for next in 1..leaf.values.len() {
-        source ^= strides[next.trailing_zeros() as usize];
-        values.push(leaf.values[source]);
-    }
-    leaf.values = values;
+    leaf.values = evaluate::pack(&leaf.values, &strides, 1);
 }
 
 fn search_charge(leaves: &[Leaf]) -> f64 {
     48_000. * leaves.len() as f64
 }
+
+// After the ordinary order exceeds its cost limit, a known output can
+// remove dimensions before another tree is priced. Charge earlier attempts.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn try_projected_order(
+    mut leaves: Vec<Leaf>,
+    address: u128,
+    budget: f64,
+    spent: f64,
+) -> Option<Vec<Complex64>> {
+    #[cfg(test)]
+    if std::env::var_os("QUANTSIM_FOLDED_RETRY").as_deref() == Some(std::ffi::OsStr::new("off")) {
+        return None;
+    }
+    let budget = budget.min(MAX_RETRY_WORK);
+    let spent_ns = spent + plan::estimated_order_ns(leaves.len());
+    if spent_ns >= 0.04 * budget {
+        return None;
+    }
+    project(&mut leaves, address);
+    fold_small(&mut leaves);
+    let pass = plan::Pass::Projected { spent_ns };
+    #[cfg(test)]
+    let pass = if std::env::var_os("QUANTSIM_REFERENCE_ORDERS").is_some() {
+        plan::Pass::Bounded { spent_ns }
+    } else {
+        pass
+    };
+    #[cfg(test)]
+    let timer = std::env::var_os("QUANTSIM_TRACE_ORDERS").map(|_| std::time::Instant::now());
+    let decision = plan::search(&leaves, &[0], budget - spent_ns, pass);
+    #[cfg(test)]
+    if let Some(t) = timer {
+        eprintln!("projected_ns {}", t.elapsed().as_nanos());
+    }
+    let (merges, peak) = decision.ok()?;
+    Some(evaluate::evaluate(&leaves, &merges, &[0], peak))
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) fn probe_fixed(
+    mut leaves: Vec<Leaf>,
+    address: u128,
+    budget: f64,
+    peel_charge: f64,
+    reserved_planning: Option<f64>,
+    cache: bool,
+) -> Result<Vec<Complex64>, f64> {
+    let setup = peel_charge + plan::estimated_order_ns(leaves.len());
+    project(&mut leaves, address);
+    fold_small(&mut leaves);
+    let (merges, peak) = plan::probe_projected(&leaves, budget, setup, reserved_planning, cache)?;
+    Ok(evaluate::evaluate(&leaves, &merges, &[0], peak))
+}
+
+pub(super) const MAX_RETRY_WORK: f64 = 20e9;
 
 pub(super) fn try_value(
     mut leaves: Vec<Leaf>,
@@ -115,7 +195,7 @@ pub(super) fn try_value(
     let &address = addresses.first()?;
     // Price the entire sum against the fallback. Bound automatic retries even
     // when the dense alternative's estimated cost is astronomically large.
-    let budget = (budget - spent).min(20e9);
+    let budget = (budget - spent).min(MAX_RETRY_WORK);
     let search_charge = search_charge(&leaves);
     if search_charge > 0.04 * budget {
         return None;
@@ -152,7 +232,10 @@ fn contract(mut leaves: Vec<Leaf>, plan: partition::Plan) -> Complex64 {
         );
     }
     let addresses: Vec<_> = (0..(1u128 << plan.cuts.len())).collect();
-    let values = evaluate::slice_batch(&leaves, &plan.merges, &addresses);
+    sum_assignments(evaluate::slice_batch(&leaves, &plan.merges, &addresses))
+}
+
+fn sum_assignments(values: Vec<Complex64>) -> Complex64 {
     let mut sum = Complex64::ZERO;
     let mut correction = Complex64::ZERO;
     // The evaluator returns results in assignment order even when it visits

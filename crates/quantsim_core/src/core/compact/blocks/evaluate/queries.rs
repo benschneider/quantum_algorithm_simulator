@@ -12,6 +12,7 @@ struct Batch<'a> {
     merges: &'a [Merge],
     contractions: &'a [Contraction],
     shared: Vec<HashMap<u128, Slot>>,
+    kernel_workers: usize,
 }
 
 impl Batch<'_> {
@@ -24,7 +25,7 @@ impl Batch<'_> {
         let compute = || {
             let left = self.visit(merge.left, address, current);
             let right = self.visit(merge.right, address, current);
-            self.contractions[step].apply(&left, &right, 1)
+            self.contractions[step].apply(&left, &right, self.kernel_workers)
         };
         // Dependencies point strictly down the tree. Initializers never park a
         // Rayon job to fork more work, so competing keys can wait safely.
@@ -33,7 +34,11 @@ impl Batch<'_> {
             Cache::CurrentKey => current,
             Cache::None => return Cow::Owned(compute()),
         };
-        Cow::Borrowed(slot.get_or_init(compute))
+        Cow::Borrowed(
+            slot.get_or_init(|| {
+                self.contractions[step].cache_order(compute(), self.kernel_workers)
+            }),
+        )
     }
 }
 
@@ -50,6 +55,21 @@ pub(super) fn batch(
     // Reserve the planner's entire shared cache first, then allow one live
     // traversal and one streamed tensor per simultaneously executing lane.
     let lanes = workers.min((MAX_LIVE_BYTES - CACHE_BYTES) / (tree_peak + stream_bytes));
+    batch_groups(leaves, merges, contractions, addresses, lanes, 1)
+}
+
+pub(super) fn batch_groups(
+    leaves: &[Leaf],
+    merges: &[Merge],
+    contractions: &[Contraction],
+    addresses: &[u128],
+    lanes: usize,
+    kernel_workers: usize,
+) -> Option<Vec<Complex64>> {
+    // A shared AllKeys slot may block another Rayon job. Nested parallel
+    // kernels are safe only for independent groups with private caches.
+    debug_assert!(kernel_workers == 1 || merges.iter().all(|m| m.cache != Cache::AllKeys));
+    let stream = merges.iter().find(|m| m.cache == Cache::CurrentKey);
     if lanes < 2 || addresses.len() < 2 {
         return None;
     }
@@ -84,6 +104,7 @@ pub(super) fn batch(
         merges,
         contractions,
         shared,
+        kernel_workers,
     };
     let root = leaves.len() + merges.len() - 1;
     let grain = groups.len().div_ceil(lanes);

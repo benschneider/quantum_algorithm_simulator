@@ -141,6 +141,12 @@ fn prepare(
         Some(plan) => plan.clone(),
         None => partition::search(&leaves, budget, workspace)?,
     };
+    #[cfg(test)]
+    let plan = if varying != 0 && std::env::var_os("QUANTSIM_SECOND_SLOT").is_some() {
+        partition::second_slot(&leaves, plan, workspace)
+    } else {
+        plan
+    };
     Some(Cube {
         leaves,
         plan,
@@ -148,7 +154,7 @@ fn prepare(
     })
 }
 
-fn read_outputs(
+pub(super) fn read_outputs(
     mut leaves: Vec<Leaf>,
     plan: &partition::Plan,
     varying: u128,
@@ -385,6 +391,7 @@ mod tests {
                 cache: plan::Cache::None,
             }],
             peak: 256,
+            workspace_bytes: 256,
             work: 0.,
         };
         let qs = [1u128 << 127, 8, (1u128 << 127) | 8, 0, 8];
