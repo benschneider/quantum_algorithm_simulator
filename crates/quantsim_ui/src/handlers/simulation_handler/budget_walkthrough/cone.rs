@@ -120,7 +120,8 @@ pub(super) fn recover<'a>(
     mut accept: impl FnMut(Readout<'a>, &[usize]) -> Result<(), String>,
 ) -> Result<Coverage, String> {
     // Reserve affordable dense results first. Replacing one with a cheaper
-    // temporal plan returns its unused work to this step's execution allowance.
+    // readout returns its unused work to this step's execution allowance.
+    let fair_work = allowance.execution.amplitude_visits / group.wires.len();
     let mut dense = Vec::new();
     let mut cover = visit(
         circuit,
@@ -165,14 +166,28 @@ pub(super) fn recover<'a>(
     // Wires with the same last interaction share the contraction leading to
     // that gate. Only their trailing local rotations may differ.
     let mut partners = std::collections::HashMap::new();
+    let mut wire_order = Vec::new();
+    let mut ranks = std::collections::HashMap::new();
     if search.is_some() && spend(scans, group.ops.len()) {
         for op in &group.ops {
+            // Price the same outputs first if the circuit's wires are relabeled.
+            for &q in &op.qubits {
+                ranks.entry(q as usize).or_insert_with(|| {
+                    wire_order.push(q as usize);
+                    wire_order.len() - 1
+                });
+            }
             if let &[a, b] = op.qubits.as_slice() {
                 partners.insert(a as usize, b as usize);
                 partners.insert(b as usize, a as usize);
             }
         }
     }
+    let wires = if wire_order.len() == group.wires.len() {
+        &wire_order
+    } else {
+        &group.wires
+    };
     let mut temporal = |outputs: &[usize], work: usize| {
         let (search, scan_cost) = search?;
         if work == 0 || !spend(scans, *scan_cost) {
@@ -180,13 +195,37 @@ pub(super) fn recover<'a>(
         }
         search.select(outputs, budget, work as u64)
     };
+    // Use an independent search allowance so failed contraction orders cannot
+    // consume the structural scans reserved for known temporal readouts.
+    let mut folded = |outputs: &[usize], work: u64| {
+        let (validated, scan_cost) = search?;
+        if work == 0 || !spend(&mut allowance.folded_scans, *scan_cost) {
+            return None;
+        }
+        if !spend(&mut allowance.preview_scans, *scan_cost) {
+            allowance.preview_deferred = true;
+            return None;
+        }
+        validated.folded(outputs, budget, work)
+    };
     cover.bytes = 0;
     let mut known = std::collections::HashSet::new();
     for (cone, outputs) in dense {
         let bytes = dense_bytes(cone.wires.len()).expect("admitted dense cone");
         let work = dense_work(bytes, cone.ops.len(), cone.wires.len());
-        if let Some(plan) = temporal(&outputs, work.saturating_sub(1)).and_then(|cut| cut.compile())
-        {
+        let cut = temporal(&outputs, work.saturating_sub(1));
+        let price = cut.as_ref().map_or(work, |cut| cut.work() as usize);
+        // Give expensive reserved cones the same folded alternative as later readouts.
+        let cheaper = if price > fair_work * outputs.len() {
+            folded(&outputs, price.saturating_sub(1) as u64)
+        } else {
+            None
+        };
+        if let Some(plan) = cheaper {
+            allowance.execution.amplitude_visits += work - plan.work() as usize;
+            cover.bytes = cover.bytes.max(plan.workspace_bytes());
+            accept(Readout::Folded(plan), &outputs)?;
+        } else if let Some(plan) = cut.and_then(|cut| cut.compile()) {
             allowance.execution.amplitude_visits += work - plan.work() as usize;
             cover.bytes = cover.bytes.max(plan.workspace_bytes());
             accept(Readout::Temporal(plan), &outputs)?;
@@ -196,21 +235,9 @@ pub(super) fn recover<'a>(
         }
         known.extend(outputs);
     }
-    if let Some((validated, scan_cost)) = search {
-        // Use an independent search allowance so failed contraction orders cannot
-        // consume the structural scans reserved for known temporal readouts.
-        let mut folded = |outputs: &[usize], work: u64| {
-            if work == 0 || !spend(&mut allowance.folded_scans, *scan_cost) {
-                return None;
-            }
-            if !spend(&mut allowance.preview_scans, *scan_cost) {
-                allowance.preview_deferred = true;
-                return None;
-            }
-            validated.folded(outputs, budget, work)
-        };
+    if search.is_some() {
         let mut saved_work = 0;
-        for &wire in &group.wires {
+        for &wire in wires {
             if known.contains(&wire) {
                 continue;
             }
@@ -256,7 +283,7 @@ pub(super) fn recover<'a>(
         // Let all the previously affordable wires reserve their work before
         // spending the savings on the ones that were still missing.
         allowance.execution.amplitude_visits += saved_work;
-        for &wire in &group.wires {
+        for &wire in wires {
             if known.contains(&wire) || allowance.execution.amplitude_visits == 0 {
                 continue;
             }
@@ -264,7 +291,11 @@ pub(super) fn recover<'a>(
             let single = std::slice::from_ref(&wire);
             let work = allowance.execution.amplitude_visits as u64;
             let shared = match partners.get(&wire) {
-                Some(&b) if wire < b && partners.get(&b) == Some(&wire) && !known.contains(&b) => {
+                Some(&b)
+                    if ranks[&wire] < ranks[&b]
+                        && partners.get(&b) == Some(&wire)
+                        && !known.contains(&b) =>
+                {
                     pair = [wire, b];
                     folded(&pair, work).map(|plan| (plan, pair.as_slice()))
                 }

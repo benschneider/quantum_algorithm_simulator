@@ -63,8 +63,8 @@ fn sycamore_sampling_preserves_calibrated_cycles_and_bounds_the_readout() {
             _ => assert_eq!(marker.unwrap().availability, Partial, "step {step}"),
         }
         let minimum = match step {
-            0..=27 => 53,
-            28..=30 => 45,
+            0..=29 => 53,
+            30 => 45,
             31..=34 => 21,
             35..=38 => 8,
             39..=42 => 6,
@@ -117,6 +117,70 @@ fn sycamore_sampling_preserves_calibrated_cycles_and_bounds_the_readout() {
     assert_eq!(trace.wire_one.len(), 53);
     assert_eq!(trace.wire_one, selected_final);
     assert_eq!(app.state.ui_state.current_timestep, 81);
+}
+
+#[test]
+fn sycamore_rotation_layers_resolve_every_wire_after_direct_jumps() {
+    use std::collections::BTreeMap;
+
+    let name = "sycamore_sampling_53.json";
+    for edited in [false, true] {
+        let mut app = QCSimApp::default();
+        let fixture = if edited {
+            // Apply the same edit as the sampler benchmark, before the editor imports f32 angles.
+            let raw = quantsim_core::circuits::get_circuit(name).unwrap();
+            let mut data: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            for layer in data["steps"].as_array_mut().unwrap() {
+                for gate in layer.as_array_mut().unwrap() {
+                    for q in gate["qubits"].as_array_mut().unwrap() {
+                        *q = (52 - q.as_u64().unwrap()).into();
+                    }
+                    if gate["id"] == "FSim" {
+                        gate["params"][0] = (gate["params"][0].as_f64().unwrap() + 0.31).into();
+                    }
+                }
+            }
+            app.handle_message(Message::UpdateCircuitFromJson(data.to_string()));
+            app.handle_message(Message::SetWalkthroughBudgetBytes(Some(1 << 20)));
+            include_str!("../../../tests/data/sycamore-53-edited-marginals.json")
+        } else {
+            app.handle_message(Message::LoadTemplate(name.into()));
+            include_str!("../../../tests/data/sycamore-53-cone-marginals.json")
+        };
+        let reference: BTreeMap<usize, Vec<Option<f64>>> = serde_json::from_str(fixture).unwrap();
+        // Neither selection can reuse the preceding timestep's displayed probabilities.
+        for step in [29, 28] {
+            app.handle_message(Message::SelectTimestep(step));
+            assert_eq!(app.state.ui_state.error_message, None);
+            let trace = app.state.simulation_state.walkthrough.as_ref().unwrap();
+            assert_eq!(trace.budget_bytes, 1 << 20);
+            assert_eq!(trace.wire_one.len(), 53);
+            assert_eq!(reference[&step].len(), 53);
+            let mut max_error = 0.0_f64;
+            for (q, p) in trace.wire_one.iter().enumerate() {
+                let actual =
+                    p.unwrap_or_else(|| panic!("edited={edited} step {step} q{q} missing"));
+                let error = (actual - reference[&step][q].unwrap()).abs();
+                assert!(
+                    error < 2e-7,
+                    "edited={edited} step {step} q{q} error {error:e}"
+                );
+                max_error = max_error.max(error);
+            }
+            assert!(trace
+                .required_bytes
+                .is_some_and(|bytes| bytes <= trace.budget_bytes));
+            assert!(!app
+                .state
+                .circuit_state
+                .walkthrough_steps
+                .contains_key(&step));
+            eprintln!(
+                "edited={edited} step {step}: 53 marginals, {} workspace bytes, max error {max_error:e}",
+                trace.required_bytes.unwrap()
+            );
+        }
+    }
 }
 
 #[test]
