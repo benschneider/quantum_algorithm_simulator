@@ -17,6 +17,21 @@ On the calibrated 53-wire seed-zero circuit, the offline calculation completed t
 
 Two findings guide the next experiment. Sharing small intermediate tensors across two workers helped on a checked batch. With one worker a simpler cache took about the same time and used less memory. Also, rearranging 16 contributions into a small matrix gave a poor low-rank approximation in each of the three balanced partitions. This was a test of one batch. Compression could still work inside an individual region.
 
+### How many individual wires could the editor read at 1 MiB?
+
+On 10 December 2026 we ran **Resolve missing wires** at each of the 82 prefixes of the 53-wire circuit at `46a7e4d`. We repeated the sweep after reversing the wire labels and adding 0.31 radians to every fSim exchange angle. Both circuits returned all 53 probabilities through step 34. Step 35 applies 24 fSim gates. The quick read returned eight wires on each circuit.
+
+| Editor readout at 1 MiB | Original | Edited |
+| --- | ---: | ---: |
+| Wires after Resolve at step 35 | 23 of 53 | 22 of 53 |
+| Last step with any wire probability | 62 | 58 |
+| Wire probabilities checked across the sweep | 2,047 | 2,031 |
+| Largest absolute difference from the Cirq reference | 2.06 × 10⁻⁷ | 2.80 × 10⁻⁷ |
+
+At step 35 the resolver spent its remaining work allowance trying one pair and then its two endpoints. Fourteen original groups and fifteen edited groups never got a turn. Given a fresh allowance individually, 16 of the missing original wires and 19 of the missing edited wires fit the same memory budget. Reversing just the labels also changed which wires the queue reached. This points to ordering the requests by the interactions they depend on. The 1 MiB limit covers modeled contraction workspace. Peak process memory in these native runs was 16.13 MiB and 16.97 MiB respectively.
+
+The independent check contracted each wire’s backward cone with Cirq gate matrices in double precision. For the original it used the published angles, and for the edit it used the parameters after the editor’s float32 import. These are individual probabilities of measuring 1. Joint sampling has its own verification below.
+
 ## What remains open?
 
 - **Choose reuse by cost.** For a large batch of nearby addresses, the Rust solver can group them into pages and retain contractions that depend only on unchanged bits. If that plan declines, it can price a single contraction with the varying output bits left open. Selecting cache locations jointly with a general batch partition remains an offline prototype. Before adopting it, compare against the existing cache across edited circuits, scattered addresses and worker counts. Charge planning time, intermediate storage and per-worker scratch space.
