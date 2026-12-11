@@ -17,6 +17,7 @@ mod local_budget;
 mod distance_split;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod distance_split_cost;
+mod interval;
 mod memo;
 #[cfg(not(target_arch = "wasm32"))]
 mod relocate;
@@ -26,13 +27,17 @@ mod reuse_bounds;
 pub(super) use reuse_bounds::second_slot;
 mod window;
 
+const CUT_WINDOW_PASSES: usize = 4;
+
 #[derive(Clone)]
 pub(super) struct Plan {
     pub cuts: Vec<usize>,
     pub merges: Vec<Merge>,
     pub peak: usize,
-    // Total simultaneous tree and retained-entry payload plus cache bookkeeping.
+    // Larger of execution payload (tree, retained entries and cache) and planning scratch.
     pub workspace_bytes: usize,
+    // Sequential tree refinements can change the execution peak after the search ran.
+    pub planning_bytes: usize,
     pub work: f64,
 }
 
@@ -43,6 +48,12 @@ fn cache_bytes(rank: usize) -> usize {
 }
 
 impl Plan {
+    fn with_planning_bytes(mut self, bytes: usize) -> Self {
+        self.planning_bytes = bytes;
+        self.workspace_bytes = self.workspace_bytes.max(bytes);
+        self
+    }
+
     pub(super) fn fits(&self, budget: f64, workspace: usize) -> bool {
         self.work < budget && self.workspace_bytes <= workspace
     }
@@ -570,6 +581,7 @@ fn price_at_rank<const FIXED_LAYOUT: bool, const RANK_LIMIT: usize>(
                 merges,
                 peak: *peak.last()? as usize,
                 workspace_bytes: *peak.last()? as usize,
+                planning_bytes: 0,
             };
             if !plan.cuts.is_empty() {
                 choose_reuse(leaves, &mut plan, workspace, &retained);
@@ -677,6 +689,7 @@ pub(super) fn search_charged(
     workspace: usize,
 ) -> Option<(Plan, f64)> {
     let (plan, remaining) = memo::search(leaves, budget, workspace)?;
+    let planning_bytes = plan.planning_bytes;
     #[cfg(not(target_arch = "wasm32"))]
     let (plan, remaining) = relocate::for_readout(leaves, plan, workspace, remaining);
     #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -685,7 +698,7 @@ pub(super) fn search_charged(
     } else {
         plan
     };
-    Some((plan, budget - remaining))
+    Some((plan.with_planning_bytes(planning_bytes), budget - remaining))
 }
 
 #[cfg(test)]
@@ -711,7 +724,9 @@ fn partition_plan(
         max_cuts,
         workspace.saturating_add(workspace / 2),
     )?;
-    Some(restore_layout_cuts(leaves, plan, workspace, remaining))
+    let planning_bytes = plan.planning_bytes;
+    let (plan, remaining) = restore_layout_cuts(leaves, plan, workspace, remaining);
+    Some((plan.with_planning_bytes(planning_bytes), remaining))
 }
 
 // Revisit one cut at a time on the winning tree. Keeping another axis may
@@ -820,6 +835,25 @@ fn partition_search(
         ));
     }
 
+    let mut planning_bytes = 0;
+    if let Some(proposal) = interval::Proposal::new(leaves, graph.edge_count, workspace, budget)
+        .filter(|p| p.charge <= remaining)
+    {
+        // Every primary tree declined. Try one traversal and debit its work
+        // even if the subsequent child-order fallback is the one that fits.
+        remaining -= proposal.charge;
+        planning_bytes = proposal.bytes;
+        if let Some(plan) = proposal.try_order(
+            leaves,
+            &alternate_orders[0],
+            max_cuts,
+            planning_cap,
+            remaining,
+        ) {
+            return Some((plan.with_planning_bytes(planning_bytes), remaining));
+        }
+    }
+
     // Keep the original trees for a possible second pricing pass. Only the
     // order of evaluating children changes in the first rescue search.
     let oriented: Vec<_> = alternate_orders
@@ -853,7 +887,7 @@ fn partition_search(
             .as_ref()
             .is_some_and(|p| charge > 0.04 * p.work || p.work + charge >= remaining)
     {
-        return strict.map(|p| (p, remaining));
+        return strict.map(|p| (p.with_planning_bytes(planning_bytes), remaining));
     }
     remaining -= charge;
     let candidate = best_at(&alternate_orders, planning_cap, remaining)
@@ -863,7 +897,7 @@ fn partition_search(
         (Some(original), _) => original,
         (None, candidate) => candidate?,
     };
-    Some((plan, remaining))
+    Some((plan.with_planning_bytes(planning_bytes), remaining))
 }
 
 fn at_workspace(
@@ -914,7 +948,7 @@ fn refine_cuts(leaves: &[Leaf], edges: usize, winner: Plan, workspace: usize) ->
         .collect::<Vec<_>>();
     let mut path = refine(axes.clone(), &path);
     let mut best = winner;
-    for attempt in 0..=4 {
+    for attempt in 0..=CUT_WINDOW_PASSES {
         if attempt > 0 {
             let Some(next) = window::refine(axes.clone(), &path) else {
                 break;

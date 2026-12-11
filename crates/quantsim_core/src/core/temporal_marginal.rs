@@ -542,6 +542,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn shared_step_35_marginals_fit_the_editor_limits() {
+        let circuit = crate::circuits::load_template("sycamore_sampling_53").unwrap();
+        let search = TemporalMarginalSearch::new(&circuit, 35).unwrap();
+        let workspace = 1 << 20;
+        let work = 1_000_000_000;
+        let result = search.sliced_readout(&[16, 25], workspace, work).unwrap();
+        assert!(result.workspace_bytes <= workspace && result.work <= work);
+
+        // Independent complex128 Cirq contractions use the published gate angles.
+        let reference = [0.500540602696982, 0.5003781971183628];
+        assert_eq!(result.probabilities.len(), reference.len());
+        for (actual, expected) in result.probabilities.iter().zip(reference) {
+            assert!((actual - expected).abs() < 2e-9, "{actual} vs {expected}");
+        }
+    }
+
     fn fixture(w: [u32; 9]) -> Circuit {
         let mut c = Circuit::new(9);
         c.initial_preps[w[0] as usize] = Some(QubitPrep::Plus);

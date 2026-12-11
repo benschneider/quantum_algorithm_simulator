@@ -142,6 +142,7 @@ pub(in crate::core::compact::blocks) fn bounded_outputs(
                 merges: Vec::new(),
                 peak: 0,
                 workspace_bytes: 0,
+                planning_bytes: 0,
                 work: 1.,
             },
             0.,
@@ -502,6 +503,7 @@ mod tests {
             }],
             peak: 256,
             workspace_bytes: 256,
+            planning_bytes: 0,
             work: 0.,
         };
         let qs = [1u128 << 127, 8, (1u128 << 127) | 8, 0, 8];

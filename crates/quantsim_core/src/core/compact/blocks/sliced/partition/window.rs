@@ -2,6 +2,17 @@
 use super::{local_work, outer};
 
 const WIDTH: usize = 10;
+const REGIONS: usize = 4;
+
+/// Upper price for the subset-DP comparisons and setup of every tested region.
+pub(super) fn work_bound(leaves: usize) -> f64 {
+    if leaves < WIDTH {
+        return 0.;
+    }
+    let subsets = 1usize << WIDTH;
+    let bipartitions = (3usize.pow(WIDTH as u32) - 2 * subsets + 1) / 2;
+    (REGIONS * (16 * bipartitions + 32 * subsets)) as f64
+}
 
 fn optimize_region(frontier: &[usize], axes: &[Vec<usize>]) -> (f64, Vec<usize>) {
     // The boundary of a subset loses both ends of every internal edge.
@@ -123,7 +134,7 @@ pub(super) fn refine(
                 best = Some((frontier, slots, split));
             }
         }
-        if tried.len() == 4 {
+        if tried.len() == REGIONS {
             break;
         }
     }

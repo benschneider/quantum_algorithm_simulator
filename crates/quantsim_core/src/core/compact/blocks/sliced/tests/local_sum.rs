@@ -172,6 +172,7 @@ fn retained_rows_depend_only_on_cuts_crossing_the_branch() {
         work: 0.,
         peak: 0,
         workspace_bytes: 0,
+        planning_bytes: 0,
     };
     let val = |re, im| Complex64::new(re, im);
     for edit in [0., 0.625] {
@@ -235,6 +236,7 @@ fn independent_dots_close_their_cuts_before_multiplication() {
         work: 0.,
         peak: 0,
         workspace_bytes: 0,
+        planning_bytes: 0,
     };
     let local = analyze(&leaves, &plan);
     assert_eq!(local.closed, [1, 2, 4, 0, 0]);
@@ -295,6 +297,7 @@ fn retained_branch_timing_control() {
         work: 0.,
         peak: 0,
         workspace_bytes: 0,
+        planning_bytes: 0,
     };
     let local = analyze(&leaves, &plan);
     let retained = retained_branch(&plan, &local, 1 << 20).unwrap();
