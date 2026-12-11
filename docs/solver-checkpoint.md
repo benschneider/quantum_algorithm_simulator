@@ -32,6 +32,12 @@ At step 35 the resolver spent its remaining work allowance trying one pair and t
 
 The independent check contracted each wire’s backward cone with Cirq gate matrices in double precision. For the original it used the published angles, and for the edit it used the parameters after the editor’s float32 import. These are individual probabilities of measuring 1. Joint sampling has its own verification below.
 
+We then ranked missing wires by the number of paths feeding them through earlier two-wire interactions. Wires that share their last interaction can share a contraction. If that pair declines, other groups get a turn before its endpoints are tried separately. At the same limits this returned **41 of 53 wires at step 35** and **29 at step 39** on both circuits. They now expose the same physical wires through step 62. Cirq checked all 4,494 displayed values, including 416 additional ones. Every previously displayed probability kept its exact floating-point value.
+
+At step 35, median Resolve time across three fresh native runs rose from 1.10 s to 1.95 s on the original and from 0.85 s to 1.95 s on the edit. The ranked requests used 1,024,368 bytes of peak sliced workspace in both cases.
+
+All twelve missing wires at step 35 still declined when given fresh requests, even with twice the workspace. With 1 MiB and twice the per-request work allowance, two more single-wire contractions succeeded in each circuit. Each used 860,200 bytes of estimated tensor workspace and about 1.05 billion work units. Those two contractions give a concrete target for improving the contraction order under the editor’s one-billion-unit limit.
+
 ## What remains open?
 
 - **Choose reuse by cost.** For a large batch of nearby addresses, the Rust solver can group them into pages and retain contractions that depend only on unchanged bits. If that plan declines, it can price a single contraction with the varying output bits left open. Selecting cache locations jointly with a general batch partition remains an offline prototype. Before adopting it, compare against the existing cache across edited circuits, scattered addresses and worker counts. Charge planning time, intermediate storage and per-worker scratch space.

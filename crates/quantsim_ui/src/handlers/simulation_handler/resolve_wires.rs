@@ -1,6 +1,8 @@
 //! A user-requested, work-bounded search for missing P(1) values at one step.
 use crate::state::AppState;
-use quantsim_core::{circuit::Circuit, core::temporal_marginal::TemporalMarginalSearch};
+use quantsim_core::{
+    circuit::Circuit, core::temporal_marginal::TemporalMarginalSearch, types::Gate,
+};
 use smallvec::{smallvec, SmallVec};
 use std::collections::{HashMap, VecDeque};
 
@@ -45,34 +47,85 @@ impl Resolution {
     }
 }
 
-// The endpoints of a common last interaction have the same preceding cone,
-// even when subsequent one-wire gates differ.
+#[derive(Clone, Copy)]
+struct History {
+    paths: u64,
+    last_interaction: Option<usize>,
+}
+
+const INPUT: History = History {
+    paths: 1,
+    last_interaction: None,
+};
+
+// Count incoming interaction paths in one forward scan to rank requests.
+// The contraction itself decides whether the probability fits the budget.
 fn missing_groups(circuit: &Circuit, depth: usize, values: &[Option<f64>]) -> VecDeque<Outputs> {
-    let mut partners = HashMap::new();
-    for op in circuit.steps[..depth].iter().flatten() {
-        if let &[a, b] = op.qubits.as_slice() {
-            partners.insert(a as usize, b as usize);
-            partners.insert(b as usize, a as usize);
+    let mut history = HashMap::new();
+    let mut authored = Vec::new();
+    for (gate, op) in circuit.steps[..depth].iter().flatten().enumerate() {
+        for &q in &op.qubits {
+            history.entry(q as usize).or_insert_with(|| {
+                authored.push(q as usize);
+                INPUT
+            });
+        }
+        let &[a, b] = op.qubits.as_slice() else {
+            continue;
+        };
+        let (a, b) = (a as usize, b as usize);
+        let (left, right) = (history[&a], history[&b]);
+        if op.id == Gate::SWAP && op.matrix.is_none() && op.params.is_empty() {
+            history.insert(a, right);
+            history.insert(b, left);
+        } else if left.last_interaction.is_none() || left.last_interaction != right.last_interaction
+        {
+            // Further gates on the same pair introduce no new input paths.
+            let joined = History {
+                paths: left.paths.saturating_add(right.paths),
+                last_interaction: Some(gate),
+            };
+            history.insert(a, joined);
+            history.insert(b, joined);
         }
     }
-    let mut groups = VecDeque::new();
-    for (q, value) in values.iter().enumerate() {
-        if value.is_some() {
+
+    let untouched = (0..values.len())
+        .filter(|q| values[*q].is_none() && !history.contains_key(q))
+        .take(MAX_ATTEMPTS);
+    struct Candidate {
+        priority: (u64, usize),
+        wires: Outputs,
+    }
+    let mut groups = Vec::<Candidate>::new();
+    let mut first_group = HashMap::<usize, usize>::new();
+    for q in authored.into_iter().chain(untouched) {
+        if values[q].is_some() {
             continue;
         }
-        match partners.get(&q) {
-            Some(&b) if partners.get(&b) == Some(&q) && values.get(b) == Some(&None) => {
-                if q < b {
-                    groups.push_back(smallvec![q, b]);
-                }
+        let wire = history.get(&q).unwrap_or(&INPUT);
+        if let Some(gate) = wire.last_interaction {
+            // Both surviving endpoints can share one contraction, even after
+            // local rotations or a SWAP that moved their outputs.
+            if let Some(&i) = first_group.get(&gate) {
+                groups[i].wires.push(q);
+                continue;
             }
-            _ => groups.push_back(smallvec![q]),
+            first_group.insert(gate, groups.len());
         }
-        if groups.len() == MAX_ATTEMPTS {
-            break;
-        }
+        groups.push(Candidate {
+            priority: (wire.paths, groups.len()),
+            wires: smallvec![q],
+        });
     }
-    groups
+    // Only sort the groups we can try. Equal scores follow authored order.
+    let priority = |group: &Candidate| group.priority;
+    if groups.len() > MAX_ATTEMPTS {
+        groups.select_nth_unstable_by_key(MAX_ATTEMPTS, priority);
+        groups.truncate(MAX_ATTEMPTS);
+    }
+    groups.sort_unstable_by_key(priority);
+    groups.into_iter().map(|group| group.wires).collect()
 }
 
 pub(crate) fn start(state: &mut AppState) {
@@ -164,10 +217,10 @@ pub(crate) fn advance(state: &mut AppState) -> bool {
         // even a sequence of failed searches stays within the step cap.
         job.work += allowance;
         job.prior_peak_bytes = job.prior_peak_bytes.max(budget);
-        // Even if a joint contraction is too expensive, one endpoint may fit.
+        // Give other independent groups a turn before retrying the same cone.
         if outputs.len() == 2 {
-            for &q in outputs.iter().rev() {
-                job.pending.push_front(smallvec![q]);
+            for q in outputs {
+                job.pending.push_back(smallvec![q]);
             }
         }
     }
@@ -262,7 +315,11 @@ mod tests {
             .resolution
             .as_ref()
             .unwrap();
-        assert_eq!(job.pending.front().map(Outputs::as_slice), Some(&[0][..]));
+        assert_eq!(
+            job.pending.front().map(Outputs::as_slice),
+            Some(&[2, 3][..])
+        );
+        assert_eq!(job.pending.back().map(Outputs::as_slice), Some(&[1][..]));
         while app.advance_wire_resolution() {}
         let walk = app.state.simulation_state.walkthrough.as_ref().unwrap();
         assert_eq!(walk.wire_one, [None, None, None, None, Some(0.5)]);
@@ -288,14 +345,87 @@ mod tests {
         let groups = missing_groups(circuit, 4, &unknown);
         assert_eq!(
             groups.into_iter().map(|w| w.into_vec()).collect::<Vec<_>>(),
-            [vec![0, 1], vec![2, 4], vec![3]]
+            [vec![0, 1], vec![3], vec![2, 4]]
         );
         let known_four = [None, None, None, None, Some(0.5)];
         let groups = missing_groups(circuit, 4, &known_four);
         assert_eq!(
             groups.into_iter().map(|w| w.into_vec()).collect::<Vec<_>>(),
-            [vec![0, 1], vec![2], vec![3]]
+            [vec![0, 1], vec![3], vec![2]]
         );
+    }
+
+    #[test]
+    fn smaller_interaction_histories_go_first_after_swaps_and_wire_relabeling() {
+        use quantsim_core::types::Operation;
+        for w in [[0, 1, 2, 3, 4, 5, 6], [5, 4, 0, 2, 6, 1, 3]] {
+            let mut circuit = Circuit::new(w.len());
+            circuit.steps.push(
+                w.iter()
+                    .enumerate()
+                    .map(|(i, &q)| Operation::new(Gate::Ry, vec![q], vec![0.23 + 0.17 * i as f32]))
+                    .collect(),
+            );
+            for (gate, a, b) in [
+                (Gate::CX, 0, 1),
+                (Gate::CZ, 2, 3),
+                (Gate::CX, 0, 2),
+                (Gate::CX, 4, 5),
+                (Gate::CY, 4, 5),
+                (Gate::CZ, 4, 5),
+                (Gate::SWAP, 5, 6),
+            ] {
+                circuit
+                    .steps
+                    .push(vec![Operation::new(gate, vec![w[a], w[b]], vec![])]);
+            }
+            let mut values = [Some(0.); 7];
+            for i in [0, 2, 4, 5, 6] {
+                values[w[i] as usize] = None;
+            }
+            let groups = missing_groups(&circuit, circuit.steps.len(), &values);
+            let reference = circuit.run(&Default::default()).final_probabilities;
+            let search = TemporalMarginalSearch::new(&circuit, circuit.steps.len()).unwrap();
+            for group in &groups {
+                let readout = search.sliced_readout(group, 1 << 20, GROUP_WORK).unwrap();
+                for (&q, p) in group.iter().zip(readout.probabilities) {
+                    let expected: f64 = reference
+                        .iter()
+                        .enumerate()
+                        .filter(|(bits, _)| bits & (1 << q) != 0)
+                        .map(|(_, p)| f64::from(*p))
+                        .sum();
+                    assert!((p - expected).abs() < 1e-6, "q{q}: {p} vs {expected}");
+                }
+            }
+            let logical: Vec<Vec<_>> = groups
+                .into_iter()
+                .map(|group| {
+                    group
+                        .iter()
+                        .map(|&q| w.iter().position(|&p| p as usize == q).unwrap())
+                        .collect()
+                })
+                .collect();
+            assert_eq!(logical, [vec![5], vec![4, 6], vec![0, 2]]);
+        }
+    }
+
+    #[test]
+    fn cheap_late_requests_are_ranked_before_applying_the_attempt_limit() {
+        use quantsim_core::types::Operation;
+        let pairs = MAX_ATTEMPTS + 1;
+        let isolated = 2 * pairs;
+        let mut circuit = Circuit::new(isolated + 1);
+        circuit.steps.push(
+            (0..pairs)
+                .map(|i| Operation::new(Gate::CX, vec![2 * i as u32, 2 * i as u32 + 1], vec![]))
+                .collect(),
+        );
+        let groups = missing_groups(&circuit, 1, &vec![None; isolated + 1]);
+        assert_eq!(groups.len(), MAX_ATTEMPTS);
+        assert_eq!(groups[0].as_slice(), [isolated]);
+        assert_eq!(groups[1].as_slice(), [0, 1]);
     }
 
     #[test]
