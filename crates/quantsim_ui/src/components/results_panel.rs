@@ -1,4 +1,4 @@
-use crate::messages::Message;
+use crate::{handlers::simulation_handler::resolve_wires::Status, messages::Message};
 use crate::state::simulation_state::{CompactSamples, WalkthroughReadout, COMPACT_SHOTS};
 use crate::state::ui_state::ResultsView;
 use crate::state::AppState;
@@ -32,6 +32,7 @@ pub fn results_panel(ui: &mut egui::Ui, state: &mut AppState) -> Option<Message>
     }
 
     if let Some(walkthrough) = &simulation.walkthrough {
+        let mut message = None;
         let total = walkthrough.wire_one.len();
         let known = walkthrough.wire_one.iter().flatten().count();
         if known < total {
@@ -41,6 +42,37 @@ pub fn results_panel(ui: &mut egui::Ui, state: &mut AppState) -> Option<Message>
             ui.label(format!("{known}/{total} wires computed{skipped}"));
             ui.small("? = unavailable · Joint state: ?");
             walkthrough_workspace(ui, walkthrough);
+            if let Some(job) = &walkthrough.resolution {
+                match job.status {
+                    Status::Ready | Status::Paused => {
+                        let label = if job.status == Status::Ready {
+                            "Resolve missing wires"
+                        } else {
+                            "Resume resolving wires"
+                        };
+                        if ui.button(label)
+                            .on_hover_text("Try exact contractions at this step with the same workspace budget.")
+                            .clicked()
+                        {
+                            message = Some(Message::ResolveMissingWires);
+                        }
+                    }
+                    Status::Running => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(format!("Resolving missing wires · {} recovered", job.recovered));
+                            if ui.button("Stop").on_hover_text("Pause between wire groups. Completed values stay available.").clicked() {
+                                message = Some(Message::StopResolvingWires);
+                            }
+                        });
+                    }
+                    Status::Finished => {
+                        ui.small("Search finished. Remaining wires have no verified readout at these limits.");
+                    }
+                }
+            }
+        } else if walkthrough.resolution.as_ref().is_some_and(|job| job.recovered > 0) {
+            ui.label(format!("{known}/{total} wire probabilities computed · joint state unavailable"));
         }
         let description = circuit.section_at(step).map_or("", |s| s.description.trim());
         if known == total || !description.is_empty() {
@@ -60,7 +92,7 @@ pub fn results_panel(ui: &mut egui::Ui, state: &mut AppState) -> Option<Message>
             walkthrough.wire_one.iter().copied(),
             true,
         );
-        return None;
+        return message;
     }
     if let Some((wires, probabilities)) = &simulation.ancilla_register {
         register::show(ui, wires, probabilities, circuit.section_at(step));
@@ -170,6 +202,10 @@ pub(super) fn walkthrough_workspace(ui: &mut egui::Ui, walk: &WalkthroughReadout
     if walk.cone_wires > 0 {
         ui.label(format!("Wires read from backward light cones · {}", walk.cone_wires))
             .on_hover_text("Each probability uses only earlier gates that can affect that wire.");
+    }
+    if let Some(job) = walk.resolution.as_ref().filter(|job| job.recovered > 0) {
+        ui.label(format!("Wires resolved by exact contraction · {} · peak {}",
+            job.recovered, workspace_size(job.sliced_peak_bytes)));
     }
     if walk.tableau_wires > 0 {
         ui.label(format!("Wires read with Clifford tableau · {}", walk.tableau_wires));
@@ -409,6 +445,7 @@ mod tests {
             tableau_wires: 0,
             cone_wires: 0,
             monomial_wires: 0,
+            resolution: Some(crate::handlers::simulation_handler::resolve_wires::Resolution::new(1, 0)),
         });
         for view in [
             ResultsView::Waveform,
@@ -427,7 +464,7 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            for expected in ["Probability by wire", "q0", "q1", "?", "50.00%", "1/2 wires computed · first skipped step 1", "? = unavailable · Joint state: ?", "Fallback workspace estimate 4 KiB · budget 128 B per group", "Wires read with MPS · 1"] {
+            for expected in ["Probability by wire", "q0", "q1", "?", "50.00%", "1/2 wires computed · first skipped step 1", "? = unavailable · Joint state: ?", "Fallback workspace estimate 4 KiB · budget 128 B per group", "Wires read with MPS · 1", "Resolve missing wires"] {
                 assert!(labels.contains(&expected), "missing {expected}: {labels:?}");
             }
             for stale in [

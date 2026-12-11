@@ -88,6 +88,7 @@ pub(crate) struct WalkthroughReadout {
     pub tableau_wires: usize,
     pub cone_wires: usize,
     pub monomial_wires: usize,
+    pub(crate) resolution: Option<crate::handlers::simulation_handler::resolve_wires::Resolution>,
 }
 
 /// Joint probability of each count and its mapped residue at this one-based step.
@@ -150,6 +151,12 @@ impl Default for SimulationState {
 }
 
 impl SimulationState {
+    /// Selected budgeted walkthrough probabilities in wire order. An unavailable
+    /// wire has no entry value, even when other wires in the same step are known.
+    pub fn walkthrough_wire_probabilities(&self) -> Option<&[Option<f64>]> {
+        self.walkthrough.as_ref().map(|readout| readout.wire_one.as_slice())
+    }
+
     /// Look up a joint-state amplitude in a dense or phase-indexed editor result.
     /// Returns None for unavailable addresses and readouts without a joint-state table.
     pub fn basis_amplitude(&self, index: usize) -> Option<nalgebra::Complex<f32>> {

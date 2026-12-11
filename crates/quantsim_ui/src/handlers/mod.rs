@@ -24,6 +24,8 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
     if !matches!(
         message,
         Message::RunSimulation
+            | Message::ResolveMissingWires
+            | Message::StopResolvingWires
             | Message::SetGroupedBufferLimit(_)
             | Message::SetWalkthroughBudgetKiB(_)
             | Message::SetWalkthroughBudgetBytes(_)
@@ -62,6 +64,9 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
             | Message::ApplyInitialStateFromEditor(_)
             | Message::ResetInitialState
     );
+    if refresh_walkthrough || matches!(message, Message::RunSimulation) {
+        simulation_handler::resolve_wires::pause(state);
+    }
     if matches!(
         message,
         Message::RunSimulation
@@ -94,6 +99,8 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
         state.ui_state.next_playback_step_at = None;
     }
     match message {
+        Message::ResolveMissingWires => simulation_handler::resolve_wires::start(state),
+        Message::StopResolvingWires => simulation_handler::resolve_wires::pause(state),
         Message::SetWalkthroughBudgetKiB(kib) => set_walkthrough_budget(
             state, kib.map(|n| n.saturating_mul(1024)),
         ),

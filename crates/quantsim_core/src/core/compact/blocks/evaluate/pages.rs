@@ -143,7 +143,7 @@ fn cached(
                 .map(|duplicates| duplicates[0].0),
         );
         values.resize(page.len(), Complex64::ZERO);
-        evaluator.visit_batch(&page, |i, row| values[i] = row[0]);
+        evaluator.visit_batch::<false>(&page, |i, row| values[i] = row[0]);
         for (duplicates, &value) in group.chunk_by(|a, b| a.0 == b.0).zip(&values) {
             for &(_, index) in duplicates {
                 output[index] = value;

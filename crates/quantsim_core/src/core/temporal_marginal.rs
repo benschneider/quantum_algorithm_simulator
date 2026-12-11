@@ -190,6 +190,19 @@ pub struct TemporalMarginalCut<'a> {
     targets: Vec<usize>,
 }
 
+/// Exact one-wire probabilities computed by contracting one slice at a time.
+#[derive(Debug)]
+pub struct SlicedMarginalReadout {
+    /// P(1) in the requested wire order.
+    pub probabilities: Vec<f64>,
+    /// Peak estimated numerical workspace. Excludes circuit and planner metadata.
+    pub workspace_bytes: u64,
+    /// Estimated work charged for building, searching and executing the plan.
+    pub work: u64,
+    /// Number of cut assignments evaluated for this contraction.
+    pub slices: usize,
+}
+
 impl<'a> TemporalMarginalSearch<'a> {
     pub fn new(circuit: &'a Circuit, depth: usize) -> Option<Self> {
         let depth = depth.min(circuit.steps.len());
@@ -224,6 +237,23 @@ impl<'a> TemporalMarginalSearch<'a> {
         work_limit: u64,
     ) -> Option<super::compact::FoldedMarginalPlan> {
         super::compact::FoldedMarginalPlan::compile(
+            self.circuit,
+            self.depth,
+            wires,
+            workspace_limit,
+            work_limit,
+        )
+    }
+
+    /// Resolve one or two marginal probabilities by slicing their shared
+    /// backward cone. The caller controls both numerical RAM and search/work.
+    pub fn sliced_readout(
+        &self,
+        wires: &[usize],
+        workspace_limit: u64,
+        work_limit: u64,
+    ) -> Option<SlicedMarginalReadout> {
+        super::compact::FoldedMarginalPlan::read_sliced(
             self.circuit,
             self.depth,
             wires,
@@ -470,6 +500,47 @@ impl<'a> TemporalMarginalPlan<'a> {
 mod tests {
     use super::*;
     use crate::types::{Gate, QubitPrep};
+
+    #[test]
+    fn sliced_marginals_match_dense_in_caller_order_and_respect_both_limits() {
+        let circuit = fixture([4, 8, 1, 2, 0, 6, 3, 7, 5]);
+        let depth = circuit.steps.len();
+        let search = TemporalMarginalSearch::new(&circuit, depth).unwrap();
+        let dense = circuit.run(&Default::default()).final_probabilities;
+        for wires in [&[2, 6][..], &[6, 2], &[5]] {
+            let readout = search
+                .sliced_readout(wires, 1 << 20, 1_000_000_000)
+                .unwrap();
+            assert_eq!(readout.probabilities.len(), wires.len());
+            assert!(readout.workspace_bytes <= 1 << 20 && readout.work <= 1_000_000_000);
+            assert!(readout.slices >= 1);
+            for (&q, p) in wires.iter().zip(readout.probabilities) {
+                let expected: f64 = dense
+                    .iter()
+                    .enumerate()
+                    .filter(|(word, _)| word & (1 << q) != 0)
+                    .map(|(_, value)| f64::from(*value))
+                    .sum();
+                assert!((p - expected).abs() < 1e-6, "q{q}: {p} vs {expected}");
+            }
+            assert!(search.sliced_readout(wires, 1024, 1_000_000_000).is_none());
+            assert!(search.sliced_readout(wires, 1 << 20, 100).is_none());
+        }
+        assert!(search
+            .sliced_readout(&[2, 2], 1 << 20, 1_000_000_000)
+            .is_none());
+        assert!(search
+            .sliced_readout(&[9], 1 << 20, 1_000_000_000)
+            .is_none());
+        let initial = TemporalMarginalSearch::new(&circuit, 0).unwrap();
+        assert_eq!(
+            initial
+                .sliced_readout(&[3], 16 << 10, 1 << 20)
+                .unwrap()
+                .probabilities,
+            [1.]
+        );
+    }
 
     fn fixture(w: [u32; 9]) -> Circuit {
         let mut c = Circuit::new(9);

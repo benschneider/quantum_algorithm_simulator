@@ -1,4 +1,5 @@
 mod budget_walkthrough;
+pub(crate) mod resolve_wires;
 
 use crate::state::circuit_state::StepMarker;
 use crate::{
@@ -47,7 +48,7 @@ pub(super) fn refresh_walkthrough_steps(state: &mut AppState) {
     }
 }
 
-fn update_step_marker(
+pub(super) fn update_step_marker(
     marks: &mut std::collections::BTreeMap<usize, StepMarker>,
     step: usize,
     readout: &crate::state::simulation_state::WalkthroughReadout,

@@ -65,6 +65,106 @@ fn resident(leaves: &Vec<Leaf>) -> usize {
     leaves.capacity() * size_of::<Leaf>() + leaves.iter().map(leaf_bytes).sum::<usize>()
 }
 
+// A terminal leaf with two rows is a free binary output axis. Every free
+// axis must occur exactly once; the remaining leaves are projected in place.
+fn open_outputs(leaves: &mut [Leaf], first: u128, varying: u128) -> Option<()> {
+    let mut seen = 0;
+    for leaf in leaves {
+        if leaf.mask & varying == 0 {
+            project(std::slice::from_mut(leaf), first);
+        } else {
+            if !leaf.mask.is_power_of_two() || seen & leaf.mask != 0 {
+                return None;
+            }
+            seen |= leaf.mask;
+            leaf.axes
+                .insert(0, OUTPUT_BASE + leaf.mask.trailing_zeros() as usize);
+            leaf.mask = 0;
+        }
+    }
+    (seen == varying).then_some(())
+}
+
+fn output_reserve(count: usize, slices: usize) -> usize {
+    count * (2 * size_of::<Complex64>() + size_of::<usize>())
+        + slices * (size_of::<u128>() + 2 * size_of::<usize>())
+}
+
+pub(in crate::core::compact::blocks) struct BoundedOutputs {
+    pub values: Vec<Complex64>,
+    pub workspace_bytes: u64,
+    pub work: u64,
+    pub slices: usize,
+}
+
+/// Contract a small output cube with serial kernels and explicit operand storage.
+pub(in crate::core::compact::blocks) fn bounded_outputs(
+    mut leaves: Vec<Leaf>,
+    addresses: &[u128],
+    workspace: usize,
+    budget: u64,
+) -> Option<BoundedOutputs> {
+    let &first = addresses.first()?;
+    let n = addresses.len();
+    let varying = addresses
+        .iter()
+        .fold(0, |mask, &addr| mask | (addr ^ first));
+    if n > MAX_QUERIES || varying.count_ones() > MAX_QUERIES.ilog2() {
+        return None;
+    }
+    open_outputs(&mut leaves, first, varying)?;
+    let largest = leaves.iter().map(leaf_bytes).max()?;
+    let entries = leaves.iter().map(|l| l.values.len()).max()?;
+    // Each preliminary merge emits at most the larger input. Vacated
+    // slots can retain their old allocation until the final retain().
+    let fold_peak = resident(&leaves) + (leaves.len() + 3) * largest;
+    let entries = entries as u64;
+    let fold_work = entries
+        .checked_mul(2 * entries + 4)?
+        .checked_mul(leaves.len() as u64)?;
+    if fold_peak > workspace || fold_work >= budget {
+        return None;
+    }
+    fold_small_with(&mut leaves, evaluate::merge_scalar_bounded);
+    // The partition search can cut at most eight binary axes. Reserve the
+    // scatter arrays and space to reorder the largest leaf's cut rows.
+    let count = 1 << varying.count_ones();
+    let inputs =
+        resident(&leaves) + leaves.iter().map(leaf_bytes).max()? + n * size_of::<Complex64>();
+    let reserved = inputs + output_reserve(count, 256);
+    let scratch = workspace.checked_sub(reserved)?;
+    let setup = fold_work + (16 * (256 * count + n)) as u64;
+    let limit = budget.checked_sub(setup)?.min(1 << 53) as f64;
+    let (plan, planning_work) = if leaves.len() == 1 {
+        (
+            partition::Plan {
+                cuts: Vec::new(),
+                merges: Vec::new(),
+                peak: 0,
+                workspace_bytes: 0,
+                work: 1.,
+            },
+            0.,
+        )
+    } else {
+        partition::search_charged(&leaves, limit, scratch)?
+    };
+    let work = setup.checked_add((plan.work + planning_work).ceil() as u64)?;
+    if work > budget {
+        return None;
+    }
+    let slices = 1 << plan.cuts.len();
+    let workspace_bytes =
+        fold_peak.max(inputs + output_reserve(count, slices) + plan.workspace_bytes);
+    let values = scatter_outputs::<true>(leaves, &plan, varying, addresses);
+    Some(BoundedOutputs {
+        values,
+        workspace_bytes: workspace_bytes as u64,
+        work,
+        slices,
+    })
+}
+
 struct Cube {
     leaves: Vec<Leaf>,
     plan: partition::Plan,
@@ -114,25 +214,10 @@ fn prepare(
         super::super::pin::simplify(&mut leaves);
         (budget, workspace)
     } else {
-        let mut seen = 0;
-        for l in &mut leaves {
-            if l.mask & varying == 0 {
-                project(std::slice::from_mut(l), first);
-            } else {
-                // The terminal leaf's two rows form a leading open axis.
-                if !l.mask.is_power_of_two() || seen & l.mask != 0 {
-                    return None;
-                }
-                seen |= l.mask;
-                l.axes
-                    .insert(0, OUTPUT_BASE + l.mask.trailing_zeros() as usize);
-                l.mask = 0;
-            }
-        }
+        open_outputs(&mut leaves, first, varying)?;
         // Reserve output tables, compensated sums and scatter mappings.
         let count = 1usize << varying.count_ones();
-        let reserve = count * (2 * size_of::<Complex64>() + size_of::<usize>())
-            + 256 * (size_of::<u128>() + 2 * size_of::<usize>());
+        let reserve = output_reserve(count, 256);
         let readout_work = 16. * (256 * count + rows) as f64;
         (budget - readout_work, workspace.checked_sub(reserve)?)
     };
@@ -166,6 +251,15 @@ fn prepare(
 }
 
 pub(super) fn read_outputs(
+    leaves: Vec<Leaf>,
+    plan: &partition::Plan,
+    varying: u128,
+    addresses: &[u128],
+) -> Vec<Complex64> {
+    scatter_outputs::<false>(leaves, plan, varying, addresses)
+}
+
+fn scatter_outputs<const BOUNDED: bool>(
     mut leaves: Vec<Leaf>,
     plan: &partition::Plan,
     varying: u128,
@@ -204,7 +298,7 @@ pub(super) fn read_outputs(
         .collect();
     let mut sums = vec![Complex64::ZERO; 1usize << varying.count_ones()];
     let mut errors = vec![Complex64::ZERO; sums.len()];
-    evaluate::slice_outputs(&leaves, &plan.merges, &assignments, |i, row| {
+    let accumulate = |i: usize, row: &[Complex64]| {
         for (&offset, &z) in free.iter().zip(row) {
             let k = fixed[i] | offset;
             let y = z - errors[k];
@@ -212,7 +306,12 @@ pub(super) fn read_outputs(
             errors[k] = (next - sums[k]) - y;
             sums[k] = next;
         }
-    });
+    };
+    if BOUNDED {
+        evaluate::slice_outputs_bounded(&leaves, &plan.merges, &assignments, accumulate);
+    } else {
+        evaluate::slice_outputs(&leaves, &plan.merges, &assignments, accumulate);
+    }
     addresses
         .iter()
         .map(|&word| sums[packed(varying, word)])

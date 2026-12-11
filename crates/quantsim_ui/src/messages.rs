@@ -7,6 +7,9 @@ pub enum Message {
     SaveCircuit,
     NewCircuit,
     RunSimulation,
+    /// Search further for exact single-wire probabilities at the selected step.
+    ResolveMissingWires,
+    StopResolvingWires,
     /// Maximum live grouped dense-factor buffers in MiB for subsequent runs.
     SetGroupedBufferLimit(Option<u64>),
     /// Maximum numerical workspace per connected group during a marginal walkthrough.

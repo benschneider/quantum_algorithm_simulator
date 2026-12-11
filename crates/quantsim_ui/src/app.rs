@@ -27,6 +27,11 @@ impl QCSimApp {
         handlers::handle_message(&mut self.state, message, &mut self.messages);
     }
 
+    /// Advance a requested exact wire readout by one group. Returns true if more remain.
+    pub fn advance_wire_resolution(&mut self) -> bool {
+        handlers::simulation_handler::resolve_wires::advance(&mut self.state)
+    }
+
     /// Drains the message queue, returning all pending messages.
     /// This is primarily a helper for testing environments where the main
     /// `eframe::App::update` loop is not running.
@@ -65,6 +70,9 @@ impl eframe::App for QCSimApp {
         }
         if let Some(delay) = handlers::playback::advance(&mut self.state, ctx.input(|i| i.time)) {
             ctx.request_repaint_after(delay);
+        }
+        if self.advance_wire_resolution() {
+            ctx.request_repaint();
         }
 
         let state = &mut self.state;

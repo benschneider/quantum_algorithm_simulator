@@ -85,6 +85,7 @@ impl ContractionPlan {
         // Compare more trees only while the admitted contraction has enough
         // numerical work to amortize another linear-size order search.
         let mut best: Option<Order> = None;
+        let mut fit_before_pack = false;
         for attempt in 0..12 {
             if let Some(order) = order(
                 &leaves,
@@ -96,6 +97,7 @@ impl ContractionPlan {
                 workspace_limit,
                 best.as_ref().map_or(work_limit, |o| o.work),
                 attempt,
+                &mut fit_before_pack,
             ) {
                 if best
                     .as_ref()
@@ -107,7 +109,7 @@ impl ContractionPlan {
             if best
                 .as_ref()
                 .is_some_and(|o| o.work <= 512 * (attempt + 1) * leaves.len() as u64)
-                || (best.is_none() && attempt >= 3)
+                || (best.is_none() && !fit_before_pack && attempt >= 3)
             {
                 break;
             }
@@ -215,6 +217,7 @@ fn order(
     workspace_limit: u64,
     work_limit: u64,
     attempt: u64,
+    fit_before_pack: &mut bool,
 ) -> Option<Order> {
     let mut peak = live;
     let n = leaves.len();
@@ -314,7 +317,9 @@ fn order(
         return None;
     }
     // Excluding operand permutations gives lower bounds on work and peak.
-    // Only price the copies once the entire tree passes those bounds.
+    // Only price the copies once the entire tree passes those bounds. If copying
+    // blocks this tree, try other orders: different operand permutations can fit.
+    *fit_before_pack = true;
     let axes = |i: usize| {
         if i < n {
             &leaves[i].axes
@@ -383,6 +388,20 @@ mod tests {
         assert_eq!(plan.workspace_bytes(), 8 + ENTRY_BYTES * (16 + 1 + 8));
         assert!(ContractionPlan::new(inputs(), 1, plan.workspace_bytes() - 1, 100).is_none());
         assert!(ContractionPlan::new(inputs(), 1, 4096, plan.work() - 1).is_none());
+    }
+
+    #[test]
+    fn tries_another_contraction_order_when_operand_packing_exceeds_the_limit() {
+        let leaves = vec![
+            leaf(&[0, 1], 0, &[1.; 4]),
+            leaf(&[2, 3, 0], 0, &[1.; 8]),
+            leaf(&[2, 4], 0, &[1.; 4]),
+            leaf(&[4, 3, 1], 0, &[1.; 8]),
+        ];
+        // The first four orders all need at least 664 bytes after packing.
+        let plan = ContractionPlan::new(leaves, 1, 584, 100).unwrap();
+        assert!(plan.workspace_bytes() <= 584);
+        assert_eq!(plan.probabilities_one(), [32.]); // Five summed binary axes.
     }
 
     #[test]

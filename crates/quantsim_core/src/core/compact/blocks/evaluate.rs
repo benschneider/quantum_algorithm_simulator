@@ -245,16 +245,31 @@ impl Contraction {
         }
     }
 
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     fn apply(&self, a: &[Complex64], b: &[Complex64], workers: usize) -> Vec<Complex64> {
-        let a = self.left.matrix(a, workers);
-        let b = self.right.matrix(b, workers);
-        self.multiply(&a, &b, workers)
+        self.apply_with::<false>(a, b, workers)
     }
 
-    fn multiply(&self, a: &[Complex64], b: &[Complex64], workers: usize) -> Vec<Complex64> {
+    fn apply_with<const BOUNDED: bool>(
+        &self,
+        a: &[Complex64],
+        b: &[Complex64],
+        workers: usize,
+    ) -> Vec<Complex64> {
+        let a = self.left.matrix(a, workers);
+        let b = self.right.matrix(b, workers);
+        self.multiply::<BOUNDED>(&a, &b, workers)
+    }
+
+    fn multiply<const BOUNDED: bool>(
+        &self,
+        a: &[Complex64],
+        b: &[Complex64],
+        workers: usize,
+    ) -> Vec<Complex64> {
         let (m, k, n) = (self.left.rows, self.left.cols, self.right.cols);
 
-        if k == 1 {
+        if k == 1 && !BOUNDED {
             return a
                 .iter()
                 .flat_map(|x| b.iter().map(move |y| *x * *y))
@@ -264,7 +279,7 @@ impl Contraction {
             return vec![a.iter().zip(b.iter()).map(|(x, y)| *x * *y).sum()];
         }
         let mut result = vec![Complex64::ZERO; m * n];
-        if (m * n) <= 256 / k {
+        if BOUNDED || (m * n) <= 256 / k {
             self.multiply_serial(a, b, &mut result);
             return result;
         }
@@ -452,7 +467,7 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    fn visit(&mut self, index: usize, address: u128) -> Tensor<'a> {
+    fn visit<const BOUNDED: bool>(&mut self, index: usize, address: u128) -> Tensor<'a> {
         if let Some(leaf) = self.leaves.get(index) {
             return Tensor::Leaf(leaf.row(address));
         }
@@ -469,14 +484,14 @@ impl<'a> Evaluator<'a> {
             self.computed[offset] += 1;
         }
         let value = {
-            let left = self.visit(merge.left, address);
-            let right = self.visit(merge.right, address);
+            let left = self.visit::<BOUNDED>(merge.left, address);
+            let right = self.visit::<BOUNDED>(merge.right, address);
             let op = &self.contractions[offset];
             // Release each unshared source immediately after packing, before
             // packing the next operand or allocating the product.
             let left = left.into_matrix(&op.left, self.workers);
             let right = right.into_matrix(&op.right, self.workers);
-            op.multiply(left.values(), right.values(), self.workers)
+            op.multiply::<BOUNDED>(left.values(), right.values(), self.workers)
         };
         let result = Rc::new(self.contractions[offset].cache_order(value, self.workers));
         if merge.cache != Cache::None {
@@ -485,7 +500,11 @@ impl<'a> Evaluator<'a> {
         Tensor::Computed(result)
     }
 
-    fn visit_batch(&mut self, addresses: &[u128], mut read: impl FnMut(usize, &[Complex64])) {
+    fn visit_batch<const BOUNDED: bool>(
+        &mut self,
+        addresses: &[u128],
+        mut read: impl FnMut(usize, &[Complex64]),
+    ) {
         let root = self.leaves.len() + self.merges.len() - 1;
         if let Some(step) = self
             .merges
@@ -498,19 +517,19 @@ impl<'a> Evaluator<'a> {
             for group in order.chunk_by(|&a, &b| addresses[a] & mask == addresses[b] & mask) {
                 self.cache[step].clear();
                 for &i in group {
-                    read(i, self.visit(root, addresses[i]).values());
+                    read(i, self.visit::<BOUNDED>(root, addresses[i]).values());
                 }
             }
         } else {
             for (i, &address) in addresses.iter().enumerate() {
-                read(i, self.visit(root, address).values());
+                read(i, self.visit::<BOUNDED>(root, address).values());
             }
         }
     }
 
     fn batch(&mut self, addresses: &[u128]) -> Vec<Complex64> {
         let mut values = vec![Complex64::ZERO; addresses.len()];
-        self.visit_batch(addresses, |i, row| {
+        self.visit_batch::<false>(addresses, |i, row| {
             debug_assert_eq!(row.len(), 1);
             values[i] = row[0];
         });
@@ -520,6 +539,14 @@ impl<'a> Evaluator<'a> {
 
 /// Contract two fixed-output leaves, preserving the evaluator's axis order.
 pub(super) fn merge_scalar(left: &Leaf, right: &Leaf) -> Leaf {
+    merge_scalar_with::<false>(left, right)
+}
+
+pub(super) fn merge_scalar_bounded(left: &Leaf, right: &Leaf) -> Leaf {
+    merge_scalar_with::<true>(left, right)
+}
+
+fn merge_scalar_with<const BOUNDED: bool>(left: &Leaf, right: &Leaf) -> Leaf {
     let axes = left
         .axes
         .iter()
@@ -530,7 +557,11 @@ pub(super) fn merge_scalar(left: &Leaf, right: &Leaf) -> Leaf {
     Leaf {
         axes,
         mask: 0,
-        values: Contraction::new(&left.axes, &right.axes).apply(&left.values, &right.values, 1),
+        values: Contraction::new(&left.axes, &right.axes).apply_with::<BOUNDED>(
+            &left.values,
+            &right.values,
+            1,
+        ),
     }
 }
 
@@ -633,6 +664,18 @@ pub(super) fn sliced_kernel_work(leaves: &[Leaf], merges: &[Merge], cuts: &[usiz
 }
 
 /// Stream each root tensor while the budgeted cut cache remains live.
+pub(super) fn slice_outputs_bounded(
+    leaves: &[Leaf],
+    merges: &[Merge],
+    assignments: &[u128],
+    read: impl FnMut(usize, &[Complex64]),
+) {
+    // One slice and one matrix product at a time. The only tensor scratch
+    // beyond the product is the axis permutations charged by the planner.
+    let mut evaluator = Evaluator::new(leaves, merges, Evaluator::contractions(leaves, merges), 1);
+    evaluator.visit_batch::<true>(assignments, read);
+}
+
 pub(super) fn slice_outputs(
     leaves: &[Leaf],
     merges: &[Merge],
@@ -667,13 +710,13 @@ pub(super) fn slice_outputs(
                         evaluator.cache[slot].clear();
                     }
                 }
-                read(i, evaluator.visit(root, addr).values());
+                read(i, evaluator.visit::<false>(root, addr).values());
                 last = Some(addr);
             }
             return;
         }
     }
-    evaluator.visit_batch(assignments, read);
+    evaluator.visit_batch::<false>(assignments, read);
     #[cfg(test)]
     if std::env::var_os("QUANTSIM_PACK_PROFILE").is_some() {
         // Count explicit tensor permutations once per actual evaluation, including
@@ -940,6 +983,68 @@ mod tests {
             Contraction::new(&left_axes, &right_axes).apply(&left, &right, 1),
             expected
         );
+        let leaf = |axes: &[usize], values| Leaf {
+            axes: axes.to_vec(),
+            mask: 0,
+            values,
+        };
+        let merged = merge_scalar_bounded(&leaf(&left_axes, left), &leaf(&right_axes, right));
+        assert_eq!(merged.axes, [3, 6, 7, 4, 5, 8]);
+        assert_eq!(merged.values, expected);
+    }
+
+    #[test]
+    fn bounded_slices_preserve_output_axes_and_assignment_indices_with_a_packed_cache() {
+        let leaf = |axes: &[usize], mask: u128, shift: usize| Leaf {
+            axes: axes.to_vec(),
+            mask,
+            values: (0..1usize << (axes.len() + mask.count_ones() as usize))
+                .map(|i| {
+                    Complex64::new(((i + shift) % 7) as f64 - 3., ((2 * i + shift) % 5) as f64)
+                })
+                .collect(),
+        };
+        let leaves = [
+            leaf(&[3, 0, 6, 1, 7, 2], 1, 0),
+            leaf(&[4, 5, 8, 0, 1, 2], 0, 1),
+            leaf(&[4, 7], 2, 2),
+        ];
+        let merges = [
+            Merge {
+                left: 0,
+                right: 1,
+                axes: vec![3, 6, 7, 4, 5, 8],
+                mask: 1,
+                cache: Cache::CurrentKey,
+            },
+            Merge {
+                left: 3,
+                right: 2,
+                axes: vec![3, 6, 5, 8],
+                mask: 3,
+                cache: Cache::None,
+            },
+        ];
+        assert!(!Evaluator::contractions(&leaves, &merges)[0]
+            .cache_permutation
+            .is_empty());
+        let assignments = [3, 0, 2, 1, 2];
+        let mut seen = [false; 5];
+        slice_outputs_bounded(&leaves, &merges, &assignments, |i, row| {
+            assert!(!seen[i]);
+            seen[i] = true;
+            let mut expected = [Complex64::ZERO; 16];
+            for bits in 0..512usize {
+                let index = |axes: &[usize]| axes.iter().fold(0, |v, &q| 2 * v + ((bits >> q) & 1));
+                let value: Complex64 = leaves
+                    .iter()
+                    .map(|l| l.row(assignments[i])[index(&l.axes)])
+                    .product();
+                expected[index(&merges[1].axes)] += value;
+            }
+            assert_eq!(row, expected);
+        });
+        assert!(seen.into_iter().all(|v| v));
     }
 
     #[cfg(not(target_arch = "wasm32"))]

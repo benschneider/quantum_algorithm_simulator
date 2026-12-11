@@ -668,14 +668,24 @@ fn partition_trials(leaves: usize, budget: f64) -> usize {
 }
 
 pub(super) fn search(leaves: &[Leaf], budget: f64, workspace: usize) -> Option<Plan> {
-    let (plan, _remaining) = memo::search(leaves, budget, workspace)?;
+    search_charged(leaves, budget, workspace).map(|(plan, _)| plan)
+}
+
+pub(super) fn search_charged(
+    leaves: &[Leaf],
+    budget: f64,
+    workspace: usize,
+) -> Option<(Plan, f64)> {
+    let (plan, remaining) = memo::search(leaves, budget, workspace)?;
     #[cfg(not(target_arch = "wasm32"))]
-    let (plan, _remaining) = relocate::for_readout(leaves, plan, workspace, _remaining);
+    let (plan, remaining) = relocate::for_readout(leaves, plan, workspace, remaining);
     #[cfg(all(test, not(target_arch = "wasm32")))]
-    if std::env::var_os("QUANTSIM_DISTANCE_TRIAL").is_some() {
-        return Some(distance_split::for_readout(leaves, plan, workspace, _remaining));
-    }
-    Some(plan)
+    let plan = if std::env::var_os("QUANTSIM_DISTANCE_TRIAL").is_some() {
+        distance_split::for_readout(leaves, plan, workspace, remaining)
+    } else {
+        plan
+    };
+    Some((plan, budget - remaining))
 }
 
 #[cfg(test)]

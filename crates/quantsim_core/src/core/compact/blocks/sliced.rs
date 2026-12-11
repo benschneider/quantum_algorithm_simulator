@@ -1,5 +1,6 @@
 //! Exact contraction for bounded output batches when no unsliced block order fits.
 use super::{evaluate, plan, Complex64, Leaf};
+pub(super) use outputs::bounded_outputs;
 mod outputs;
 mod partition;
 
@@ -20,6 +21,10 @@ fn project(leaves: &mut [Leaf], address: u128) {
 // Contract neighboring tensors if their result is no larger than the larger
 // input. Projecting the outputs first makes terminal bras eligible for this.
 fn fold_small(leaves: &mut Vec<Leaf>) {
+    fold_small_with(leaves, evaluate::merge_scalar);
+}
+
+fn fold_small_with(leaves: &mut Vec<Leaf>, merge: fn(&Leaf, &Leaf) -> Leaf) {
     let internal_end = outputs::OUTPUT_BASE;
     // Higher axes are dangling output indices. Only paired internal edges
     // have neighbors; the result can still carry the dangling indices.
@@ -50,7 +55,7 @@ fn fold_small(leaves: &mut Vec<Leaf>) {
             })
             .min();
         if let Some((_, j)) = choice {
-            let result = evaluate::merge_scalar(&leaves[i], &leaves[j]);
+            let result = merge(&leaves[i], &leaves[j]);
             for &e in &leaves[j].axes {
                 if e < internal_end {
                     owners[e] ^= j ^ i;

@@ -63,12 +63,12 @@ fn sycamore_sampling_preserves_calibrated_cycles_and_bounds_the_readout() {
             _ => assert_eq!(marker.unwrap().availability, Partial, "step {step}"),
         }
         let minimum = match step {
-            0..=29 => 53,
-            30 => 45,
-            31..=34 => 21,
+            0..=30 => 53,
+            31..=34 => 23,
             35..=38 => 8,
             39..=42 => 6,
             43..=46 => 3,
+            47..=50 => 1,
             _ => 0,
         };
         assert!(
@@ -119,47 +119,61 @@ fn sycamore_sampling_preserves_calibrated_cycles_and_bounds_the_readout() {
     assert_eq!(app.state.ui_state.current_timestep, 81);
 }
 
-#[test]
-fn sycamore_rotation_layers_resolve_every_wire_after_direct_jumps() {
-    use std::collections::BTreeMap;
-
+fn sycamore_with_reference(
+    edited: bool,
+) -> (
+    QCSimApp,
+    std::collections::BTreeMap<usize, Vec<Option<f64>>>,
+) {
     let name = "sycamore_sampling_53.json";
-    for edited in [false, true] {
-        let mut app = QCSimApp::default();
-        let fixture = if edited {
-            // Apply the same edit as the sampler benchmark, before the editor imports f32 angles.
-            let raw = quantsim_core::circuits::get_circuit(name).unwrap();
-            let mut data: serde_json::Value = serde_json::from_str(&raw).unwrap();
-            for layer in data["steps"].as_array_mut().unwrap() {
-                for gate in layer.as_array_mut().unwrap() {
-                    for q in gate["qubits"].as_array_mut().unwrap() {
-                        *q = (52 - q.as_u64().unwrap()).into();
-                    }
-                    if gate["id"] == "FSim" {
-                        gate["params"][0] = (gate["params"][0].as_f64().unwrap() + 0.31).into();
-                    }
+    let mut app = QCSimApp::default();
+    let fixture = if edited {
+        // Apply the same edit as the sampler benchmark, before the editor imports f32 angles.
+        let raw = quantsim_core::circuits::get_circuit(name).unwrap();
+        let mut data: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        for layer in data["steps"].as_array_mut().unwrap() {
+            for gate in layer.as_array_mut().unwrap() {
+                for q in gate["qubits"].as_array_mut().unwrap() {
+                    *q = (52 - q.as_u64().unwrap()).into();
+                }
+                if gate["id"] == "FSim" {
+                    gate["params"][0] = (gate["params"][0].as_f64().unwrap() + 0.31).into();
                 }
             }
-            app.handle_message(Message::UpdateCircuitFromJson(data.to_string()));
-            app.handle_message(Message::SetWalkthroughBudgetBytes(Some(1 << 20)));
-            include_str!("../../../tests/data/sycamore-53-edited-marginals.json")
-        } else {
-            app.handle_message(Message::LoadTemplate(name.into()));
-            include_str!("../../../tests/data/sycamore-53-cone-marginals.json")
-        };
-        let reference: BTreeMap<usize, Vec<Option<f64>>> = serde_json::from_str(fixture).unwrap();
-        // Neither selection can reuse the preceding timestep's displayed probabilities.
-        for step in [29, 28] {
+        }
+        app.handle_message(Message::UpdateCircuitFromJson(data.to_string()));
+        app.handle_message(Message::SetWalkthroughBudgetBytes(Some(1 << 20)));
+        include_str!("../../../tests/data/sycamore-53-edited-marginals.json")
+    } else {
+        app.handle_message(Message::LoadTemplate(name.into()));
+        include_str!("../../../tests/data/sycamore-53-cone-marginals.json")
+    };
+    (app, serde_json::from_str(fixture).unwrap())
+}
+
+#[test]
+fn sycamore_direct_readouts_match_independent_wire_marginals_after_edits() {
+    for edited in [false, true] {
+        let (mut app, reference) = sycamore_with_reference(edited);
+        // Jump directly to each prefix. Revisit the exchange layer under a tighter budget.
+        for (step, budget, minimum) in [
+            (31, 1 << 20, 23),
+            (29, 1 << 20, 53),
+            (28, 1 << 20, 53),
+            (31, 16 << 10, 1),
+        ] {
+            if budget != 1 << 20 {
+                app.handle_message(Message::SetWalkthroughBudgetBytes(Some(budget)));
+            }
             app.handle_message(Message::SelectTimestep(step));
             assert_eq!(app.state.ui_state.error_message, None);
             let trace = app.state.simulation_state.walkthrough.as_ref().unwrap();
-            assert_eq!(trace.budget_bytes, 1 << 20);
+            assert_eq!(trace.budget_bytes, budget);
             assert_eq!(trace.wire_one.len(), 53);
             assert_eq!(reference[&step].len(), 53);
             let mut max_error = 0.0_f64;
             for (q, p) in trace.wire_one.iter().enumerate() {
-                let actual =
-                    p.unwrap_or_else(|| panic!("edited={edited} step {step} q{q} missing"));
+                let Some(actual) = p else { continue };
                 let error = (actual - reference[&step][q].unwrap()).abs();
                 assert!(
                     error < 2e-7,
@@ -167,20 +181,103 @@ fn sycamore_rotation_layers_resolve_every_wire_after_direct_jumps() {
                 );
                 max_error = max_error.max(error);
             }
-            assert!(trace
-                .required_bytes
-                .is_some_and(|bytes| bytes <= trace.budget_bytes));
-            assert!(!app
-                .state
-                .circuit_state
-                .walkthrough_steps
-                .contains_key(&step));
+            let known = trace.wire_one.iter().flatten().count();
+            assert!(
+                known >= minimum,
+                "edited={edited} step {step} resolved {known}/53"
+            );
+            let marker = app.state.circuit_state.walkthrough_steps.get(&step);
+            if known == 53 {
+                assert!(marker.is_none());
+                assert!(trace.required_bytes.is_some_and(|bytes| bytes <= budget));
+            } else {
+                assert_eq!(marker.unwrap().availability, Partial);
+            }
             eprintln!(
-                "edited={edited} step {step}: 53 marginals, {} workspace bytes, max error {max_error:e}",
-                trace.required_bytes.unwrap()
+                "edited={edited} step {step} at {budget} B: {known} marginals, max error {max_error:e}"
             );
         }
     }
+}
+
+fn check_step31_completion(edited: bool) {
+    use std::time::{Duration, Instant};
+    let cold = Instant::now();
+    let (mut app, reference) = sycamore_with_reference(edited);
+    let loaded = Instant::now();
+    app.handle_message(Message::SelectTimestep(31));
+    assert_eq!(app.state.ui_state.error_message, None);
+    let quick = app
+        .state
+        .simulation_state
+        .walkthrough
+        .as_ref()
+        .unwrap()
+        .wire_one
+        .clone();
+    let known = quick.iter().flatten().count();
+    assert!((23..53).contains(&known));
+    let selected = Instant::now();
+    app.handle_message(Message::ResolveMissingWires);
+    let planned = Instant::now();
+    let mut longest_group = Duration::ZERO;
+    loop {
+        let tick = Instant::now();
+        let running = app.advance_wire_resolution();
+        longest_group = longest_group.max(tick.elapsed());
+        if !running {
+            break;
+        }
+    }
+    let finished = Instant::now();
+
+    assert_eq!(app.state.ui_state.error_message, None);
+    assert_eq!(app.state.ui_state.current_timestep, 31);
+    let trace = app.state.simulation_state.walkthrough.as_ref().unwrap();
+    let peak = trace.required_bytes.unwrap();
+    assert_eq!(trace.budget_bytes, 1 << 20);
+    assert!(peak <= trace.budget_bytes && peak > 0);
+    assert!(!app.state.circuit_state.walkthrough_steps.contains_key(&31));
+    let mut error = 0.0_f64;
+    for (q, (&old, p)) in quick.iter().zip(&trace.wire_one).enumerate() {
+        let actual = p.unwrap_or_else(|| panic!("edited={edited} q{q} missing after completion"));
+        if let Some(saved) = old {
+            assert_eq!(
+                actual, saved,
+                "edited={edited} q{q} changed during completion"
+            );
+        }
+        let err = (actual - reference[&31][q].unwrap()).abs();
+        assert!(err < 2e-7, "edited={edited} q{q} error {err:e}");
+        error = error.max(err);
+    }
+    let run = trace.resolution.as_ref().unwrap();
+    assert_eq!(run.recovered, 53 - known);
+    assert!(run.work > 0 && run.attempts > 0);
+    assert!(run.sliced_peak_bytes > 0 && run.sliced_peak_bytes <= peak);
+    eprintln!(
+        "Step 31 edited={edited}: {known} -> 53, max error {error:e}, numerical peak {peak} B, deferred peak {} B, work {}, attempts {}, recovered {}, load {:?}, select {:?}, start {:?}, resolve {:?}, longest group {longest_group:?}, total {:?}",
+        run.sliced_peak_bytes, run.work, run.attempts, run.recovered,
+        loaded-cold, selected-loaded, planned-selected, finished-planned, finished-cold
+    );
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "full 53-wire deferred contractions run in release mode"
+)]
+fn sycamore_step31_completion_recovers_original_marginals() {
+    check_step31_completion(false);
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "full 53-wire deferred contractions run in release mode"
+)]
+fn sycamore_step31_completion_recovers_edited_marginals() {
+    check_step31_completion(true);
 }
 
 #[test]

@@ -519,6 +519,9 @@ pub(super) fn run(
     let mut allowance = cone::Allowance::default();
     let mut workspace = None;
     let mut required_bytes = Some(0_u64);
+    // A refused fallback can be much larger than the workspaces actually used.
+    // Retain the latter for a subsequent exact readout of the missing wires.
+    let mut used_bytes = 0;
     for group in &prefix.groups {
         let wires = &group.wires;
         let needs_joint = joint.is_some()
@@ -576,9 +579,12 @@ pub(super) fn run(
                     // A fitting dense group can still supply all marginals if
                     // the preferred compact evolution cannot finish.
                     use_dense = true;
+                    used_bytes = max_bytes;
                     dense_bytes(wires.len())
                 }
                 Err(WireMarginalError::Budget { required_bytes }) => {
+                    // An interrupted MPS trial may have used its whole allowance.
+                    used_bytes = max_bytes;
                     next_workspace(Some(required_bytes), fallback_bytes)
                 }
                 Err(WireMarginalError::Evolution) => {
@@ -587,6 +593,11 @@ pub(super) fn run(
             },
             Solver::Dense(bytes) => Some(bytes),
         };
+        if !matches!(solver, Solver::Skip(_)) {
+            if let Some(bytes) = need.filter(|b| *b <= max_bytes) {
+                used_bytes = used_bytes.max(bytes);
+            }
+        }
         if !use_dense && wire_one[wires[0]].is_none() {
             let cover = cone::recover(
                 circuit,
@@ -615,6 +626,7 @@ pub(super) fn run(
                 },
             )?;
             cone_wires += cover.wires;
+            used_bytes = used_bytes.max(cover.bytes);
             if cover.wires == wires.len() {
                 // A failed MPS trial already used up to its admitted allowance.
                 need = Some(if matches!(solver, Solver::Mps(..)) {
@@ -641,7 +653,8 @@ pub(super) fn run(
     // Only name the earliest skipped step when it is established. A prefix
     // that qualifies for an MPS trial can still fail while the bonds grow.
     let mut first_skipped_step = None;
-    if wire_one.iter().any(Option::is_none) {
+    let partial = wire_one.iter().any(Option::is_none);
+    if partial {
         if let Some(start) = prefix.first_dense_overflow {
             if start == steps
                 || step_availability(circuit, start, max_bytes)?
@@ -662,6 +675,9 @@ pub(super) fn run(
             tableau_wires,
             cone_wires,
             monomial_wires: 0,
+            resolution: (partial && steps > 0).then(|| {
+                super::resolve_wires::Resolution::new(steps, used_bytes)
+            }),
         },
         joint,
     ))
