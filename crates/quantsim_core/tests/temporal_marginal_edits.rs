@@ -58,3 +58,23 @@ fn timed_cut_matches_independent_reference_after_gate_and_label_edits() {
     }
     run(&c, 43, permute(27) as usize, edited);
 }
+
+#[test]
+#[ignore = "two large exact sliced contractions, run in release mode"]
+fn asymmetric_partitions_recover_deep_marginals() {
+    use quantsim_core::core::temporal_marginal::TemporalMarginalSearch;
+
+    // Independent Cirq complex128 tensors, contracted with cotengra at
+    // step 54. Its diagonal layer preserves both step-53 probabilities.
+    let c = load_template("sycamore_sampling_53").unwrap();
+    let workspace = 2_u64 << 30;
+    let work = 100_000_000_000;
+    for (depth, q, expected) in [(53, 28, 0.4998389034732808), (54, 29, 0.5004284667321306)] {
+        let search = TemporalMarginalSearch::new(&c, depth).unwrap();
+        let readout = search
+            .sliced_readout(&[q], workspace, work)
+            .expect("the wider partition search should admit this wire");
+        assert!(readout.work <= work && readout.workspace_bytes <= workspace);
+        assert!((readout.probabilities[0] - expected).abs() < 1e-10);
+    }
+}

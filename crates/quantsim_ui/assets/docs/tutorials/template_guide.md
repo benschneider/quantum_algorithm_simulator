@@ -6,7 +6,7 @@ Use the triangle beside a section name to collapse its steps into one column. Cl
 
 ## Measure a catalyst barrier
 
-Open **Chemistry → Ruthenium catalyst barrier…**. The largest tier uses the published molecular integrals for two structures along a CO₂ hydrogenation pathway. Open a circuit prefix to inspect the actual occupation and phase wires. For an end-to-end run, select **6 / 6 orbitals**, open each broad spectrum and press **Run**. Under **Results → Ancilla register probabilities**, read the strongest peak for each structure. Repeat with the refined spectra, using the broad energy to unwrap the 0.128 Ha period. You should obtain −7318.0375 and −7318.0020 Ha. Subtracting gives an electronic barrier of 35.5 mHa for the small pair. The full pair has a separate 1 mHa accuracy target.
+Open **Chemistry → Ru catalyst · complete barrier circuit**. Both geometries appear in the Circuit grid. Click a grouped column range to see its primitive gates. Columns 3–50 contain the first 48 for each geometry. Follow q28 and q90 of intermediate II through columns 9–11. A CX stores their parity on q90, CZPow adds a phase when q0 and q90 are both 1, and the second CX restores q90. Press **Run** to continue automatically past column 50. Run checks the wire probabilities after every column. Long native runs keep the gate history on disk for the session. Use **Recorded column** to revisit a step, open the group and click a gate to inspect it. **Return to live** brings you back to the current run. To step manually, click **More…** to see the next gates and inspect the first one. To see how workspace affects the calculation, set **Workspace per group** to **256 B** and inspect column 26. Only the CNOT targets q91 and q246 show **?**. At **512 B**, all 310 wires stay readable through column 69. At column 70, q29 and q181 show **?**. For an end-to-end calculation, run both six-orbital **spectrum** templates and read the dominant peaks under **Results → Ancilla register probabilities**. Use those energies to unwrap the corresponding **fine phase** peaks. The resulting small-space barrier is 35.5 mHa.
 
 ## Find a repeating pattern with a quantum circuit
 
@@ -38,9 +38,9 @@ Choose **File → Load Template → Scale experiments → 1,000-qubit Ising chai
 
 Open **Scale experiments → GHZ bridge (workspace limit)**. Step 5 has two independent 14-wire registers. At step 6 a CZ joins them. A 28-wire dense group would take an estimated 8 GiB of numerical workspace. The Clifford tableau reads the same wire probabilities with 936 B, including its readout scratch.
 
-Set **Workspace per group** to **896 B**. At step 6 the roots show **?**, while q6, q7, q20 and q21 have short enough gate histories to keep their readouts. Step 7 still shows the independent q28 flipping to 1. At step 8 its CNOT joins the trees and q28 also shows **?**.
+Set **Workspace per group** to **256 B**. At steps 5–8 the walkthrough still reads 23 of the 29 wires. Follow q28 through its flip at step 7 and its CNOT at step 8. Its probability remains available at both steps.
 
-Raise the budget to **936 B** to recover every wire through step 7, or **968 B** to recover the final step as well. Alternatively, delete the CZ at step 6 and run again. All 29 final probabilities fit at 896 B when the two trees are separate.
+Raise the budget to **896 B**. Parity and local gate histories together recover every wire through the final step, including after the CZ joins the trees.
 
 ## Try the 2019 Sycamore sampling experiment
 

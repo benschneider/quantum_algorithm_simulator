@@ -14,6 +14,7 @@ pub(super) struct Allowance<'a> {
     estimate: Limits,
     candidates: Limits,
     folded_scans: usize,
+    parity_scans: usize,
     // Only speculative checks share this allowance across circuit prefixes.
     pub(super) preview_scans: usize,
     pub(super) preview_deferred: bool,
@@ -27,6 +28,7 @@ impl Default for Allowance<'_> {
             estimate: Limits::default(),
             candidates: Limits::default(),
             folded_scans: Limits::default().visits,
+            parity_scans: Limits::default().visits,
             preview_scans: usize::MAX,
             preview_deferred: false,
         }
@@ -107,6 +109,7 @@ pub(super) fn complete_below<'a>(
 
 pub(super) enum Readout<'a> {
     Dense(Group<'a>),
+    Parity(super::parity::Plan<'a>),
     Temporal(TemporalMarginalPlan<'a>),
     Folded(FoldedMarginalPlan),
 }
@@ -312,6 +315,44 @@ pub(super) fn recover<'a>(
             }
         }
     }
+    // Reserve the previous exact routes before trying to recover additional
+    // outputs. A custom matrix may be slightly nonunitary, even on a wire
+    // outside the eventual cone. Such groups stay on the original routes.
+    if cover.wires < group.wires.len()
+        && circuit.initial_state.is_none()
+        && spend(&mut allowance.parity_scans, group.ops.len())
+        && group
+            .ops
+            .iter()
+            .all(|op| op.matrix.is_none() && op.evolution.is_none())
+    {
+        for &wire in wires {
+            if known.contains(&wire) {
+                continue;
+            }
+            if allowance.parity_scans == 0 || allowance.preview_deferred {
+                break;
+            }
+            let scan = |visits| {
+                if !spend(&mut allowance.parity_scans, visits) {
+                    allowance.parity_scans = 0;
+                    return false;
+                }
+                if !spend(&mut allowance.preview_scans, visits) {
+                    allowance.preview_deferred = true;
+                    return false;
+                }
+                true
+            };
+            if let Some(plan) = super::parity::Plan::new(circuit, group, wire, budget, scan) {
+                if spend(&mut allowance.execution.amplitude_visits, plan.work) {
+                    cover.bytes = cover.bytes.max(plan.bytes);
+                    cover.wires += 1;
+                    accept(Readout::Parity(plan), &[wire])?;
+                }
+            }
+        }
+    }
     if cover.wires < group.wires.len() {
         // Quote a budget that admits every cone using the same work-bounded
         // planner. No quantum states are constructed for this estimate.
@@ -484,6 +525,7 @@ mod tests {
                             cone.ops.len(),
                             cone.wires.len(),
                         ),
+                        Readout::Parity(plan) => plan.work,
                         Readout::Folded(plan) => plan.work() as usize,
                         Readout::Temporal(plan) => {
                             cuts += 1;

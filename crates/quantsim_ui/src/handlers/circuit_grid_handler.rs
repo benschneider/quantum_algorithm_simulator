@@ -1,3 +1,5 @@
+pub(crate) mod molecular_expansion;
+pub(crate) mod molecular_run;
 use crate::{
     messages::Message,
     state::{circuit_state::ReversibleTrace, AppState},
@@ -24,6 +26,11 @@ pub fn handle_circuit_grid_message(
         }
         Message::ExpandReversibleFunction { row, column } => {
             expand_reversible_block(state, row, column)
+        }
+        Message::ExpandMolecularEvolution { row, column } => {
+            if let Err(error) = molecular_expansion::expand(state, row, column) {
+                state.ui_state.error_message = Some(error);
+            }
         }
         Message::ExpandModularBlock { column } => expand_modular_block(state, column),
         Message::InsertQft {
@@ -154,7 +161,7 @@ fn expand_reversible_block(state: &mut AppState, row: usize, column: usize) {
         gates: gates.clone(),
         checked_outputs: Default::default(),
     };
-    replace_with_gates(state, column, index, gates, first_wire);
+    replace_with_gates(state, column, index, gates, first_wire, 0);
     state.circuit_state.reversible_traces.push(trace);
 }
 
@@ -173,7 +180,7 @@ fn expand_modular_block(state: &mut AppState, column: usize) {
         return;
     };
     let first_wire = expansion[0][0].qubits[0] as usize;
-    replace_with_gates(state, column, index, expansion, first_wire);
+    replace_with_gates(state, column, index, expansion, first_wire, 0);
 }
 
 fn replace_with_gates(
@@ -182,16 +189,19 @@ fn replace_with_gates(
     index: usize,
     mut expansion: Vec<Vec<Operation>>,
     first_wire: usize,
+    spectator_column: usize,
 ) {
-    let added = expansion.len() - 1;
-    state
-        .circuit_state
-        .retime_reversible_traces(column, 1, expansion.len());
-    let circuit = &mut state.circuit_state.circuit;
-    // Disjoint spectator operations still execute in their original timestep.
-    let ops = &mut circuit.steps[column];
+    let ops = &mut state.circuit_state.circuit.steps[column];
     ops.remove(index);
-    expansion[0].append(ops);
+    expansion[spectator_column].append(ops);
+    replace_column(state, column, expansion);
+    inspect_inserted_gate(state, column, first_wire);
+}
+
+fn replace_column(state: &mut AppState, column: usize, expansion: Vec<Vec<Operation>>) {
+    let added = expansion.len() - 1;
+    state.circuit_state.retime_reversible_traces(column, 1, expansion.len());
+    let circuit = &mut state.circuit_state.circuit;
     circuit.steps.splice(column..=column, expansion);
     state.circuit_state.num_timesteps = circuit.steps.len();
 
@@ -215,10 +225,12 @@ fn replace_with_gates(
         }
     }
     state.circuit_state.retime_folds(column, 1, added + 1);
-    inspect_inserted_gate(state, column, first_wire);
 }
 
 fn inspect_inserted_gate(state: &mut AppState, column: usize, first_wire: usize) {
+    if state.circuit_state.group_molecular_gates {
+        state.circuit_state.open_molecular_column = Some(state.circuit_state.display_column_offset() + column + 1);
+    }
     state.circuit_state.refresh_fold_labels(column + 1);
     let ui = &mut state.ui_state;
     ui.section_editor = None;

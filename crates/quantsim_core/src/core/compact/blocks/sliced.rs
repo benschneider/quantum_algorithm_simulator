@@ -4,6 +4,10 @@ pub(super) use outputs::bounded_outputs;
 mod outputs;
 mod partition;
 
+pub(super) fn clear_partition_cache() {
+    partition::clear_memo();
+}
+
 fn project(leaves: &mut [Leaf], address: u128) {
     for l in leaves {
         if l.mask != 0 {
@@ -25,10 +29,19 @@ fn fold_small(leaves: &mut Vec<Leaf>) {
 }
 
 fn fold_small_with(leaves: &mut Vec<Leaf>, merge: fn(&Leaf, &Leaf) -> Leaf) {
+    if leaves.len() < 2 {
+        return;
+    }
     let internal_end = outputs::OUTPUT_BASE;
     // Higher axes are dangling output indices. Only paired internal edges
     // have neighbors; the result can still carry the dangling indices.
-    let mut owners = vec![0usize; internal_end];
+    let internal_labels = leaves
+        .iter()
+        .flat_map(|leaf| &leaf.axes)
+        .filter(|&&e| e < internal_end)
+        .max()
+        .map_or(0, |e| e + 1);
+    let mut owners = vec![0usize; internal_labels];
     for (i, leaf) in leaves.iter().enumerate() {
         for &e in &leaf.axes {
             if e < internal_end {

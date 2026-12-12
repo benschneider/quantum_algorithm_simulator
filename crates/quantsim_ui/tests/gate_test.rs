@@ -24,6 +24,7 @@ fn test_ccnot_gate() {
         name: None,
         params: vec![].into(),
         qubits: vec![0, 1, 2].into(),
+        evolution: None,
         matrix: None,
     }]);
 
@@ -84,6 +85,7 @@ fn test_ccz_gate() {
         name: None,
         params: vec![].into(),
         qubits: vec![0, 1, 2].into(),
+        evolution: None,
         matrix: None,
     }]);
 
@@ -177,6 +179,7 @@ fn test_x_on_all_qubits() {
             name: None,
             params: vec![].into(),
             qubits: vec![0].into(),
+            evolution: None,
             matrix: None,
         },
         Operation {
@@ -184,6 +187,7 @@ fn test_x_on_all_qubits() {
             name: None,
             params: vec![].into(),
             qubits: vec![1].into(),
+            evolution: None,
             matrix: None,
         },
         Operation {
@@ -191,6 +195,7 @@ fn test_x_on_all_qubits() {
             name: None,
             params: vec![].into(),
             qubits: vec![2].into(),
+            evolution: None,
             matrix: None,
         },
     ]);

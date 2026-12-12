@@ -14,6 +14,10 @@ use quantsim_core::circuits;
 #[derive(Debug)]
 pub struct AppState {
     pub circuit_state: CircuitState,
+    pub(crate) molecular_history_warning_mib: u64,
+    pub(crate) molecular_run: crate::handlers::circuit_grid_handler::molecular_run::Run,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) molecular_expansion: Option<crate::handlers::circuit_grid_handler::molecular_expansion::Pending>,
     /// The state of the user interface.
     pub ui_state: UIState,
     /// The state of the simulation.
@@ -28,6 +32,13 @@ pub struct AppState {
 }
 
 impl AppState {
+    pub fn molecular_expansion_pending(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        { self.molecular_expansion.is_some() }
+        #[cfg(target_arch = "wasm32")]
+        { false }
+    }
+
     /// Estimate the major simulation buffers for a full editor run, including
     /// any previous readout held during replacement. Process RSS also includes
     /// the UI, allocator and runtime. Saturates at `u64::MAX`.
@@ -91,6 +102,10 @@ impl AppState {
 
         Self {
             circuit_state,
+            molecular_history_warning_mib: crate::components::circuit_controls::DEFAULT_WARNING_MIB,
+            molecular_run: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            molecular_expansion: None,
             ui_state: Default::default(),
             simulation_state: Default::default(),
             initial_state_editor_state: InitialStateEditorState::closed(num_qubits),

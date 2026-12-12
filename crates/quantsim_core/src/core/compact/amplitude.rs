@@ -532,12 +532,17 @@ impl Circuit {
             if let Some(batch) = super::monomial::try_paths(self, requested_depth, addresses) {
                 return Ok(batch);
             }
-            if self.num_qubits <= 128 && addresses.len() > blocks::MAX_QUERIES {
+            if self.num_qubits <= 128 && addresses.len() > 1 {
                 let words = addresses.iter().map(|index| {
                     let source = remap.map_address(index).expect("validated address");
                     u128::try_from(source.as_ref()).expect("at most 128 wires")
                 });
-                if let Some(values) = blocks::try_pages(self, depth, words) {
+                let values = if addresses.len() > blocks::MAX_QUERIES {
+                    blocks::try_pages(self, depth, words)
+                } else {
+                    blocks::try_split_batch(self, depth, words)
+                };
+                if let Some(values) = values {
                     return Ok(AmplitudeBatch::new(AmplitudeBatchMethod::Blocks, values));
                 }
             }

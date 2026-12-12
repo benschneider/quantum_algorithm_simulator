@@ -6,9 +6,11 @@ mod folded;
 pub use folded::FoldedMarginalPlan;
 #[cfg(test)]
 mod native_query_bench;
-mod network;
+pub(in crate::core::compact) mod network;
 mod response;
+mod rotating;
 pub use response::LocalAmplitudeResponse;
+pub(super) use rotating::RotatingReadout;
 mod pin;
 mod plan;
 mod sliced;
@@ -29,8 +31,7 @@ struct Leaf {
 
 impl Leaf {
     /// Rows are ordered by the selected address bits, least significant first.
-    fn row_range(&self, address: u128) -> std::ops::Range<usize> {
-        let len = 1 << self.axes.len();
+    fn row_range_of_length(&self, address: u128, len: usize) -> std::ops::Range<usize> {
         let mut mask = self.mask;
         let mut row = usize::from(address & mask != 0);
         if mask.count_ones() > 1 {
@@ -48,8 +49,19 @@ impl Leaf {
         row * len..(row + 1) * len
     }
 
+    fn row_range(&self, address: u128) -> std::ops::Range<usize> {
+        self.row_range_of_length(address, 1 << self.axes.len())
+    }
+
     fn row(&self, address: u128) -> &[Complex64] {
         &self.values[self.row_range(address)]
+    }
+
+    // After the slice kernels compile, the mask and payload still describe
+    // the full row table, even when its list of axis labels has been released.
+    fn packed_row(&self, address: u128) -> &[Complex64] {
+        let width = self.values.len() >> self.mask.count_ones();
+        &self.values[self.row_range_of_length(address, width)]
     }
 }
 
@@ -122,6 +134,59 @@ pub(super) fn try_batch(
         }
     }
     contract_batch(circuit, depth, leaves, addresses, budget_ns)
+}
+
+/// Retry a declined lookup with one fewer varying output bit before building
+/// a grouped factor that could exceed the block workspace.
+pub(super) fn try_split_batch(
+    circuit: &Circuit,
+    depth: usize,
+    words: impl Iterator<Item = u128>,
+) -> Option<Vec<Complex64>> {
+    let max_entries = plan::MAX_LIVE_BYTES / size_of::<Complex64>();
+    let min_wires = max_entries.ilog2() + 1;
+    if circuit.num_qubits < min_wires as usize
+        || !crate::core::grouped::may_form_large_group(circuit, depth, min_wires)
+    {
+        return None;
+    }
+    let leaves = network::compile(circuit, depth)?;
+    // Both contractions compete with one grouped evolution. Each gets half
+    // that price and keeps the ordinary per-contraction retry ceiling.
+    let per_group =
+        (1.15 * estimated_factor_visits(circuit, depth) / 2.).min(sliced::MAX_RETRY_WORK);
+    split_output_bit(words, |group| {
+        contract_batch(circuit, depth, leaves.clone(), group, per_group)
+    })
+}
+
+fn split_output_bit(
+    words: impl Iterator<Item = u128>,
+    mut contract: impl FnMut(&[u128]) -> Option<Vec<Complex64>>,
+) -> Option<Vec<Complex64>> {
+    let words: Vec<_> = words.collect();
+    let first = words.first()?;
+    let varying = words.iter().fold(0, |mask, w| mask | (first ^ w));
+    let bit = varying.checked_ilog2()?;
+    let mask = 1u128 << bit;
+    let mut values = vec![Complex64::ZERO; words.len()];
+    for fixed in [0, mask] {
+        let group: Vec<_> = words
+            .iter()
+            .copied()
+            .filter(|w| w & mask == fixed)
+            .collect();
+        let rows = contract(&group)?;
+        for (slot, value) in words
+            .iter()
+            .zip(&mut values)
+            .filter_map(|(w, slot)| (w & mask == fixed).then_some(slot))
+            .zip(rows)
+        {
+            *slot = value;
+        }
+    }
+    Some(values)
 }
 
 fn contract_batch(
@@ -242,6 +307,25 @@ fn pinned(
 #[cfg(test)]
 mod readout_probe {
     use super::*;
+
+    #[test]
+    fn split_output_lookup_restores_order_and_duplicates_across_the_top_wire() {
+        let high = 1u128 << 127;
+        let words = [high | 2, 1, high | 2, 3, high | 1];
+        let mut groups = Vec::new();
+        let amplitude = |w: u128| Complex64::new((w & 3) as f64, (w >> 127) as f64);
+        let values = split_output_bit(words.into_iter(), |rows| {
+            groups.push(rows.to_vec());
+            Some(rows.iter().copied().map(amplitude).collect())
+        });
+        assert_eq!(groups, [vec![1, 3], vec![high | 2, high | 2, high | 1]]);
+        assert_eq!(values.unwrap(), words.map(amplitude));
+        assert!(split_output_bit(words.into_iter(), |rows| {
+            (rows[0] < high).then(|| rows.iter().copied().map(amplitude).collect())
+        })
+        .is_none());
+        assert!(split_output_bit([high; 2].into_iter(), |_| unreachable!()).is_none());
+    }
 
     #[test]
     #[ignore = "bounded block probe; QUANTSIM_BENCH_STEP selects the prefix"]

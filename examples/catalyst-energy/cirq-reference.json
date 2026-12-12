@@ -1,0 +1,433 @@
+{
+  "cirq": "1.7.0",
+  "dtype": "complex128",
+  "gate_exponents": "float32",
+  "direct": {
+    "columns": 4096,
+    "explicit_gates": 8388,
+    "sampled_columns": 4096,
+    "wires": 310,
+    "peak_factor_wires": 7,
+    "largest_state_tensor_bytes": 2048,
+    "seconds": 0.38969408301636577,
+    "quantsim_archive": {
+      "matched_gate_columns": 4096,
+      "matched_known_probabilities": 1269760,
+      "max_absolute_error": 3.3306690738754696e-16,
+      "rms_error": 5.509338548362574e-17,
+      "worst_column_wire": [
+        380,
+        28
+      ]
+    }
+  },
+  "occupied_monomial_replay": {
+    "ii": {
+      "checkpoint": 1222540,
+      "replayed_gates": 118,
+      "global_wires": [
+        32,
+        90,
+        92
+      ],
+      "clock_branches": {
+        "0": [
+          {
+            "column": 1222569,
+            "wire_one": [
+              1.0,
+              0.5,
+              1.0000000000000002
+            ]
+          },
+          {
+            "column": 1222570,
+            "wire_one": [
+              1.0,
+              1.0,
+              1.0000000000000002
+            ]
+          },
+          {
+            "column": 1222606,
+            "wire_one": [
+              1.0,
+              0.5,
+              1.0000000000000002
+            ]
+          },
+          {
+            "column": 1222607,
+            "wire_one": [
+              1.0,
+              1.0,
+              1.0000000000000002
+            ]
+          },
+          {
+            "column": 1222657,
+            "wire_one": [
+              1.0,
+              0.5,
+              0.5000000000000001
+            ]
+          },
+          {
+            "column": 1222658,
+            "wire_one": [
+              1.0,
+              0.5,
+              0.5000000000000001
+            ]
+          }
+        ],
+        "1": [
+          {
+            "column": 1222569,
+            "wire_one": [
+              1.0,
+              0.5,
+              1.0000000000000002
+            ]
+          },
+          {
+            "column": 1222570,
+            "wire_one": [
+              1.0,
+              1.0,
+              1.0000000000000002
+            ]
+          },
+          {
+            "column": 1222606,
+            "wire_one": [
+              1.0,
+              0.5,
+              1.0000000000000002
+            ]
+          },
+          {
+            "column": 1222607,
+            "wire_one": [
+              1.0,
+              1.0,
+              1.0000000000000002
+            ]
+          },
+          {
+            "column": 1222657,
+            "wire_one": [
+              1.0,
+              0.5,
+              0.5000000000000001
+            ]
+          },
+          {
+            "column": 1222658,
+            "wire_one": [
+              1.0,
+              0.5,
+              0.5000000000000001
+            ]
+          }
+        ]
+      },
+      "quantsim_archive": {
+        "matched_gates": 118,
+        "matched_known_probabilities": 18,
+        "max_absolute_error": 2.220446049250313e-16
+      }
+    },
+    "ii_iii": {
+      "checkpoint": 1222540,
+      "replayed_gates": 118,
+      "global_wires": [
+        184,
+        245,
+        247
+      ],
+      "clock_branches": {
+        "0": [
+          {
+            "column": 1222569,
+            "wire_one": [
+              1.0,
+              0.5,
+              1.0000000000000002
+            ]
+          },
+          {
+            "column": 1222570,
+            "wire_one": [
+              1.0,
+              1.0,
+              1.0000000000000002
+            ]
+          },
+          {
+            "column": 1222606,
+            "wire_one": [
+              1.0,
+              0.5,
+              1.0000000000000002
+            ]
+          },
+          {
+            "column": 1222607,
+            "wire_one": [
+              1.0,
+              1.0,
+              1.0000000000000002
+            ]
+          },
+          {
+            "column": 1222657,
+            "wire_one": [
+              1.0,
+              0.5,
+              0.5000000000000001
+            ]
+          },
+          {
+            "column": 1222658,
+            "wire_one": [
+              1.0,
+              0.5,
+              0.5000000000000001
+            ]
+          }
+        ],
+        "1": [
+          {
+            "column": 1222569,
+            "wire_one": [
+              1.0,
+              0.5,
+              1.0000000000000002
+            ]
+          },
+          {
+            "column": 1222570,
+            "wire_one": [
+              1.0,
+              1.0,
+              1.0000000000000002
+            ]
+          },
+          {
+            "column": 1222606,
+            "wire_one": [
+              1.0,
+              0.5,
+              1.0000000000000002
+            ]
+          },
+          {
+            "column": 1222607,
+            "wire_one": [
+              1.0,
+              1.0,
+              1.0000000000000002
+            ]
+          },
+          {
+            "column": 1222657,
+            "wire_one": [
+              1.0,
+              0.5,
+              0.5000000000000001
+            ]
+          },
+          {
+            "column": 1222658,
+            "wire_one": [
+              1.0,
+              0.5,
+              0.5000000000000001
+            ]
+          }
+        ]
+      },
+      "quantsim_archive": {
+        "matched_gates": 118,
+        "matched_known_probabilities": 18,
+        "max_absolute_error": 2.220446049250313e-16
+      }
+    }
+  },
+  "direct_long": {
+    "columns": 1224000,
+    "explicit_gates": 2448196,
+    "sampled_columns": 136,
+    "wires": 310,
+    "peak_factor_wires": 17,
+    "largest_state_tensor_bytes": 2097152,
+    "seconds": 216.58089804183692,
+    "largest_target_and_buffer_bytes": 4194304,
+    "quantsim_known_readouts": {
+      "matched_sampled_columns": 136,
+      "matched_known_probabilities": 42160,
+      "max_absolute_error": 3.3306690738754696e-16,
+      "rms_error": 5.3236737940530743e-17,
+      "worst_column_wire": [
+        10000,
+        29
+      ]
+    },
+    "stride": 10000,
+    "additional_samples": [
+      1222335,
+      1222570,
+      1222606,
+      1222607,
+      1222656,
+      1222657,
+      1222658,
+      1222659,
+      1222800,
+      1222900,
+      1222990,
+      1223000
+    ]
+  },
+  "integral_sha256": {
+    "ii": "24df30790f32559dfdd908ba7ae1569545fa64bd2725b39fff646b690f2a9fe3",
+    "ii_iii": "cd4cf67ac2679cd0799a3950cfe2c70c6bd67de7a516ad0eb20a5297e31e99a9"
+  },
+  "direct_capped_1MiB": {
+    "columns": 1215361,
+    "requested_columns": 1224000,
+    "explicit_gates": 2430918,
+    "sampled_columns": 123,
+    "wires": 310,
+    "peak_factor_wires": 15,
+    "largest_state_tensor_bytes": 524288,
+    "largest_target_and_buffer_bytes": 1048576,
+    "seconds": 234.78158108284697,
+    "first_declined_join": {
+      "column": 1215362,
+      "gates": [
+        {
+          "gate": "CX",
+          "wires": [
+            90,
+            97
+          ],
+          "input_factor_widths": [
+            15,
+            1
+          ],
+          "joined_width": 16,
+          "target_and_buffer_bytes": 2097152
+        },
+        {
+          "gate": "CX",
+          "wires": [
+            245,
+            252
+          ],
+          "input_factor_widths": [
+            15,
+            1
+          ],
+          "joined_width": 16,
+          "target_and_buffer_bytes": 2097152
+        }
+      ],
+      "factor_budget_bytes": 1048576,
+      "max_factor_wires": 20
+    },
+    "quantsim_archive": {
+      "matched_gate_columns": 1215361,
+      "matched_known_probabilities": 38130,
+      "max_absolute_error": 3.3306690738754696e-16,
+      "rms_error": 5.29158670792531e-17,
+      "worst_column_wire": [
+        10000,
+        29
+      ]
+    }
+  },
+  "direct_to_quantsim_stop": {
+    "columns": 1238760,
+    "requested_columns": 1238760,
+    "explicit_gates": 2477716,
+    "sampled_columns": 142,
+    "wires": 310,
+    "peak_factor_wires": 17,
+    "largest_state_tensor_bytes": 2097152,
+    "largest_target_and_buffer_bytes": 4194304,
+    "seconds": 230.75405216705985,
+    "quantsim_archive": {
+      "matched_gate_columns": 1238656,
+      "matched_known_probabilities": 43090,
+      "max_absolute_error": 3.3306690738754696e-16,
+      "rms_error": 5.321567559420944e-17,
+      "worst_column_wire": [
+        10000,
+        29
+      ]
+    },
+    "stride": 10000,
+    "additional_samples": [
+      1215361,
+      1215362,
+      1222335,
+      1222570,
+      1222606,
+      1222607,
+      1222656,
+      1222657,
+      1222658,
+      1222659,
+      1222800,
+      1222900,
+      1222990,
+      1223000,
+      1224000,
+      1238758,
+      1238759,
+      1238760
+    ],
+    "editor_boundary_readouts": {
+      "1238758": {
+        "90": {
+          "cirq": 0.5000000000000001,
+          "quantsim": 0.5000000000000002
+        },
+        "245": {
+          "cirq": 0.5000000000000001,
+          "quantsim": 0.5000000000000002
+        }
+      },
+      "1238759": {
+        "97": {
+          "cirq": 0.5,
+          "quantsim": 0.5000000000000002
+        },
+        "252": {
+          "cirq": 0.5,
+          "quantsim": 0.5000000000000002
+        }
+      },
+      "1238760": {
+        "28": {
+          "cirq": 0.5000000000000001,
+          "quantsim": 0.5000000000000002
+        },
+        "97": {
+          "cirq": 0.5,
+          "quantsim": null
+        },
+        "180": {
+          "cirq": 0.5000000000000001,
+          "quantsim": 0.5000000000000002
+        },
+        "252": {
+          "cirq": 0.5,
+          "quantsim": 0.5000000000000002
+        }
+      }
+    }
+  }
+}

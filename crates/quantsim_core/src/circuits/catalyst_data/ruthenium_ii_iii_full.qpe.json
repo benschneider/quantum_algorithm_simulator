@@ -1,0 +1,175 @@
+{
+  "format": "quantsim.fcidump-qpe.v1",
+  "geometry": "II-III",
+  "source": {
+    "file": "II-III-highCD-cas6-fb-74e65o.txt",
+    "sha256": "cd4cf67ac2679cd0799a3950cfe2c70c6bd67de7a516ad0eb20a5297e31e99a9",
+    "doi": "10.5281/zenodo.4769113"
+  },
+  "precision_Ha": 0.0005,
+  "plan": {
+    "orbitals": 65,
+    "electrons": 74,
+    "ms2": 0,
+    "constant": -6915.54854613,
+    "coefficient_bound": 10670.429168998022,
+    "bits": 28,
+    "slices": 33522142,
+    "time": 0.00014721022949655153
+  },
+  "stages": [
+    {
+      "operation": "prepare_reference"
+    },
+    {
+      "operation": "prepare_clock"
+    },
+    {
+      "operation": "controlled_evolution",
+      "control": 0,
+      "sweeps": 33522142
+    },
+    {
+      "operation": "controlled_evolution",
+      "control": 1,
+      "sweeps": 67044284
+    },
+    {
+      "operation": "controlled_evolution",
+      "control": 2,
+      "sweeps": 134088568
+    },
+    {
+      "operation": "controlled_evolution",
+      "control": 3,
+      "sweeps": 268177136
+    },
+    {
+      "operation": "controlled_evolution",
+      "control": 4,
+      "sweeps": 536354272
+    },
+    {
+      "operation": "controlled_evolution",
+      "control": 5,
+      "sweeps": 1072708544
+    },
+    {
+      "operation": "controlled_evolution",
+      "control": 6,
+      "sweeps": 2145417088
+    },
+    {
+      "operation": "controlled_evolution",
+      "control": 7,
+      "sweeps": 4290834176
+    },
+    {
+      "operation": "controlled_evolution",
+      "control": 8,
+      "sweeps": 8581668352
+    },
+    {
+      "operation": "controlled_evolution",
+      "control": 9,
+      "sweeps": 17163336704
+    },
+    {
+      "operation": "controlled_evolution",
+      "control": 10,
+      "sweeps": 34326673408
+    },
+    {
+      "operation": "controlled_evolution",
+      "control": 11,
+      "sweeps": 68653346816
+    },
+    {
+      "operation": "controlled_evolution",
+      "control": 12,
+      "sweeps": 137306693632
+    },
+    {
+      "operation": "controlled_evolution",
+      "control": 13,
+      "sweeps": 274613387264
+    },
+    {
+      "operation": "controlled_evolution",
+      "control": 14,
+      "sweeps": 549226774528
+    },
+    {
+      "operation": "controlled_evolution",
+      "control": 15,
+      "sweeps": 1098453549056
+    },
+    {
+      "operation": "controlled_evolution",
+      "control": 16,
+      "sweeps": 2196907098112
+    },
+    {
+      "operation": "controlled_evolution",
+      "control": 17,
+      "sweeps": 4393814196224
+    },
+    {
+      "operation": "controlled_evolution",
+      "control": 18,
+      "sweeps": 8787628392448
+    },
+    {
+      "operation": "controlled_evolution",
+      "control": 19,
+      "sweeps": 17575256784896
+    },
+    {
+      "operation": "controlled_evolution",
+      "control": 20,
+      "sweeps": 35150513569792
+    },
+    {
+      "operation": "controlled_evolution",
+      "control": 21,
+      "sweeps": 70301027139584
+    },
+    {
+      "operation": "controlled_evolution",
+      "control": 22,
+      "sweeps": 140602054279168
+    },
+    {
+      "operation": "controlled_evolution",
+      "control": 23,
+      "sweeps": 281204108558336
+    },
+    {
+      "operation": "controlled_evolution",
+      "control": 24,
+      "sweeps": 562408217116672
+    },
+    {
+      "operation": "controlled_evolution",
+      "control": 25,
+      "sweeps": 1124816434233344
+    },
+    {
+      "operation": "controlled_evolution",
+      "control": 26,
+      "sweeps": 2249632868466688
+    },
+    {
+      "operation": "controlled_evolution",
+      "control": 27,
+      "sweeps": 4499265736933376
+    },
+    {
+      "operation": "inverse_qft"
+    },
+    {
+      "operation": "measure_clock"
+    }
+  ],
+  "decoder": "signed_clock_plus_core"
+}

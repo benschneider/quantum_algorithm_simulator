@@ -2,10 +2,15 @@ mod amplitude;
 mod monomial;
 pub use monomial::{MonomialReadout, TerminalMonomialRemap};
 mod blocks;
+pub(in crate::core) use blocks::network::{
+    one_wire as local_one_wire_matrix, two_wire as local_two_wire_matrix,
+};
 pub use blocks::{FoldedMarginalPlan, LocalAmplitudeResponse};
 mod cut_rank;
 mod cut_tree;
 mod fourier_window;
+mod gate_by_gate;
+pub use gate_by_gate::GateByGateSampler;
 mod phase_echo;
 mod phase_walsh;
 mod predicate;

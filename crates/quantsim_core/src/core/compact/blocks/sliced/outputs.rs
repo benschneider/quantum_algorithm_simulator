@@ -92,8 +92,6 @@ fn output_reserve(count: usize, slices: usize) -> usize {
 
 pub(in crate::core::compact::blocks) struct BoundedOutputs {
     pub values: Vec<Complex64>,
-    pub workspace_bytes: u64,
-    pub work: u64,
     pub slices: usize,
 }
 
@@ -103,7 +101,11 @@ pub(in crate::core::compact::blocks) fn bounded_outputs(
     addresses: &[u128],
     workspace: usize,
     budget: u64,
+    spent: &mut u64,
+    peak: &mut u64,
+    tensor_target: &mut Option<usize>,
 ) -> Option<BoundedOutputs> {
+    let proposed = tensor_target.take().unwrap_or(usize::MAX);
     let &first = addresses.first()?;
     let n = addresses.len();
     let varying = addresses
@@ -117,15 +119,49 @@ pub(in crate::core::compact::blocks) fn bounded_outputs(
     let entries = leaves.iter().map(|l| l.values.len()).max()?;
     // Each preliminary merge emits at most the larger input. Vacated
     // slots can retain their old allocation until the final retain().
-    let fold_peak = resident(&leaves) + (leaves.len() + 3) * largest;
+    let ranks = leaves.iter().map(|l| l.axes.len()).max()?;
+    let internals = leaves
+        .iter()
+        .flat_map(|l| &l.axes)
+        .filter(|&&e| e < OUTPUT_BASE)
+        .max()
+        .map_or(0, |e| e + 1);
+    // Neighbor owner slots and the pending fold queue. Every successful
+    // merge enqueues its (nonexpanding) output axes and the surviving node.
+    let fold_control = if leaves.len() > 1 {
+        size_of::<usize>() * (internals + 2 * leaves.len() * (ranks + 2))
+    } else {
+        0
+    };
+    let fold_peak = resident(&leaves) + (leaves.len() + 3) * largest + fold_control;
+    // Projecting the detectors and checking the input shapes precedes admission.
+    // The fold fee charged below already covers these visits on success.
+    *spent = (leaves.len() as u64 * (ranks as u64 + 2)).min(budget);
+    *peak = resident(&leaves) as u64;
     let entries = entries as u64;
-    let fold_work = entries
+    let mut fold_work = entries
         .checked_mul(2 * entries + 4)?
         .checked_mul(leaves.len() as u64)?;
     if fold_peak > workspace || fold_work >= budget {
         return None;
     }
+    *spent = fold_work;
+    *peak = fold_peak as u64;
     fold_small_with(&mut leaves, evaluate::merge_scalar_bounded);
+    // Retain() leaves a slot for each discarded tensor. Give that space back
+    // before pricing the order and its numerical operands. If the allocator
+    // moves the vector, both the old and new headers can briefly be live.
+    if leaves.capacity() > leaves.len() {
+        let headers = leaves.len() * size_of::<Leaf>();
+        let moving_peak = resident(&leaves) + headers;
+        let move_work = headers.div_ceil(size_of::<usize>()) as u64;
+        if moving_peak <= workspace && move_work <= budget - fold_work {
+            leaves.shrink_to_fit();
+            fold_work += move_work;
+            *spent = fold_work;
+            *peak = (*peak).max(moving_peak as u64);
+        }
+    }
     // The partition search can cut at most eight binary axes. Reserve the
     // scatter arrays and space to reorder the largest leaf's cut rows.
     let count = 1 << varying.count_ones();
@@ -133,8 +169,16 @@ pub(in crate::core::compact::blocks) fn bounded_outputs(
         resident(&leaves) + leaves.iter().map(leaf_bytes).max()? + n * size_of::<Complex64>();
     let reserved = inputs + output_reserve(count, 256);
     let scratch = workspace.checked_sub(reserved)?;
-    let setup = fold_work + (16 * (256 * count + n)) as u64;
+    // Read the shape (including graph incidences) when reserving partition
+    // control storage, even when this check declines before any trial.
+    let shape_work = if leaves.len() > 1 {
+        leaves.iter().map(|l| 16 + 12 * l.axes.len() as u64).sum()
+    } else {
+        0
+    };
+    let setup = fold_work + (16 * (256 * count + n)) as u64 + shape_work;
     let limit = budget.checked_sub(setup)?.min(1 << 53) as f64;
+    *spent = setup;
     let (plan, planning_work) = if leaves.len() == 1 {
         (
             partition::Plan {
@@ -148,22 +192,84 @@ pub(in crate::core::compact::blocks) fn bounded_outputs(
             0.,
         )
     } else {
-        partition::search_charged(&leaves, limit, scratch)?
+        let proposal_bytes = scratch.min(proposed);
+        let planning_bytes = partition::planning_workspace(&leaves, limit, proposal_bytes);
+        if planning_bytes > scratch {
+            return None;
+        }
+        *peak = (*peak).max((reserved + planning_bytes) as u64);
+        let mut planning = 0.;
+        let decision = partition::attempt(&leaves, limit, proposal_bytes, &mut planning);
+        *spent += planning.ceil() as u64;
+        decision?
     };
-    let work = setup.checked_add((plan.work + planning_work).ceil() as u64)?;
+    let mut plan = plan;
+    let owned_axes = |m: &plan::Merge| {
+        m.axes.capacity() * size_of::<usize>() + usize::from(m.axes.capacity() != 0) * 16
+    };
+    let tree = plan.merges.capacity() * size_of::<plan::Merge>()
+        + plan.cuts.capacity() * size_of::<usize>()
+        + plan.merges.iter().map(owned_axes).sum::<usize>();
+    let inputs = resident(&leaves) + 32 * leaves.len() + tree;
+    let packing = inputs + leaves.iter().map(leaf_bytes).max()? + 8192 + 64 * (ranks + 1);
+    if packing > workspace {
+        return None;
+    }
+    let (metadata, pricing_work) = evaluate::BoundedKernels::preparation(&leaves, &plan.merges);
+    let pricing_peak = inputs + metadata + 8192;
+    if pricing_peak > workspace || pricing_work > budget.checked_sub(*spent)? {
+        return None;
+    }
+    *peak = (*peak).max(packing.max(pricing_peak) as u64);
+    *spent += pricing_work;
+    // Prepare the cut rows once. Kernel pricing can now use their actual
+    // order and storage without allocating a duplicate of any input tensor.
+    for leaf in &mut leaves {
+        pack_rows(leaf, &plan.cuts);
+    }
+    let kernels = evaluate::BoundedKernels::new(&leaves, &plan.merges);
+    // The numerical tree needs the matrix layouts and root output order.
+    // Drop internal axis lists once the layouts own their permutations.
+    let mut execution_inputs = inputs;
+    if let Some((_, internal)) = plan.merges.split_last_mut() {
+        for m in internal {
+            execution_inputs -= owned_axes(m);
+            m.axes = Vec::new();
+        }
+        for leaf in &mut leaves {
+            if leaf.axes.capacity() != 0 {
+                execution_inputs -= leaf.axes.capacity() * size_of::<usize>() + 16;
+                leaf.axes = Vec::new();
+            }
+        }
+    }
+    let work = setup
+        .checked_add((plan.work + planning_work).ceil() as u64)?
+        .checked_add(pricing_work)?;
     if work > budget {
         return None;
     }
     let slices = 1 << plan.cuts.len();
-    let workspace_bytes =
-        fold_peak.max(inputs + output_reserve(count, slices) + plan.workspace_bytes);
-    let values = scatter_outputs::<true>(leaves, &plan, varying, addresses);
-    Some(BoundedOutputs {
-        values,
-        workspace_bytes: workspace_bytes as u64,
-        work,
-        slices,
-    })
+    let workspace_bytes = execution_inputs
+        // Only the sorted positions coexist with the numerical tree. Each
+        // binary cut assignment is its own position in the enumeration.
+        + output_reserve(count, 0) + slices * size_of::<usize>()
+        + n * size_of::<Complex64>()
+        + kernels.workspace(leaves.len(), &plan.merges)?;
+    if workspace_bytes > workspace {
+        // The search priced tensor payloads. The compiled order also needs
+        // indices, pack buffers and cache controls. Subtract its measured
+        // excess from this tree's payload quote to request a smaller order.
+        *tensor_target = plan
+            .workspace_bytes
+            .checked_sub(workspace_bytes - workspace)
+            .filter(|&bytes| bytes > 0 && bytes < scratch.min(proposed));
+        return None;
+    }
+    *spent = work;
+    *peak = (*peak).max(workspace_bytes as u64);
+    let values = scatter_packed_outputs(leaves, &plan, varying, addresses, Some(kernels));
+    Some(BoundedOutputs { values, slices })
 }
 
 struct Cube {
@@ -252,23 +358,24 @@ fn prepare(
 }
 
 pub(super) fn read_outputs(
-    leaves: Vec<Leaf>,
-    plan: &partition::Plan,
-    varying: u128,
-    addresses: &[u128],
-) -> Vec<Complex64> {
-    scatter_outputs::<false>(leaves, plan, varying, addresses)
-}
-
-fn scatter_outputs<const BOUNDED: bool>(
     mut leaves: Vec<Leaf>,
     plan: &partition::Plan,
     varying: u128,
     addresses: &[u128],
 ) -> Vec<Complex64> {
-    for l in &mut leaves {
-        pack_rows(l, &plan.cuts);
+    for leaf in &mut leaves {
+        pack_rows(leaf, &plan.cuts);
     }
+    scatter_packed_outputs(leaves, plan, varying, addresses, None)
+}
+
+fn scatter_packed_outputs(
+    leaves: Vec<Leaf>,
+    plan: &partition::Plan,
+    varying: u128,
+    addresses: &[u128],
+    bounded: Option<evaluate::BoundedKernels>,
+) -> Vec<Complex64> {
     let root_axes = plan
         .merges
         .last()
@@ -285,32 +392,34 @@ fn scatter_outputs<const BOUNDED: bool>(
                 .sum::<usize>()
         })
         .collect();
-    let assignments: Vec<_> = (0..1u128 << plan.cuts.len()).collect();
-    let fixed: Vec<_> = assignments
-        .iter()
-        .map(|&word| {
-            plan.cuts
-                .iter()
-                .enumerate()
-                .filter(|(i, e)| **e >= OUTPUT_BASE && word & (1 << i) != 0)
-                .map(|(_, &e)| output_bit(e))
-                .sum::<usize>()
-        })
-        .collect();
     let mut sums = vec![Complex64::ZERO; 1usize << varying.count_ones()];
     let mut errors = vec![Complex64::ZERO; sums.len()];
     let accumulate = |i: usize, row: &[Complex64]| {
+        let fixed = plan
+            .cuts
+            .iter()
+            .enumerate()
+            .filter(|(bit, e)| **e >= OUTPUT_BASE && i & (1 << bit) != 0)
+            .map(|(_, &e)| output_bit(e))
+            .sum::<usize>();
         for (&offset, &z) in free.iter().zip(row) {
-            let k = fixed[i] | offset;
+            let k = fixed | offset;
             let y = z - errors[k];
             let next = sums[k] + y;
             errors[k] = (next - sums[k]) - y;
             sums[k] = next;
         }
     };
-    if BOUNDED {
-        evaluate::slice_outputs_bounded(&leaves, &plan.merges, &assignments, accumulate);
+    if let Some(kernels) = bounded {
+        kernels.read(
+            &leaves,
+            &plan.merges,
+            1 << plan.cuts.len(),
+            |i| i as u128,
+            accumulate,
+        );
     } else {
+        let assignments: Vec<_> = (0..1u128 << plan.cuts.len()).collect();
         evaluate::slice_outputs(&leaves, &plan.merges, &assignments, accumulate);
     }
     addresses

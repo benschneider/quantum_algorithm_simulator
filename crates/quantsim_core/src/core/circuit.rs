@@ -284,6 +284,15 @@ impl Circuit {
     ///
     /// Invalid sections or qubit layouts leave the current circuit intact.
     pub fn update_from_data(&mut self, mut data: CircuitData) -> Result<(), String> {
+        for (step, ops) in data.steps.iter().enumerate() {
+            for op in ops.iter().filter(|op| op.evolution.is_some()) {
+                if !op.has_valid_controlled_evolution()
+                    || op.qubits.iter().any(|&q| q as usize >= data.num_qubits)
+                {
+                    return Err(format!("Invalid controlled molecular evolution in column {}.", step + 1));
+                }
+            }
+        }
         data.sections.sort_unstable_by_key(|section| section.start);
         sections::validate_sorted_sections(data.sections.iter(), data.steps.len())?;
         if let Some(layout) = &data.layout {
@@ -633,6 +642,14 @@ fn prepare_operation(
         }
     });
 
+    if let Some(evolution) = &op.evolution {
+        errors.push(ValidationError {
+            step: step_idx,
+            op_index: op_idx,
+            message: format!("Controlled molecular evolution in {} requires FCIDUMP primitive expansion.", evolution.descriptor),
+        });
+        return;
+    }
     // Ensure every operation has a matrix. If it's a standard gate without
     // one, evaluate it from the registry. This guarantees that programmatic
     // gates like CCNOT are always resolved.

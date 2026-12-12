@@ -43,7 +43,10 @@ fn optimize_region(frontier: &[usize], axes: &[Vec<usize>]) -> (f64, Vec<usize>)
         if rest == 0 {
             continue;
         }
-        cost[set] = f64::INFINITY;
+        // Only completed subsets are dependencies. Publish the winner once
+        // so the hot loop can keep both values in registers.
+        let mut best = f64::INFINITY;
+        let mut choice = 0;
         // Enumerate the child without the lowest bit. Its complement is
         // the other child, so every unordered bipartition is priced once.
         let mut a = rest;
@@ -52,12 +55,14 @@ fn optimize_region(frontier: &[usize], axes: &[Vec<usize>]) -> (f64, Vec<usize>)
             let multiply = powers[(rank[a] + rank[b] + rank[set]) / 2];
             let traffic = 2. * (powers[rank[a]] + powers[rank[b]] + powers[rank[set]]);
             let candidate = cost[a] + cost[b] + multiply + traffic;
-            if candidate < cost[set] {
-                cost[set] = candidate;
-                split[set] = a;
+            if candidate < best {
+                best = candidate;
+                choice = a;
             }
             a = (a - 1) & rest;
         }
+        cost[set] = best;
+        split[set] = choice;
     }
     (cost[count - 1], split)
 }
@@ -104,7 +109,19 @@ pub(super) fn refine(
     let mut best = None;
     let mut saving = 0.;
     for node in order {
-        let root = parent[node].unwrap_or(node);
+        // Keep two local searches, then let adjacent branches compete.
+        // Reserve the last window for the whole tree if it hasn't been
+        // visited yet. The final scalar merge can be cheap even when its
+        // two subtrees would benefit from a different partition.
+        let local = parent[node].unwrap_or(node);
+        let global = work.len() - 1;
+        let root = if tried.len() == REGIONS - 1 && !tried.contains(&global) {
+            global
+        } else if tried.len() >= REGIONS / 2 {
+            parent[local].unwrap_or(local)
+        } else {
+            local
+        };
         if tried.contains(&root) {
             continue;
         }
@@ -155,6 +172,59 @@ pub(super) fn refine(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wider_search_escapes_a_local_minimum_on_a_ring_with_chords() {
+        let n = 18;
+        let axes: Vec<_> = (0..n)
+            .map(|i| vec![i, (i + 1) % n, n + i, n + (i + 3) % n])
+            .collect();
+        // Four parent-only windows have already stalled on this order.
+        let path = [
+            (12, 15),
+            (14, 11),
+            (18, 19),
+            (6, 7),
+            (2, 1),
+            (16, 17),
+            (22, 23),
+            (0, 3),
+            (24, 25),
+            (4, 5),
+            (26, 27),
+            (21, 28),
+            (9, 8),
+            (29, 30),
+            (10, 31),
+            (20, 32),
+            (13, 33),
+        ];
+        let price = |order: &[(usize, usize)]| {
+            let mut nodes = axes.clone();
+            let mut total = 0.;
+            for &(a, b) in order {
+                let out = outer(&nodes[a], &nodes[b]);
+                total += local_work(nodes[a].len(), nodes[b].len(), out.len());
+                nodes.push(out);
+            }
+            assert!(nodes.last().unwrap().is_empty());
+            total
+        };
+        let improved = refine(axes.clone(), &path).unwrap();
+        assert_eq!(improved.len(), path.len());
+        assert!(price(&improved) < price(&path));
+    }
+
+    #[test]
+    fn equal_cost_splits_keep_the_first_partition() {
+        // Every merge of two scalars has the same price, so every tree ties.
+        let frontier: Vec<_> = (0..WIDTH).collect();
+        let (cost, split) = optimize_region(&frontier, &vec![vec![]; WIDTH]);
+        assert_eq!(cost, (WIDTH - 1) as f64 * local_work(0, 0, 0));
+        for (set, &choice) in split.iter().enumerate().skip(1) {
+            assert_eq!(choice, set & (set - 1));
+        }
+    }
 
     #[test]
     fn subset_cost_counts_shared_and_external_edges() {

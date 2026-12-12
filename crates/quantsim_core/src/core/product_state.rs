@@ -198,7 +198,7 @@ impl Circuit {
 }
 
 impl ProductState {
-    fn apply_on(
+    pub(super) fn apply_on(
         &mut self,
         op: &Operation,
         wires: &[u32],

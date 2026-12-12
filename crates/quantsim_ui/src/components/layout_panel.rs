@@ -16,6 +16,7 @@ use crate::{
 use quantsim_core::circuit::{Circuit, QubitLayout};
 
 pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState, messages: &mut Vec<Message>) {
+    let offset = state.circuit_state.display_column_offset();
     let circuit = &state.circuit_state.circuit;
     let view = &mut state.ui_state;
     let floating = view.inspector_floating;
@@ -73,10 +74,11 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState, messages: &mut Vec<M
         }
     });
     ui.horizontal_wrapped(|ui| {
-        let caption = match (step, circuit.section_at(step)) {
+        let global_step = step + offset;
+        let caption = match (global_step, circuit.section_at(step)) {
             (0, _) => "Step 0 · Initial state".to_owned(),
-            (_, Some(section)) => format!("Step {step} · {}", section.label),
-            _ => format!("Step {step}"),
+            (_, Some(section)) => format!("Step {global_step} · {}", section.label),
+            _ => format!("Step {global_step}"),
         };
         ui.label(caption);
         if floating {

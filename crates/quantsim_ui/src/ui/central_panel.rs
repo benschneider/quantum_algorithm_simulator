@@ -12,6 +12,13 @@ use crate::state::{ui_state::CentralPanelTab, AppState};
 /// composed of several smaller components, each of which is responsible for
 /// a specific part of the UI.
 pub fn render(state: &mut AppState, ctx: &egui::Context, messages: &mut Vec<Message>) {
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::state::molecular_history::with_display_page(state, |state| draw_render(state, ctx, messages));
+    #[cfg(target_arch = "wasm32")]
+    draw_render(state, ctx, messages);
+}
+
+fn draw_render(state: &mut AppState, ctx: &egui::Context, messages: &mut Vec<Message>) {
     egui::CentralPanel::default().show(ctx, |ui| {
         ui.horizontal(|ui| {
             ui.selectable_value(
@@ -69,8 +76,16 @@ pub fn render(state: &mut AppState, ctx: &egui::Context, messages: &mut Vec<Mess
                 // independently, leaving at least a third of the workspace for tools.
                 ui.spacing_mut().scroll.floating = false;
                 let grid_height = ui.available_height() * 2.0 / 3.0;
-                egui::ScrollArea::both()
-                    .id_salt("circuit_grid_viewport")
+                let grid_scroll = egui::ScrollArea::both().id_salt("circuit_grid_viewport");
+                #[cfg(not(target_arch = "wasm32"))]
+                let grid_scroll = if std::mem::take(&mut state.circuit_state.molecular_history.scroll_to_selection) {
+                    let step = state.ui_state.current_timestep;
+                    let (folds, _) = state.circuit_state.grid_folds();
+                    let hidden: usize = folds.iter().take_while(|(start, _)| *start < step)
+                        .map(|(start, end)| step.min(*end) - start).sum();
+                    grid_scroll.horizontal_scroll_offset((step.saturating_sub(hidden + 2) * 48) as f32)
+                } else { grid_scroll };
+                grid_scroll
                     .max_height(grid_height)
                     .min_scrolled_height(0.0)
                     .auto_shrink([false, true])

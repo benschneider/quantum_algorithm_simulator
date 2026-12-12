@@ -11,7 +11,8 @@ fn scalar_param(params: &[Param], default: f32) -> f32 {
     }
 }
 
-pub(in crate::core) fn z_eigenvalue(exponent: f64) -> Complex64 {
+/// Phase on the one branch of a Cirq-style Z power, including exact quarter turns.
+pub fn z_eigenvalue(exponent: f64) -> Complex64 {
     match exponent % 2.0 {
         0.0 => Complex64::ONE,
         1.0 | -1.0 => -Complex64::ONE,

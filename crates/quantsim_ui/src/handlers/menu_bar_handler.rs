@@ -26,6 +26,9 @@ pub fn handle_menu_bar_message(state: &mut AppState, message: Message, _messages
                         | "ghz_workspace_bridge.json"
                         | "hubbard_dimer_quench.json"
                         | "butterfly_scrambler_32.json"
+                        | "ruthenium_barrier_full.qpe.json"
+                        | "ruthenium_ii_full.qpe.json"
+                        | "ruthenium_ii_iii_full.qpe.json"
                         | "sycamore_sampling_53.json" => {
                             ui.active_central_tab = CentralPanelTab::Circuit;
                             ui.layout_view = LayoutView::Follow;
@@ -36,11 +39,15 @@ pub fn handle_menu_bar_message(state: &mut AppState, message: Message, _messages
                             };
                             ui.lesson_walkthrough_budget_bytes =
                                 Some(Some(ui.walkthrough_budget_bytes.unwrap_or(default_bytes)));
-                            super::simulation_handler::handle_simulation_message(
-                                state,
-                                Message::SelectTimestep(1),
-                                &mut [],
-                            );
+                            if template_name.ends_with(".qpe.json") {
+                                super::simulation_handler::read_step_in_place(state, 1);
+                            } else {
+                                super::simulation_handler::handle_simulation_message(
+                                    state,
+                                    Message::SelectTimestep(1),
+                                    &mut [],
+                                );
+                            }
                         }
                         "sycamore_echo_53.json"
                         | "sycamore_patch_16.json"
@@ -103,3 +110,6 @@ mod butterfly_tests;
 
 #[cfg(test)]
 mod budget_coverage_tests;
+
+#[cfg(test)]
+mod ruthenium_tests;

@@ -14,12 +14,44 @@ use egui::widgets::DragValue;
 pub fn circuit_controls(ui: &mut egui::Ui, state: &mut AppState, messages: &mut Vec<Message>) {
     let circuit_view = state.ui_state.active_central_tab == CentralPanelTab::Circuit;
     ui.horizontal_wrapped(|ui| {
-        if ui.button("Run ▶").clicked() {
+        if state.molecular_run.active {
+            if ui.button("Stop ■").clicked() { messages.push(Message::CancelMolecularExpansion); }
+        } else if ui.button("Run ▶").clicked() {
             messages.push(Message::RunSimulation);
         }
         show_memory_estimate(ui, state, messages);
 
         ui.separator();
+
+        if let Some(column) = state.circuit_state.open_molecular_column {
+            if circuit_view && ui.button("Collapse gate group").clicked() {
+                messages.push(Message::ToggleMolecularGateGroup { first: column, last: column });
+            }
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        if state.circuit_state.molecular_history.evicted != 0 || state.circuit_state.recorded_page_visible() {
+            let last = state.circuit_state.recorded_molecular_steps();
+            let mut column = state.circuit_state.inspected_molecular_step().unwrap_or(last);
+            ui.label("Recorded column");
+            if ui.add(egui::Slider::new(&mut column, 1..=last.max(1))).changed() {
+                messages.push(Message::InspectMolecularHistory(column));
+            }
+            if ui.add_enabled(column > 1, egui::Button::new("Previous step")).clicked() {
+                messages.push(Message::InspectMolecularHistory(column - 1));
+            }
+            if ui.add_enabled(column < last, egui::Button::new("Next step")).clicked() {
+                messages.push(Message::InspectMolecularHistory(column + 1));
+            }
+            if state.circuit_state.recorded_page_visible() && ui.button("Return to live").clicked() {
+                messages.push(Message::ReturnToMolecularRun);
+            }
+            if !state.molecular_run.active && ui.button("Restore editable input")
+                .on_hover_text("Close this recording and restore the circuit as it was when Run began.").clicked() {
+                messages.push(Message::RestoreMolecularInput);
+            }
+            return;
+        }
 
         let mut num_qubits = state.circuit_state.num_qubits;
         ui.label("Qubits:");
@@ -89,13 +121,18 @@ pub fn circuit_controls(ui: &mut egui::Ui, state: &mut AppState, messages: &mut 
         }
     });
 
+    if state.molecular_run.waiting() {
+        ui.label(format!("Expanding column {} from the molecular integrals…", state.circuit_state.display_column_offset() + state.ui_state.current_timestep + 1));
+    } else if let Some(status) = &state.molecular_run.status {
+        ui.label(status);
+    }
     if circuit_view {
         super::section_editor::show(ui.ctx(), state, messages);
     }
 }
 
 const MIB: u64 = 1 << 20;
-const DEFAULT_WARNING_MIB: u64 = if cfg!(target_arch = "wasm32") {
+pub(crate) const DEFAULT_WARNING_MIB: u64 = if cfg!(target_arch = "wasm32") {
     64
 } else {
     128
@@ -163,6 +200,7 @@ fn show_memory_estimate(ui: &mut egui::Ui, state: &mut AppState, messages: &mut 
     let mut warning_mib = ui
         .data_mut(|data| data.get_persisted(id))
         .unwrap_or(DEFAULT_WARNING_MIB);
+    state.molecular_history_warning_mib = warning_mib;
     let (label, above) = if let Some(bytes) = state.ui_state.active_walkthrough_budget_bytes() {
         (format!("Walkthrough · {} per group", budget_size(bytes)), false)
     } else {
@@ -205,7 +243,7 @@ fn show_memory_estimate(ui: &mut egui::Ui, state: &mut AppState, messages: &mut 
                     let total = walk.wire_one.len();
                     let estimate = walk.required_bytes.map(workspace_size).unwrap_or_else(|| "unknown".into());
                     let label = if known == total { "estimated workspace" } else { "fallback workspace estimate" };
-                    ui.label(format!("Step {} · {known}/{total} wires · {label} {estimate}", state.ui_state.current_timestep));
+                    ui.label(format!("Step {} · {known}/{total} wires · {label} {estimate}", state.circuit_state.display_column_offset() + state.ui_state.current_timestep));
                 }
 
                 ui.label("This budget covers numerical workspace per group. A red ? means all wire readouts are unavailable. An amber * means some are unavailable. Normal Run can use other compact solvers.");

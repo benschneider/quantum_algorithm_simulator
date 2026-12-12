@@ -1,4 +1,3 @@
-pub(crate) mod catalyst_challenge;
 #[cfg(test)]
 mod large_benchmark;
 pub mod bloch_sphere_view;

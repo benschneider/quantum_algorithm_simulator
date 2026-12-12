@@ -41,6 +41,20 @@ fn gate_semantics_text(gate: &Gate) -> &'static str {
     }
 }
 
+fn placed_gate_action(op: &Operation) -> Option<String> {
+    if op.matrix.is_some() { return None; }
+    let phase = |t: f32| if t != 0.0 && t.abs() < 1e-4 { format!("{t:e}") } else { t.to_string() };
+    match (&op.id, op.qubits.as_slice(), op.params.as_slice()) {
+        (Gate::X, [q], []) => Some(format!("Flips q{q} between 0 and 1.")),
+        (Gate::H, [q], []) => Some(format!("Changes basis on q{q}. It maps |0⟩ to |+⟩ and |1⟩ to |−⟩.")),
+        (Gate::CX, [c, t], []) => Some(format!("Flips q{t} on the branch where q{c} is 1.")),
+        (Gate::ZPow, [q], [Param::Scalar(t)]) => Some(format!("Adds a phase of {} × π radians to the branch where q{q} is 1.", phase(*t))),
+        (Gate::CZPow, [a, b], [Param::Scalar(t)]) => Some(format!("Adds a phase of {} × π radians to the branch where q{a} and q{b} are both 1.", phase(*t))),
+        (Gate::SWAP, [a, b], []) => Some(format!("Exchanges the states of q{a} and q{b}.")),
+        _ => None,
+    }
+}
+
 fn parametric_gate_editor(ui: &mut egui::Ui, op: &Operation, labels: &[&str], messages: &mut Vec<Message>) {
     let degrees = matches!(op.id, Gate::Rx | Gate::Ry | Gate::Rz | Gate::CRz);
     for (index, &label) in labels.iter().enumerate() {
@@ -51,7 +65,14 @@ fn parametric_gate_editor(ui: &mut egui::Ui, op: &Operation, labels: &[&str], me
             (label, value, 0.01)
         };
         ui.label(label);
-        if ui.add(DragValue::new(&mut displayed).speed(speed)).changed() {
+        let tiny = displayed != 0.0 && displayed.abs() < 1e-4;
+        let speed = if tiny { f64::from(displayed.abs()) / 100.0 } else { speed };
+        let mut control = DragValue::new(&mut displayed).speed(speed);
+        if tiny {
+            control = control.min_decimals((-speed.log10()).ceil() as usize)
+                .custom_formatter(|n, _| format!("{:e}", n as f32));
+        }
+        if ui.add(control).changed() {
             let value = if degrees { displayed.to_radians() } else { displayed };
             messages.push(Message::UpdateGateParameter(index, f64::from(value)));
         }
@@ -176,6 +197,13 @@ fn reference_preview_state(gate: &Gate) -> (&'static str, Matrix2<Complex<f64>>)
 /// * `ui` - The `egui` user interface.
 /// * `messages` - A vector of messages to be sent to the application.
 pub fn gate_editor_panel(state: &mut AppState, ui: &mut egui::Ui, messages: &mut Vec<Message>) {
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::state::molecular_history::with_display_page(state, |state| draw_gate_editor_panel(state, ui, messages));
+    #[cfg(target_arch = "wasm32")]
+    draw_gate_editor_panel(state, ui, messages);
+}
+
+fn draw_gate_editor_panel(state: &mut AppState, ui: &mut egui::Ui, messages: &mut Vec<Message>) {
     let mut op = None;
     let mut expanded_gate = false;
 
@@ -190,6 +218,31 @@ pub fn gate_editor_panel(state: &mut AppState, ui: &mut egui::Ui, messages: &mut
             .and_then(|ops| ops.iter().position(|op| op.qubits.contains(&(row as u32))))
         {
             let gate = &state.circuit_state.circuit.steps[col][index];
+            if let Some(evolution) = &gate.evolution {
+                ui.heading(gate.name.as_deref().unwrap_or("Controlled evolution"));
+                ui.label("This part of the energy calculation applies orbital interactions while the phase-clock control is 1. Expand it to inspect the individual rotations and CNOTs.");
+                if let Some((control, occupations)) = gate.qubits.split_first() {
+                    ui.label(format!("Clock control q{control} · {} occupation wires", occupations.len()));
+                }
+                if evolution.skip_primitives > 0 {
+                    ui.label(format!("First {} primitive gates already expanded", evolution.skip_primitives));
+                }
+                if let Some(count) = evolution.primitive_gates() {
+                    ui.label(format!("{count} primitive gates remaining"));
+                }
+                let pending = state.molecular_expansion_pending();
+                ui.horizontal(|ui| {
+                    let label = if pending { "Expanding gates…" } else { "Expand next gates" };
+                    if ui.add_enabled(!pending, egui::Button::new(label)).clicked() {
+                        messages.push(Message::ExpandMolecularEvolution { row, column: col });
+                    }
+                    if pending && ui.small_button("Cancel").clicked() {
+                        messages.push(Message::CancelMolecularExpansion);
+                    }
+                });
+                ui.label(&evolution.descriptor).on_hover_text(&evolution.descriptor_sha256);
+                return;
+            }
             if super::reversible_inspector::show_block(ui, state, row, col, gate, messages) {
                 return;
             }
@@ -231,7 +284,15 @@ pub fn gate_editor_panel(state: &mut AppState, ui: &mut egui::Ui, messages: &mut
         if let Some(gate_meta) = gate_meta {
             let mut draw_gate = |ui: &mut egui::Ui| {
                 ui.heading(gate_meta.id.to_string());
-                ui.label(&gate_meta.description);
+                let action = state.ui_state.selected_gate_for_editing.and_then(|_| placed_gate_action(&op));
+                ui.label(action.as_deref().unwrap_or(&gate_meta.description));
+                if let Some((_, col)) = state.ui_state.selected_gate_for_editing {
+                    if state.circuit_state.recorded_page_visible() {
+                        ui.small(format!("Recorded column {}", state.circuit_state.display_column_offset() + col + 1));
+                    } else if let Some(section) = state.circuit_state.circuit.section_at(col + 1) {
+                        ui.small(format!("Step {} · {}", state.circuit_state.display_column_offset() + col + 1, section.label));
+                    }
+                }
                 ui.separator();
                 let evaluated_matrix = op.matrix.as_deref().map(Cow::Borrowed).or_else(|| {
                     state.circuit_state.circuit.registry.eval(&op.id, &op.params, &op.qubits)
@@ -246,7 +307,7 @@ pub fn gate_editor_panel(state: &mut AppState, ui: &mut egui::Ui, messages: &mut
                                     ui.label(format!("Control  q{wire}"));
                                 }
                                 ui.label(format!("Target  q{target}"));
-                                if controls.len() == 1 && ui.button("Swap control and target").clicked() {
+                                if controls.len() == 1 && !state.circuit_state.streamed_read_only() && ui.button("Swap control and target").clicked() {
                                     messages.push(Message::SwapControlAndTarget);
                                 }
                             } else {
@@ -262,7 +323,7 @@ pub fn gate_editor_panel(state: &mut AppState, ui: &mut egui::Ui, messages: &mut
                                 .show(ui, |ui| {
                                     ui.label(RichText::new("Parameters").strong());
                                     ui.add_space(4.0);
-                                    let placed = state.ui_state.selected_gate_for_editing.is_some();
+                                    let placed = state.ui_state.selected_gate_for_editing.is_some() && !state.circuit_state.streamed_read_only();
                                     ui.add_enabled_ui(placed, |ui| {
                                         parametric_gate_editor(ui, &op, gate_meta.parameter_labels(), messages);
                                     });

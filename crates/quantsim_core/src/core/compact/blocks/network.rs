@@ -181,7 +181,7 @@ fn fold_equatorial_input(wires: &mut [Pending], a: usize, b: usize, gate: &Two) 
     false
 }
 
-pub(super) fn one_wire(circuit: &Circuit, op: &Operation) -> Option<One> {
+pub(in crate::core) fn one_wire(circuit: &Circuit, op: &Operation) -> Option<One> {
     let z = Complex64::ZERO;
     match (&op.id, op.params.as_slice()) {
         (Gate::H, []) => {
@@ -216,7 +216,7 @@ pub(super) fn one_wire(circuit: &Circuit, op: &Operation) -> Option<One> {
     }
 }
 
-pub(super) fn two_wire(circuit: &Circuit, op: &Operation) -> Option<Two> {
+pub(in crate::core) fn two_wire(circuit: &Circuit, op: &Operation) -> Option<Two> {
     match (&op.id, op.params.as_slice()) {
         (Gate::CXPow | Gate::CYPow, [Param::Scalar(a)]) if a.is_finite() => {
             let mut m = Two::identity();
@@ -285,6 +285,90 @@ pub(super) fn compile(circuit: &Circuit, depth: usize) -> Option<Vec<Leaf>> {
         .or(compiled)
 }
 
+// Replay a borrowed authored gate on the wire numbers of a contracted cone.
+pub(super) struct KetBuilder {
+    wires: Vec<Pending>,
+    leaves: Vec<Leaf>,
+}
+
+impl KetBuilder {
+    pub(super) fn new(preps: impl Iterator<Item = QubitPrep>, leaf_capacity: usize) -> Self {
+        Self {
+            wires: preps.map(Pending::input).collect(),
+            leaves: Vec::with_capacity(leaf_capacity),
+        }
+    }
+
+    pub(super) fn apply(
+        &mut self,
+        circuit: &Circuit,
+        op: &Operation,
+        qubits: &[u32],
+    ) -> Option<()> {
+        let wires = &mut self.wires;
+        let leaves = &mut self.leaves;
+        if op.matrix.is_some() {
+            return None;
+        }
+        match *qubits {
+            [q] => {
+                let p = wires.get_mut(q as usize)?;
+                p.matrix = one_wire(circuit, op)? * p.matrix;
+            }
+            [a, b] => {
+                let (a, b) = (a as usize, b as usize);
+                if op.id == Gate::SWAP && op.params.is_empty() {
+                    wires.swap(a, b);
+                    return Some(());
+                }
+                if op.id == Gate::CX && op.params.is_empty() && fold_cx_input(wires, a, b) {
+                    return Some(());
+                }
+                let gate = two_wire(circuit, op)?;
+                if gate == Two::identity()
+                    || fold_fixed_input(wires, a, b, &gate)
+                    || fold_equatorial_input(wires, a, b, &gate)
+                {
+                    return Some(());
+                }
+                if leaves.len() + wires.len() >= MAX_LEAVES {
+                    return None;
+                }
+                let (left, right) = (&wires[a], &wires[b]);
+                let matrix = gate * left.matrix.kronecker(&right.matrix);
+                let first_edge = 2 * leaves.len();
+                let mut axes = vec![first_edge, first_edge + 1];
+                axes.extend(left.edge);
+                axes.extend(right.edge);
+                let mut values = Vec::with_capacity(1 << axes.len());
+                for out in 0..4 {
+                    for i in 0..left.columns() {
+                        for j in 0..right.columns() {
+                            values.push(matrix[(out, 2 * i + j)]);
+                        }
+                    }
+                }
+                leaves.push(Leaf {
+                    axes,
+                    mask: 0,
+                    values,
+                });
+                wires[a] = Pending::identity(first_edge);
+                wires[b] = Pending::identity(first_edge + 1);
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+
+    pub(super) fn finish(mut self) -> Vec<Leaf> {
+        for (q, p) in self.wires.into_iter().enumerate() {
+            self.leaves.push(p.output_leaf(1u128 << q));
+        }
+        self.leaves
+    }
+}
+
 pub(super) fn compile_skipping(
     circuit: &Circuit,
     depth: usize,
@@ -295,31 +379,28 @@ pub(super) fn compile_skipping(
     if !(1..=128).contains(&width) || circuit.initial_state.is_some() {
         return None;
     }
-    let mut wires: Vec<_> = (0..width)
-        .map(|q| {
-            let prep = circuit
-                .initial_preps
-                .get(q)
-                .copied()
-                .flatten()
-                .unwrap_or(QubitPrep::Zero);
-            Pending::input(prep)
-        })
-        .collect();
-    let mut leaves = Vec::new();
+    let preps = (0..width).map(|q| {
+        circuit
+            .initial_preps
+            .get(q)
+            .copied()
+            .flatten()
+            .unwrap_or(QubitPrep::Zero)
+    });
+    let mut builder = KetBuilder::new(preps, 0);
     for (step, column) in circuit.steps.get(..depth)?.iter().enumerate() {
         if let Some((range, local, _)) = window {
             if step == range.start {
                 // End the incoming wire with <i|, then start the outgoing wire
                 // in |o>. Their selectors are extra address bits, not circuit wires.
-                if leaves.len() + 2 * local.len() + width > MAX_LEAVES {
+                if builder.leaves.len() + 2 * local.len() + width > MAX_LEAVES {
                     return None;
                 }
                 for (j, &q) in local.iter().enumerate() {
-                    let wire = &mut wires[q as usize];
-                    leaves.push(wire.output_leaf(1u128 << (width + j)));
-                    let edge = 2 * leaves.len();
-                    leaves.push(Leaf {
+                    let wire = &mut builder.wires[q as usize];
+                    builder.leaves.push(wire.output_leaf(1u128 << (width + j)));
+                    let edge = 2 * builder.leaves.len();
+                    builder.leaves.push(Leaf {
                         axes: vec![edge],
                         mask: 1u128 << (width + local.len() + j),
                         values: vec![
@@ -353,64 +434,10 @@ pub(super) fn compile_skipping(
                     continue;
                 }
             }
-            if op.matrix.is_some() {
-                return None;
-            }
-            match *op.qubits.as_slice() {
-                [q] => {
-                    let p = wires.get_mut(q as usize)?;
-                    p.matrix = one_wire(circuit, op)? * p.matrix;
-                }
-                [a, b] => {
-                    let (a, b) = (a as usize, b as usize);
-                    if op.id == Gate::SWAP && op.params.is_empty() {
-                        wires.swap(a, b);
-                        continue;
-                    }
-                    if op.id == Gate::CX && op.params.is_empty() && fold_cx_input(&mut wires, a, b)
-                    {
-                        continue;
-                    }
-                    let gate = two_wire(circuit, op)?;
-                    if gate == Two::identity()
-                        || fold_fixed_input(&mut wires, a, b, &gate)
-                        || fold_equatorial_input(&mut wires, a, b, &gate)
-                    {
-                        continue;
-                    }
-                    if leaves.len() + width >= MAX_LEAVES {
-                        return None;
-                    }
-                    let (left, right) = (&wires[a], &wires[b]);
-                    let matrix = gate * left.matrix.kronecker(&right.matrix);
-                    let first_edge = 2 * leaves.len();
-                    let mut axes = vec![first_edge, first_edge + 1];
-                    axes.extend(left.edge);
-                    axes.extend(right.edge);
-                    let mut values = Vec::with_capacity(1 << axes.len());
-                    for out in 0..4 {
-                        for i in 0..left.columns() {
-                            for j in 0..right.columns() {
-                                values.push(matrix[(out, 2 * i + j)]);
-                            }
-                        }
-                    }
-                    leaves.push(Leaf {
-                        axes,
-                        mask: 0,
-                        values,
-                    });
-                    wires[a] = Pending::identity(first_edge);
-                    wires[b] = Pending::identity(first_edge + 1);
-                }
-                _ => return None,
-            }
+            builder.apply(circuit, op, op.qubits.as_slice())?;
         }
     }
-    for (q, p) in wires.into_iter().enumerate() {
-        leaves.push(p.output_leaf(1u128 << q));
-    }
-    Some(leaves)
+    Some(builder.finish())
 }
 
 #[cfg(test)]

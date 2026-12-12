@@ -515,7 +515,14 @@ fn subtree_order_workspace() {
             let start = Instant::now();
             let candidate = if let Some(percent) = planning_percent {
                 let planning_cap = cap.checked_mul(percent).unwrap() / 100;
-                partition_search(&leaves, discovery_budget, planning_cap, 8, planning_cap)
+                partition_search(
+                    &leaves,
+                    discovery_budget,
+                    planning_cap,
+                    8,
+                    planning_cap,
+                    &mut 0.,
+                )
             } else {
                 partition_plan(&leaves, discovery_budget, cap, 8)
             };

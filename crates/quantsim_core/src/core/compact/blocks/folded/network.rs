@@ -1,17 +1,91 @@
 //! Fold the amplitude network of a backward cone against its complex conjugate.
 use super::super::{network, Circuit, Complex64, Leaf, MAX_LEAVES};
-use crate::types::Gate;
-use std::collections::{BTreeMap, BTreeSet};
+use crate::types::{Gate, QubitPrep};
+use std::collections::BTreeMap;
 
 /// Keep the forward compiler's gate simplifications and authored operand order.
 /// The caller has validated the entire prefix via TemporalMarginalSearch.
 /// Local wires start with the requested outputs in caller order.
-pub(super) fn compile(
+#[cfg(test)]
+fn compile(
     circuit: &Circuit,
     depth: usize,
     outputs: &[usize],
     workspace_limit: u64,
 ) -> Option<(Vec<Leaf>, u64, u64)> {
+    let (mut work, mut peak) = (0, 0);
+    let leaves = attempt(
+        circuit,
+        depth,
+        outputs,
+        workspace_limit,
+        u64::MAX,
+        Charge::PlanningAndNumerical,
+        &mut work,
+        &mut peak,
+    )?;
+    Some((leaves, peak, work))
+}
+
+fn swap_labels(active: &mut BTreeMap<u32, u32>, a: u32, b: u32) {
+    let left = active.remove(&a);
+    let right = active.remove(&b);
+    if let Some(local) = left {
+        active.insert(b, local);
+    }
+    if let Some(local) = right {
+        active.insert(a, local);
+    }
+}
+
+// The ket builder reserves space for every possible pair leaf and final wire.
+// Budget the two phases separately: replay releases the bitset and label map
+// before the ket leaves are duplicated into the folded network.
+fn build_space(interactions: usize, width: usize, outputs: usize, keep_bytes: usize) -> usize {
+    let complex = size_of::<Complex64>();
+    let word = size_of::<usize>();
+    let leaf = size_of::<Leaf>();
+    let pairs = interactions * (16 * complex + 4 * word);
+    let terminals = width * (4 * complex + word);
+    let gate_scratch = if interactions > 0 {
+        96 * complex
+    } else {
+        12 * complex
+    };
+    // Each map node holds multiple physical/local labels. Include one spare
+    // node across SWAP and pending 2x2 matrices for all active wires.
+    let replay = keep_bytes
+        + 128
+        + 32 * width
+        + width * (4 * complex + 2 * word)
+        + (interactions + width) * leaf
+        + pairs
+        + terminals
+        + gate_scratch;
+    let fold = (3 * interactions + 2 * width + outputs) * leaf
+        + 2 * pairs
+        + terminals
+        + outputs * (outputs * 4 * complex + 2 * word)
+        + 2 * interactions;
+    replay.max(fold)
+}
+
+pub(super) enum Charge {
+    Numerical,
+    PlanningAndNumerical,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn attempt(
+    circuit: &Circuit,
+    depth: usize,
+    outputs: &[usize],
+    workspace: u64,
+    work_limit: u64,
+    charge: Charge,
+    spent: &mut u64,
+    peak: &mut u64,
+) -> Option<Vec<Leaf>> {
     let columns = circuit.steps.get(..depth)?;
     if !(1..=2).contains(&outputs.len())
         || outputs.iter().any(|&q| q >= circuit.num_qubits)
@@ -19,83 +93,112 @@ pub(super) fn compile(
     {
         return None;
     }
-    // Map the physical wire at the current time to its wire in the reduced
-    // circuit. Across a SWAP the local wire follows the state carrying it.
+    let count = columns.iter().map(Vec::len).sum::<usize>();
+    let words = count.div_ceil(64);
+    // One bit per authored gate. Borrow each operation, including its matrix
+    // and label, from the input during replay irrespective of its payload size.
+    let keep_bytes = words * size_of::<u64>();
+    let mut pay = |amount: u64| {
+        let left = work_limit.checked_sub(*spent)?;
+        if amount > left {
+            *spent = work_limit;
+            return None;
+        }
+        *spent += amount;
+        Some(())
+    };
+    let mut reserve = |bytes: usize| {
+        let bytes = bytes as u64;
+        if bytes > workspace {
+            return None;
+        }
+        *peak = (*peak).max(bytes);
+        Some(())
+    };
+    // The interactive preview already budgets prefix scans in a separate
+    // allowance. Its reported work counts numerical preparation/execution.
+    // The deferred group has one ledger for both and pays for both scans.
+    let scans = match charge {
+        Charge::Numerical => 0,
+        Charge::PlanningAndNumerical => 2 * count + columns.len(),
+    };
+    pay((scans + 32 * outputs.len()) as u64)?;
+    reserve(keep_bytes + 128 + 32 * outputs.len())?;
+    let mut kept = vec![0u64; words];
     let mut active: BTreeMap<_, _> = outputs
         .iter()
         .enumerate()
-        .map(|(i, &q)| (q, i as u32))
+        .map(|(i, &q)| (q as u32, i as u32))
         .collect();
-    let mut steps = Vec::new();
     let mut interactions = 0;
-    let mut work = 32 * outputs.len() as u64;
+    let mut start = count;
     for col in columns.iter().rev() {
-        let mut layer = Vec::new();
-        for op in col {
-            if op
-                .qubits
-                .iter()
-                .any(|&q| active.contains_key(&(q as usize)))
+        start -= col.len();
+        for (i, op) in col.iter().enumerate() {
+            if !op.qubits.iter().any(|q| active.contains_key(q)) {
+                continue;
+            }
+            if !(1..=2).contains(&op.qubits.len()) || op.matrix.is_some() || op.evolution.is_some()
             {
-                if op.qubits.len() > 2 {
+                return None;
+            }
+            let index = start + i;
+            kept[index / 64] |= 1 << (index % 64);
+            if op.id == Gate::SWAP && op.params.is_empty() {
+                let &[a, b] = op.qubits.as_slice() else {
                     return None;
-                }
-                if op.id == Gate::SWAP && op.matrix.is_none() && op.params.is_empty() {
-                    let &[a, b] = op.qubits.as_slice() else {
+                };
+                pay(1)?;
+                swap_labels(&mut active, a, b);
+                continue;
+            }
+            pay(if op.qubits.len() == 2 { 96 } else { 8 })?;
+            interactions += usize::from(op.qubits.len() == 2);
+            if 2 * interactions + outputs.len() > MAX_LEAVES {
+                return None;
+            }
+            for &q in &op.qubits {
+                let next = active.len();
+                if let std::collections::btree_map::Entry::Vacant(slot) = active.entry(q) {
+                    if next == 128 {
                         return None;
-                    };
-                    let left = active.remove(&(a as usize));
-                    let right = active.remove(&(b as usize));
-                    if let Some(local) = left {
-                        active.insert(b as usize, local);
                     }
-                    if let Some(local) = right {
-                        active.insert(a as usize, local);
-                    }
-                    work += 1;
-                    continue;
+                    reserve(keep_bytes + 128 + 32 * (next + 1))?;
+                    slot.insert(next as u32);
                 }
-                // Local gate fusion is a 2x2 multiplication. A two-wire tensor
-                // includes a Kronecker product, a 4x4 multiplication, and the bra.
-                work += if op.qubits.len() == 2 { 96 } else { 8 };
-                interactions += usize::from(op.qubits.len() == 2);
-                if 2 * interactions + outputs.len() > MAX_LEAVES {
-                    return None;
-                }
-                let mut local = op.clone();
-                for q in &mut local.qubits {
-                    let next = active.len() as u32;
-                    *q = *active.entry(*q as usize).or_insert(next);
-                }
-                if active.len() > u128::BITS as usize {
-                    return None;
-                }
-                layer.push(local);
             }
         }
-        if !layer.is_empty() {
-            steps.push(layer);
+    }
+    let width = active.len();
+    reserve(build_space(interactions, width, outputs.len(), keep_bytes))?;
+    let mut preps = vec![QubitPrep::Zero; width];
+    for (&physical, &local) in &active {
+        if let Some(prep) = circuit
+            .initial_preps
+            .get(physical as usize)
+            .copied()
+            .flatten()
+        {
+            preps[local as usize] = prep;
         }
     }
-    // Bound numerical storage before compiling: ket/bra rank-four leaves,
-    // pending local matrices and terminal rows, detectors, and gate temporaries.
-    let entries = 32 * interactions
-        + 8 * active.len()
-        + 8 * outputs.len()
-        + if interactions > 0 { 96 } else { 12 };
-    let build_bytes = entries as u64 * size_of::<Complex64>() as u64;
-    if build_bytes > workspace_limit {
-        return None;
+    let mut builder = network::KetBuilder::new(preps.into_iter(), interactions + width);
+    for (i, op) in columns.iter().flatten().enumerate() {
+        if kept[i / 64] & (1 << (i % 64)) == 0 {
+            continue;
+        }
+        match *op.qubits.as_slice() {
+            [a, b] if op.id == Gate::SWAP && op.params.is_empty() => swap_labels(&mut active, a, b),
+            [a, b] => builder.apply(circuit, op, &[*active.get(&a)?, *active.get(&b)?])?,
+            [a] => builder.apply(circuit, op, &[*active.get(&a)?])?,
+            _ => return None,
+        }
     }
-    let mut local = Circuit::new(active.len());
-    for (physical, q) in active {
-        local.initial_preps[q as usize] = circuit.initial_preps.get(physical).copied().flatten();
-    }
-    steps.reverse();
-    local.steps = steps;
-    let mut ket = network::compile_skipping(&local, local.steps.len(), &mut Vec::new(), None)?;
-    let ends = ket.split_off(ket.len().checked_sub(local.num_qubits)?);
-    let mut traced = BTreeSet::new();
+    drop(kept);
+    drop(active);
+    let mut ket = builder.finish();
+    let ends = ket.split_off(ket.len().checked_sub(width)?);
+    let mut traced = vec![false; 2 * ket.len()];
     let mut folded = Vec::with_capacity(2 * ket.len() + outputs.len());
     for (q, end) in ends.into_iter().enumerate() {
         if q < outputs.len() {
@@ -103,7 +206,9 @@ pub(super) fn compile(
         } else {
             // Sum over this wire's output. Its final local unitary cancels;
             // connect the last ket edge directly to the corresponding bra edge.
-            traced.extend(end.axes);
+            for e in end.axes {
+                traced[e] = true;
+            }
         }
     }
     for mut leaf in ket {
@@ -111,7 +216,7 @@ pub(super) fn compile(
             axes: leaf
                 .axes
                 .iter()
-                .map(|e| 2 * e + usize::from(!traced.contains(e)))
+                .map(|e| 2 * e + usize::from(!traced[*e]))
                 .collect(),
             mask: 0,
             values: leaf.values.iter().map(|z| z.conj()).collect(),
@@ -122,7 +227,7 @@ pub(super) fn compile(
         folded.push(leaf);
         folded.push(bra);
     }
-    Some((folded, build_bytes, work))
+    Some(folded)
 }
 
 // For each query select P(1) on its own wire and I on its partner. The output
@@ -152,6 +257,7 @@ fn detector(end: &Leaf, target: usize, count: usize) -> Leaf {
 mod tests {
     use super::*;
     use crate::types::{Gate, Operation, QubitPrep};
+    use std::collections::BTreeSet;
 
     fn enumerate(leaves: &[Leaf], address: u128) -> Complex64 {
         let labels: BTreeSet<_> = leaves.iter().flat_map(|l| l.axes.iter().copied()).collect();
@@ -300,5 +406,63 @@ mod tests {
         c.steps
             .push(vec![Operation::new(Gate::Rx, vec![4], vec![])]);
         assert!(crate::core::temporal_marginal::TemporalMarginalSearch::new(&c, 3).is_none());
+    }
+
+    #[test]
+    fn long_local_prefix_replays_borrowed_gates_with_bounded_storage() {
+        let mut circuit = Circuit::new(8);
+        circuit.initial_preps[7] = Some(QubitPrep::One);
+        let local: Vec<_> = (0..8)
+            .map(|q| Operation::new(Gate::Rz, vec![q], vec![0.125]))
+            .collect();
+        circuit.steps = vec![local; 4089];
+        let angle = 0.3f32;
+        for q in (1..8).rev() {
+            circuit.steps.push(vec![Operation::new(
+                Gate::FSim,
+                vec![q, q - 1],
+                vec![angle, 0.15],
+            )]);
+        }
+        let depth = circuit.steps.len();
+        let (mut spent, mut peak) = (0, 0);
+        assert!(attempt(
+            &circuit,
+            depth,
+            &[0, 1],
+            2048,
+            1_000_000,
+            Charge::PlanningAndNumerical,
+            &mut spent,
+            &mut peak
+        )
+        .is_none());
+        assert!(spent > 0 && spent < 1_000_000 && peak <= 2048);
+        let (mut spent, mut peak) = (0, 0);
+        assert!(attempt(
+            &circuit,
+            depth,
+            &[0, 1],
+            32 << 10,
+            500,
+            Charge::PlanningAndNumerical,
+            &mut spent,
+            &mut peak
+        )
+        .is_none());
+        assert_eq!((spent, peak), (500, 0));
+        let (_, bytes, _) = compile(&circuit, depth, &[0, 1], 32 << 10).unwrap();
+        assert!((4096..=32 << 10).contains(&bytes));
+        let search =
+            crate::core::temporal_marginal::TemporalMarginalSearch::new(&circuit, depth).unwrap();
+        let readout = search
+            .sliced_readout(&[0, 1], 2 << 20, 1_000_000_000)
+            .unwrap();
+        // One excitation reaches the next empty wire with probability sin²(theta).
+        let transfer = f64::from(angle).sin().powi(2);
+        let expected = [transfer.powi(7), transfer.powi(6) * (1. - transfer)];
+        for (p, reference) in readout.probabilities.into_iter().zip(expected) {
+            assert!((p - reference).abs() < 1e-12);
+        }
     }
 }

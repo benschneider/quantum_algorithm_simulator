@@ -1,3 +1,5 @@
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod molecular_history;
 pub mod app_state;
 pub mod circuit_state;
 pub mod custom_gate_editor_state;

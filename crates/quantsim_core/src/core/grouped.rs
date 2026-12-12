@@ -19,6 +19,7 @@ pub(super) use bound::{
 pub(super) use budget::DenseBudget;
 
 mod dense;
+pub(in crate::core) mod fragments;
 mod independent;
 mod independent_cdf;
 mod independent_sum;
@@ -643,6 +644,7 @@ impl GroupedState {
                     id: gate,
                     qubits: active,
                     params: op.params.clone(),
+                    evolution: None,
                     matrix: None,
                     name: None,
                 };

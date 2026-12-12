@@ -27,6 +27,10 @@ fn lookup(leaves: &[Leaf], budget: f64, workspace: usize) -> Option<Decision> {
     .flatten()
 }
 
+pub(in crate::core::compact::blocks::sliced) fn clear() {
+    let _ = LAST.try_with(|slot| slot.take());
+}
+
 pub(super) fn search(leaves: &[Leaf], budget: f64, workspace: usize) -> Decision {
     // The ordinary search declines immediately when no trials are affordable.
     if leaves.is_empty() || super::partition_trials(leaves.len(), budget) == 0 {

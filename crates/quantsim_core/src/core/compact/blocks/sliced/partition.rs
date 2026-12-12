@@ -11,13 +11,13 @@ mod coarsen;
 mod cut_restoration;
 #[cfg(test)]
 mod diffusion;
-#[cfg(test)]
-mod local_budget;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod distance_split;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod distance_split_cost;
 mod interval;
+#[cfg(test)]
+mod local_budget;
 mod memo;
 #[cfg(not(target_arch = "wasm32"))]
 mod relocate;
@@ -28,6 +28,7 @@ pub(super) use reuse_bounds::second_slot;
 mod window;
 
 const CUT_WINDOW_PASSES: usize = 4;
+const MAX_TRIALS: usize = 48;
 
 #[derive(Clone)]
 pub(super) struct Plan {
@@ -59,7 +60,30 @@ impl Plan {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Balance {
+    Balanced,
+    Relaxed,
+    Adaptive,
+}
+
+impl Balance {
+    fn minimum(self, n: usize, external: usize, volume: usize) -> usize {
+        // The outside edges are open tensor indices. When many edges leave
+        // the region, peeling a small cluster can leave nearly the whole
+        // boundary on its sibling. Otherwise allow smaller clusters.
+        let divisor = match self {
+            Self::Balanced => 4,
+            Self::Relaxed => 10,
+            Self::Adaptive if external * 8 >= volume => 4,
+            Self::Adaptive => 12,
+        };
+        n.div_ceil(divisor)
+    }
+}
+
 struct Graph {
+    balance: Balance,
     #[cfg(test)]
     traversal_rank: Option<Vec<usize>>,
     #[cfg(test)]
@@ -90,6 +114,7 @@ impl Graph {
             diffuse_order: false,
             #[cfg(test)]
             traversal_rank: None,
+            balance: Balance::Balanced,
             neighbors,
             edge_count,
         }
@@ -143,7 +168,12 @@ impl Graph {
         if let Some(rank) = &self.traversal_rank {
             traversal.sort_unstable_by_key(|&v| rank[v]);
         }
-        let minimum = n.div_ceil(4);
+        let volume = if matches!(self.balance, Balance::Adaptive) {
+            vertices.iter().map(|&v| self.neighbors[v].len()).sum()
+        } else {
+            0
+        };
+        let minimum = self.balance.minimum(n, total_external as usize, volume);
         let mut cut = 0;
         let mut ext = 0;
         let mut best = (i32::MAX, 0);
@@ -229,6 +259,20 @@ impl Graph {
         }
         let (left, right) = traversal.into_iter().partition(|&v| side[v] == 1);
         (score(cut, ext, size), left, right)
+    }
+
+    fn orders<'a>(
+        &'a self,
+        axes: &'a [Vec<usize>],
+        trials: usize,
+    ) -> impl Iterator<Item = Vec<(usize, usize)>> + 'a {
+        let vertices = (0..axes.len()).collect::<Vec<_>>();
+        let mut rng = StdRng::seed_from_u64(42);
+        (0..trials).map(move |_| {
+            let mut path = Vec::with_capacity(axes.len() - 1);
+            self.tree(&vertices, &mut path, &mut rng);
+            refine(axes.to_vec(), &path)
+        })
     }
 
     fn tree(&self, vertices: &[usize], path: &mut Vec<(usize, usize)>, rng: &mut StdRng) -> usize {
@@ -481,7 +525,13 @@ fn price_tree<const FIXED_LAYOUT: bool>(
     workspace: usize,
 ) -> Option<Plan> {
     price_at_rank::<FIXED_LAYOUT, MAX_RANK>(
-        leaves, path, edge_count, max_cuts, initial_cuts, budget, workspace,
+        leaves,
+        path,
+        edge_count,
+        max_cuts,
+        initial_cuts,
+        budget,
+        workspace,
     )
 }
 
@@ -676,7 +726,7 @@ fn orient_for_memory(
 }
 
 fn partition_trials(leaves: usize, budget: f64) -> usize {
-    ((0.04 * budget / trial_charge(leaves)) as usize).min(48)
+    ((0.04 * budget / trial_charge(leaves)) as usize).min(MAX_TRIALS)
 }
 
 pub(super) fn search(leaves: &[Leaf], budget: f64, workspace: usize) -> Option<Plan> {
@@ -689,7 +739,66 @@ pub(super) fn search_charged(
     workspace: usize,
 ) -> Option<(Plan, f64)> {
     let (plan, remaining) = memo::search(leaves, budget, workspace)?;
+    Some(finish_readout(leaves, budget, workspace, plan, remaining))
+}
+
+pub(super) use memo::clear as clear_memo;
+
+/// Additional layout-search storage for a folded pair (at most two open
+/// axes). All other labels have exactly two endpoints. Trial orders store
+/// only node pairs; the optimizer forms the full incidence table for one
+/// unsliced tree at a time. The last-cut recursion has two bounded tables.
+pub(super) fn planning_workspace(leaves: &[Leaf], budget: f64, workspace: usize) -> usize {
+    let n = leaves.len();
+    let trials = partition_trials(n, budget);
+    if n < 2 || trials == 0 {
+        return 0;
+    }
+    let span = leaves
+        .iter()
+        .flat_map(|l| &l.axes)
+        .max()
+        .map_or(0, |e| e + 1);
+    let ends: usize = leaves.iter().map(|l| l.axes.len()).sum();
+    let distinct = ends.div_ceil(2) + 1;
+    let word = size_of::<usize>();
+    // Original/oriented order pairs, graph lists and DFS/rotation scratch,
+    // input-axis clones, nested per-label tables, and call frames.
+    let common = word * (n * (4 * trials + 68) + 8 * ends + 4 * span + 512);
+    // Vec growth can use twice the number of axes in an intermediate. Price
+    // may also retain an incumbent and re-enter once when pricing the last cut.
+    let axis_table = 2 * (n + 2) * distinct * word;
+    let pricing = (6 * (MAX_RANK + 8) + 18) * n * word;
+    // Up to four subset arrays coexist while a ten-leaf DP window is refined.
+    let window = if n >= 10 { 4 * 1024 * 8 } else { 0 };
+    let interval = interval::Proposal::new(leaves, span, workspace, budget).map_or(0, |p| p.bytes);
+    common + (axis_table + window).max(pricing).max(interval)
+}
+
+// A bounded group owns its plan and scratch. An additional thread-local copy
+// could survive both the numerical contraction and a change of representation.
+pub(super) fn attempt(
+    leaves: &[Leaf],
+    budget: f64,
+    workspace: usize,
+    spent: &mut f64,
+) -> Option<(Plan, f64)> {
+    let (plan, remaining) = partition_attempt(leaves, budget, workspace, 8, spent)?;
+    let result = finish_readout(leaves, budget, workspace, plan, remaining);
+    *spent = result.1;
+    Some(result)
+}
+
+fn finish_readout(
+    leaves: &[Leaf],
+    budget: f64,
+    workspace: usize,
+    plan: Plan,
+    remaining: f64,
+) -> (Plan, f64) {
     let planning_bytes = plan.planning_bytes;
+    #[cfg(target_arch = "wasm32")]
+    let _ = (leaves, workspace);
     #[cfg(not(target_arch = "wasm32"))]
     let (plan, remaining) = relocate::for_readout(leaves, plan, workspace, remaining);
     #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -698,7 +807,7 @@ pub(super) fn search_charged(
     } else {
         plan
     };
-    Some((plan.with_planning_bytes(planning_bytes), budget - remaining))
+    (plan.with_planning_bytes(planning_bytes), budget - remaining)
 }
 
 #[cfg(test)]
@@ -717,15 +826,27 @@ fn partition_plan(
     workspace: usize,
     max_cuts: usize,
 ) -> Option<(Plan, f64)> {
+    partition_attempt(leaves, budget, workspace, max_cuts, &mut 0.)
+}
+
+fn partition_attempt(
+    leaves: &[Leaf],
+    budget: f64,
+    workspace: usize,
+    max_cuts: usize,
+    spent: &mut f64,
+) -> Option<(Plan, f64)> {
     let (plan, remaining) = partition_search(
         leaves,
         budget,
         workspace,
         max_cuts,
         workspace.saturating_add(workspace / 2),
+        spent,
     )?;
     let planning_bytes = plan.planning_bytes;
     let (plan, remaining) = restore_layout_cuts(leaves, plan, workspace, remaining);
+    *spent = budget - remaining;
     Some((plan.with_planning_bytes(planning_bytes), remaining))
 }
 
@@ -791,6 +912,7 @@ fn partition_search(
     workspace: usize,
     max_cuts: usize,
     planning_cap: usize,
+    spent: &mut f64,
 ) -> Option<(Plan, f64)> {
     // Reserve a fraction of the estimated fallback cost for the partition search.
     // Vertex-move refinement checks O(n²) candidates per trial. Cap the
@@ -798,20 +920,16 @@ fn partition_search(
     let trial_charge = trial_charge(leaves.len());
     let trials = partition_trials(leaves.len(), budget);
     if trials == 0 || leaves.is_empty() {
+        *spent = 0.;
         return None;
     }
     let mut remaining = budget - trials as f64 * trial_charge;
     let mut ceiling = remaining;
     let graph = Graph::new(leaves);
-    let vertices = (0..leaves.len()).collect::<Vec<_>>();
-    let mut rng = StdRng::seed_from_u64(42);
     let mut best = None;
     let full_axes: Vec<_> = leaves.iter().map(|l| l.axes.clone()).collect();
     let mut alternate_orders = Vec::new();
-    for _ in 0..trials {
-        let mut path = Vec::with_capacity(leaves.len() - 1);
-        graph.tree(&vertices, &mut path, &mut rng);
-        let path = refine(full_axes.clone(), &path);
+    for path in graph.orders(&full_axes, trials) {
         if let Some(p) = price(
             leaves,
             &path,
@@ -887,15 +1005,74 @@ fn partition_search(
             .as_ref()
             .is_some_and(|p| charge > 0.04 * p.work || p.work + charge >= remaining)
     {
+        *spent = budget - remaining;
         return strict.map(|p| (p.with_planning_bytes(planning_bytes), remaining));
     }
     remaining -= charge;
+    *spent = budget - remaining;
     let candidate = best_at(&alternate_orders, planning_cap, remaining)
         .and_then(|p| at_workspace(leaves, graph.edge_count, p, remaining, workspace));
     let plan = match (strict, candidate) {
         (Some(original), Some(candidate)) if candidate.work + charge < original.work => candidate,
         (Some(original), _) => original,
-        (None, candidate) => candidate?,
+        (None, Some(candidate)) => candidate,
+        (None, None) => {
+            // Balanced separators may force a wide boundary through two
+            // unequal regions. Only retry after every usual order declined.
+            // Keep the same rank, slice and workspace limits. Charge the
+            // extra search even if it yields no executable tree.
+            drop(alternate_orders);
+            if trials < MAX_TRIALS {
+                return None;
+            }
+            let mut retry_graph = graph;
+            let mut winner = None;
+            let mut ceiling = remaining;
+            let mut allowance = 0.04 * remaining;
+            // Preserve all fixed searches. A shorter adaptive pass can
+            // compete only when we can still afford the incumbent. Charge
+            // deeper vertex-move recursion even on a failed retry.
+            for (balance, count, multiplier) in [
+                (Balance::Relaxed, trials, 3.),
+                (Balance::Adaptive, trials / 2, 4.),
+            ] {
+                let unit = multiplier * trial_charge;
+                // Once a plan fits, spend at most 1% of its price on
+                // alternatives. Shorten the search to fit that allowance.
+                let count = if winner.is_some() {
+                    count.min((0.01 * ceiling / unit) as usize)
+                } else {
+                    count
+                };
+                let charge = unit * count as f64;
+                if count == 0
+                    || charge > allowance
+                    || (winner.is_some() && ceiling + charge >= remaining)
+                {
+                    break;
+                }
+                remaining -= charge;
+                allowance -= charge;
+                *spent = budget - remaining;
+                ceiling = ceiling.min(remaining);
+                retry_graph.balance = balance;
+                for path in retry_graph.orders(&full_axes, count) {
+                    if let Some(p) = price(
+                        leaves,
+                        &path,
+                        retry_graph.edge_count,
+                        max_cuts,
+                        &[],
+                        ceiling,
+                        workspace,
+                    ) {
+                        ceiling = p.work;
+                        winner = Some(p);
+                    }
+                }
+            }
+            winner?
+        }
     };
     Some((plan.with_planning_bytes(planning_bytes), remaining))
 }
@@ -1185,6 +1362,54 @@ mod tests {
             read_outputs(leaves.to_vec(), &original, 3, &addresses),
             read_outputs(leaves.to_vec(), &recovered, 3, &addresses)
         );
+    }
+
+    #[test]
+    fn relaxed_balance_can_isolate_a_small_dense_region() {
+        // A triangle and a 13-vertex clique share one edge. Every 25% split
+        // has to cut the clique. A 10% split can keep both regions intact.
+        let mut leaves: Vec<_> = (0..16)
+            .map(|_| Leaf {
+                axes: Vec::new(),
+                mask: 0,
+                values: Vec::new(),
+            })
+            .collect();
+        let mut edge = 0;
+        for i in 0..16 {
+            for j in 0..i {
+                if (i < 3) == (j < 3) || (i, j) == (3, 2) {
+                    leaves[i].axes.push(edge);
+                    leaves[j].axes.push(edge);
+                    edge += 1;
+                }
+            }
+        }
+        let mut graph = Graph::new(&leaves);
+        let vertices: Vec<_> = (0..16).collect();
+        let smaller = |g: &Graph| {
+            let mut rng = StdRng::seed_from_u64(42);
+            (0..MAX_TRIALS)
+                .map(|_| g.split(&vertices, &mut rng))
+                .min_by_key(|p| p.0)
+                .map(|(_, a, b)| a.len().min(b.len()))
+                .unwrap()
+        };
+        assert!(smaller(&graph) >= 4);
+        graph.balance = Balance::Relaxed;
+        assert_eq!(smaller(&graph), 3);
+        graph.balance = Balance::Adaptive;
+        assert_eq!(smaller(&graph), 3);
+    }
+
+    #[test]
+    fn adaptive_balance_uses_local_edge_exposure() {
+        // Same vertex count, but one extra external edge crosses the
+        // threshold. Parallel indices count separately in both totals.
+        assert_eq!(Balance::Adaptive.minimum(48, 23, 192), 4);
+        assert_eq!(Balance::Adaptive.minimum(48, 24, 192), 12);
+        assert_eq!(Balance::Adaptive.minimum(48, 24, 384), 4);
+        assert_eq!(Balance::Adaptive.minimum(2, 0, 0), 1);
     }
 
     #[test]

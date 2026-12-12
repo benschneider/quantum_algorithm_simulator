@@ -433,6 +433,17 @@ pub(crate) fn calculate_grid_layout_with_folds(
                         description.push_str(&format!("\nControl wire q{row}"));
                         "Ctrl".to_owned()
                     }
+                } else if let Some(evolution) = &op.evolution {
+                    let role = if op.qubits.first() == Some(&(row as u32)) {
+                        "Clock control"
+                    } else {
+                        "Occupation wire"
+                    };
+                    description = format!("{role} q{row}. Select this block to expand its next gates in the grid.");
+                    if let Some(gates) = evolution.primitive_gates() {
+                        description.push_str(&format!(" {gates} primitive gates remain."));
+                    }
+                    "More…".into()
                 } else if op.id == Gate::Custom && op.name.as_deref() == Some(quantsim_core::circuits::reversible::BLOCK_NAME) {
                     "f(x)".into()
                 } else if op.id == Gate::Custom {
@@ -453,7 +464,7 @@ pub(crate) fn calculate_grid_layout_with_folds(
                 } else {
                     op.id.to_string()
                 };
-                if let Some(group) = gate_group.filter(|_| group_count > 1) {
+                if let Some(group) = gate_group.filter(|_| group_count > 1 && op.evolution.is_none()) {
                     label.push_str(&format!("·{}", group + 1));
                 }
                 cells.push(GridCell::Gate(GateCell {

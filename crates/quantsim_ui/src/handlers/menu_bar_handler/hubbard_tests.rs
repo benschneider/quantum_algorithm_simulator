@@ -55,7 +55,7 @@ fn hubbard_template_reads_all_steps_at_default_and_large_budgets() {
                 assert_eq!(trace.cone_wires, known);
             }
             if kib == 1 && step >= 11 {
-                assert_eq!(known, 4);
+                assert_eq!(known, if step == 11 { 18 } else { 4 });
                 for q in [0, 15, 16, 31] {
                     assert!(
                         trace.wire_one[q].is_some(),

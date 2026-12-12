@@ -40,12 +40,21 @@ pub enum Message {
     // Circuit Grid Messages
     /// Toggle a display-only range of inclusive, one-based steps.
     ToggleCircuitFold { start: usize, end: usize },
+    ToggleMolecularGateGroup { first: usize, last: usize },
     InsertReversibleFunction {
         after_step: usize,
         wires: Vec<u32>,
         outputs: Vec<usize>,
     },
     ExpandReversibleFunction { row: usize, column: usize },
+    ExpandMolecularEvolution { row: usize, column: usize },
+    CancelMolecularExpansion,
+    #[cfg(not(target_arch = "wasm32"))]
+    InspectMolecularHistory(usize),
+    #[cfg(not(target_arch = "wasm32"))]
+    ReturnToMolecularRun,
+    #[cfg(not(target_arch = "wasm32"))]
+    RestoreMolecularInput,
     ExpandModularBlock {
         column: usize,
     },

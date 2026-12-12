@@ -16,6 +16,7 @@
 
 use include_dir::{include_dir, Dir};
 mod catalyst;
+mod catalyst_full;
 mod ising;
 mod period_finding;
 pub mod reversible;
@@ -28,9 +29,9 @@ const SYCAMORE_PATCH: (&str, &str) = (
     include_str!("../examples/sycamore_mps/patch.json"),
 );
 
-/// Templates whose complete molecular propagators are compiled on demand.
+/// Molecular templates assembled on demand when selected in the editor.
 pub fn is_compiled_template(name: &str) -> bool {
-    catalyst::NAMES.contains(&name)
+    catalyst::NAMES.contains(&name) || catalyst_full::NAMES.contains(&name)
 }
 
 /// Retrieves the names of all available circuit templates.
@@ -46,6 +47,7 @@ pub fn get_circuit_names() -> Vec<String> {
         .chain(std::iter::once(SYCAMORE_PATCH.0))
         .chain(period_finding::NAMES)
         .chain(catalyst::NAMES)
+        .chain(catalyst_full::NAMES)
         .chain(std::iter::once(ising::NAME))
         .map(|s| s.to_string())
         .collect()
@@ -61,7 +63,7 @@ pub fn get_circuit_names() -> Vec<String> {
 ///
 /// An `Option` containing the JSON string of the circuit if found, otherwise `None`.
 pub fn get_circuit(name: &str) -> Option<String> {
-    if let Some(json) = catalyst::json(name) {
+    if let Some(json) = catalyst_full::json(name).or_else(|| catalyst::json(name)) {
         return Some(json);
     }
     if name == ising::NAME {

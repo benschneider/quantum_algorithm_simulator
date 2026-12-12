@@ -127,6 +127,7 @@ fn guided_tree(
         }
     }
     let guided = Graph {
+        balance: graph.balance,
         traversal_rank: Some(rank),
         neighbors: graph.neighbors.clone(),
         diffuse_order: false,

@@ -36,6 +36,15 @@ pub(super) fn load_circuit_json(state: &mut AppState, json: String) {
         state.ui_state.error_message = Some(error);
         return;
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if circuit_state.molecular_history.original.is_some() {
+        circuit_state.molecular_history.clear();
+        state.molecular_run = Default::default();
+        state.molecular_expansion = None;
+        state.ui_state.next_playback_step_at = None;
+    }
+    circuit_state.group_molecular_gates = circuit_state.circuit.steps.iter().flatten().any(|op| op.evolution.is_some());
+    circuit_state.open_molecular_column = None;
     circuit_state.clear_folds();
     circuit_state.reversible_traces.clear();
     circuit_state.num_qubits = circuit_state.circuit.num_qubits;
@@ -195,13 +204,14 @@ mod tests {
                 app.handle_message(Message::SelectTimestep(step));
                 let walk = app.state.simulation_state.walkthrough.as_ref().unwrap();
                 let known = match (budget, step) {
-                    (191, 5 | 6) => 1,
-                    (191, 7..=11) => 0,
+                    (191, 9 | 10) => 3,
+                    (191, 11) => 2,
                     _ => 4,
                 };
                 assert_eq!(walk.wire_one.iter().flatten().count(), known, "step {step}");
                 if step >= 5 {
-                    assert_eq!(walk.required_bytes, Some(192));
+                    let bytes = if budget == 191 && step <= 8 { 128 } else { 192 };
+                    assert_eq!(walk.required_bytes, Some(bytes));
                 }
                 for (q, &observed) in walk.wire_one.iter().enumerate() {
                     if let Some(p) = observed {

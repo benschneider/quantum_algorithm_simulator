@@ -29,6 +29,13 @@ pub(crate) fn walkthrough_status(ui: &mut egui::Ui, state: &AppState) {
         return;
     }
     let editor = &state.circuit_state;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(step) = editor.inspected_molecular_step() {
+        if let Some(values) = state.simulation_state.walkthrough_wire_probabilities() {
+            ui.label(format!("Recorded column {step} · {}/{} wire probabilities available", values.iter().flatten().count(), values.len()));
+        }
+        return;
+    }
     let total = editor.circuit.steps.len();
     if total == 0 {
         return;
@@ -182,7 +189,8 @@ pub fn circuit_grid(
 ) {
     let circuit = &state.circuit_state.circuit;
     let budget_bytes = state.ui_state.active_walkthrough_budget_bytes();
-    let folds = state.circuit_state.visible_folds();
+    let offset = state.circuit_state.display_column_offset();
+    let (folds, molecular_groups) = state.circuit_state.grid_folds();
     let grid = circuit_grid::calculate_grid_layout_with_folds(
         circuit,
         ui,
@@ -274,25 +282,30 @@ pub fn circuit_grid(
                 // Keep the whole section in one parent ID slot as its controls change.
                 ui.place(*rect, |ui: &mut egui::Ui| {
                     let mut title_rect = *rect;
-                    if section.end > section.start && rect.width() >= 36. {
-                        let folded = state.circuit_state.is_folded(section.start, section.end);
+                    if !state.circuit_state.recorded_page_visible() && section.end > section.start && rect.width() >= 36. {
+                        let group = molecular_groups.binary_search(&(section.start, section.end)).is_ok();
+                        let folded = group || state.circuit_state.is_folded(section.start, section.end);
                         let action = if folded { "Expand" } else { "Collapse" };
-                        let hint = format!("{action} {} (steps {}–{})", section.label, section.start, section.end);
+                        let hint = format!("{action} {} (steps {}–{})", section.label, offset + section.start, offset + section.end);
                         let toggle_rect = rect.with_max_x(rect.left() + 19.);
                         let response = ui.place(toggle_rect, egui::Button::new("").frame(false))
                             .on_hover_text(&hint);
                         paint_disclosure(ui, &response, toggle_rect.center(), !folded);
                         ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(hint));
                         if response.clicked() {
-                            messages.push(Message::ToggleCircuitFold { start: section.start, end: section.end });
+                            messages.push(if group {
+                                Message::ToggleMolecularGateGroup { first: offset + section.start, last: offset + section.end }
+                            } else {
+                                Message::ToggleCircuitFold { start: section.start, end: section.end }
+                            });
                         }
                         title_rect.min.x = toggle_rect.right();
                     }
                     let response = ui.place(title_rect, egui::Button::new(&section.label).selected(active).truncate())
                         .on_hover_ui(|ui| {
-                            ui.label(format!("{} · steps {}–{}", section.label, section.start, section.end));
+                            ui.label(format!("{} · steps {}–{}", section.label, offset + section.start, offset + section.end));
                             if !section.description.is_empty() { ui.label(&section.description); }
-                            ui.label(format!("Inspect all wires after step {}", section.end));
+                            ui.label(format!("Inspect all wires after step {}", offset + section.end));
                         });
                     if response.clicked() {
                         messages.push(Message::SelectTimestep(section.end));
@@ -303,7 +316,40 @@ pub fn circuit_grid(
             GridCell::Folded { rect, start, end } => {
                 let active = (*start..=*end).contains(&current_timestep);
                 let name = state.circuit_state.fold_label(*start, *end);
-                let range = format!("{start}–{end}");
+                let range = format!("{}–{}", offset + start, offset + end);
+                if molecular_groups.binary_search(&(*start, *end)).is_ok() {
+                    let first = offset + start;
+                    let last = offset + end;
+                    let ops = circuit.steps[start - 1..*end].iter().flatten();
+                    let mut types = Vec::new();
+                    for op in ops {
+                        if !types.contains(&op.id) { types.push(op.id.clone()); }
+                    }
+                    let kinds = types.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
+                    let count: usize = circuit.steps[start - 1..*end].iter().map(Vec::len).sum();
+                    let hint = format!("Expand gate group · columns {range} · {count} gates ({kinds})");
+                    let marker = (!state.circuit_state.recorded_page_visible())
+                        .then(|| folded_marker(&state.circuit_state.walkthrough_steps, *start, *end)).flatten();
+                    let hint = budget_hint(hint, marker, budget_bytes, true);
+                    let header = step_header(ui, *rect, &range, active, marker, true).on_hover_text(&hint);
+                    ui.ctx().accesskit_node_builder(header.id, |node| node.set_label(hint.as_str()));
+                    ui.set_clip_rect(body);
+                    let band = egui::Rect::from_min_max(
+                        egui::pos2(rect.left(), body.top()), egui::pos2(rect.right(), body.bottom().min(grid.grid_rect.bottom()))
+                    ).intersect(body);
+                    let band_click = if band.is_positive() {
+                        let button = ui.interact(band, header.id.with("gate group"), egui::Sense::click());
+                        ui.painter().text(band.center_top() + egui::vec2(0., 8.), egui::Align2::CENTER_TOP,
+                            format!("{count} gates"), egui::FontId::proportional(11.), ui.visuals().text_color());
+                        let clicked = button.clicked();
+                        button.on_hover_text(&hint).on_hover_cursor(egui::CursorIcon::PointingHand);
+                        clicked
+                    } else { false };
+                    if header.clicked() || band_click {
+                        messages.push(Message::ToggleMolecularGateGroup { first, last });
+                    }
+                    continue;
+                }
                 let hint = match name {
                     Some(name) => format!("Expand {name} · steps {range}"),
                     None => format!("Expand steps {range}"),
@@ -325,9 +371,10 @@ pub fn circuit_grid(
                 }
             }
             GridCell::Timestep { rect, step } => {
-                let marker = state.circuit_state.walkthrough_steps.get(step).copied();
-                let hint = budget_hint(format!("Inspect all wires after step {step}"), marker, budget_bytes, false);
-                let response = step_header(ui, *rect, &step.to_string(), *step == current_timestep, marker, false)
+                let marker = (!state.circuit_state.recorded_page_visible()).then(|| state.circuit_state.walkthrough_steps.get(step).copied()).flatten();
+                let global_step = step + offset;
+                let hint = budget_hint(format!("Inspect all wires after step {global_step}"), marker, budget_bytes, false);
+                let response = step_header(ui, *rect, &global_step.to_string(), *step == current_timestep, marker, false)
                     .on_hover_text(&hint);
                 ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(hint));
                 if response.clicked() {
@@ -338,10 +385,13 @@ pub fn circuit_grid(
                 let mut button =
                     egui::Button::new(RichText::new(&gate.label).color(gate.text_color))
                         .fill(gate.color);
-                let mut tooltip = format!(
-                    "{}\n{}\nQubits: {:?}\nParams: {:?}",
-                    gate.full_name, gate.description, gate.qubits, gate.params
-                );
+                let continuation = circuit.steps[gate.col][gate.operation_index].evolution.is_some();
+                let mut tooltip = if continuation {
+                    gate.description.clone()
+                } else {
+                    format!("{}\n{}\nQubits: {:?}\nParams: {:?}",
+                        gate.full_name, gate.description, gate.qubits, gate.params)
+                };
                 if state.cut_crosses_gate(gate.col + 1, gate.operation_index) {
                     button =
                         button.stroke(egui::Stroke::new(2.5_f32, ui.visuals().hyperlink_color));
@@ -351,25 +401,33 @@ pub fn circuit_grid(
                 ui.ctx().accesskit_node_builder(response.id, |node| {
                     node.set_label(format!(
                         "{} on wire {}, step {}",
-                        gate.full_name, gate.row, gate.col + 1
+                        gate.full_name, gate.row, gate.col + offset + 1
                     ));
                 });
 
-                if response.drag_started() {
+                if !state.circuit_state.streamed_read_only() && response.drag_started() {
                     let payload = DraggedItem::GridGate(gate.row, gate.col);
                     egui::DragAndDrop::set_payload(ui.ctx(), payload);
                 }
 
                 if response.clicked() {
                     state.ui_state.placement_mode = PlacementMode::Idle;
-                    messages.push(Message::SelectGateForEditing(gate.qubits[0], gate.col));
+                    messages.push(if continuation {
+                        Message::ExpandMolecularEvolution { row: gate.row, column: gate.col }
+                    } else {
+                        Message::SelectGateForEditing(gate.qubits[0], gate.col)
+                    });
                 }
 
-                if response.secondary_clicked() {
+                if !state.circuit_state.streamed_read_only() && response.secondary_clicked() {
                     messages.push(Message::DeleteGate(gate.row, gate.col));
                 }
             }
             GridCell::Empty { rect, row, col } => {
+                if state.circuit_state.streamed_read_only() {
+                    ui.place(*rect, egui::Button::new("").sense(egui::Sense::hover()));
+                    continue;
+                }
                 let is_placing = matches!(state.ui_state.placement_mode, PlacementMode::Placing);
                 let response = ui.place(*rect, egui::Button::new("").sense(egui::Sense::click()));
                 ui.ctx().accesskit_node_builder(response.id, |node| {

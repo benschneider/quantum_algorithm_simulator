@@ -112,6 +112,8 @@ pub(crate) struct WalkthroughPreview {
 #[derive(Debug)]
 pub struct CircuitState {
     pub circuit: Circuit,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) molecular_history: super::molecular_history::MolecularHistory,
     pub(crate) walkthrough_preview: WalkthroughPreview,
     pub(crate) walkthrough_steps: std::collections::BTreeMap<usize, StepMarker>,
     /// Derived drawing data, shared by both layout views until a circuit edit.
@@ -119,6 +121,9 @@ pub struct CircuitState {
     pub(crate) modular_block_cache: Option<(usize, Option<ModularBlock>)>,
     // One-based inclusive display ranges, outermost first for a shared start.
     folded_ranges: Vec<CircuitFold>,
+    pub(crate) group_molecular_gates: bool,
+    /// Absolute column inside the single group currently opened in the grid.
+    pub(crate) open_molecular_column: Option<usize>,
     pub(crate) reversible_traces: Vec<ReversibleTrace>,
     pub num_qubits: usize,
     pub num_timesteps: usize,
@@ -130,6 +135,29 @@ pub struct CircuitState {
 }
 
 impl CircuitState {
+    /// Offset of the left edge of the currently visible circuit page.
+    pub(crate) fn display_column_offset(&self) -> usize {
+        #[cfg(not(target_arch = "wasm32"))]
+        { self.molecular_history_page_start() - 1 }
+        #[cfg(target_arch = "wasm32")]
+        { 0 }
+    }
+
+    pub(crate) fn streamed_read_only(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        { self.molecular_history.evicted > 0 || self.recorded_page_visible() }
+        #[cfg(target_arch = "wasm32")]
+        { false }
+    }
+
+    pub(crate) fn recorded_page_visible(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        { self.molecular_history.view.is_some() }
+        #[cfg(target_arch = "wasm32")]
+        { false }
+    }
+
+
     pub(crate) fn reversible_trace_at(
         &self,
         row: usize,
@@ -182,6 +210,42 @@ impl CircuitState {
             }
         }
         outer
+    }
+
+    /// Display-only groups stop at authored section edges and deferred columns.
+    /// Anchoring every 16 columns keeps group boundaries stable as the window moves.
+    pub(crate) fn grid_folds(&self) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
+        let mut folds = if self.recorded_page_visible() { Vec::new() } else { self.visible_folds() };
+        let mut groups = Vec::new();
+        if self.group_molecular_gates || self.streamed_read_only() {
+            let offset = self.display_column_offset();
+            let mut first = 1;
+            let steps = &self.circuit.steps;
+            while first <= steps.len() {
+                let explicit = |step: usize| !steps[step - 1].is_empty()
+                    && steps[step - 1].iter().all(|op| op.evolution.is_none());
+                if !explicit(first) {
+                    first += 1;
+                    continue;
+                }
+                let section = self.circuit.sections.partition_point(|s| s.end < first);
+                let section_end = self.circuit.sections.get(section).map_or(steps.len(), |s| {
+                    if first < s.start { s.start - 1 } else { s.end }
+                });
+                let limit = (first + 15 - ((offset + first - 1) % 16)).min(section_end).min(steps.len());
+                let end = (first + 1..=limit).find(|&s| !explicit(s)).map_or(limit, |s| s - 1);
+                if end > first && !folds.iter().any(|&(s, e)| first <= e && s <= end) {
+                    let open = self.open_molecular_column.is_some_and(|s| (offset + first..=offset + end).contains(&s));
+                    if !open {
+                        groups.push((first, end));
+                    }
+                }
+                first = end + 1;
+            }
+            folds.extend_from_slice(&groups);
+            folds.sort_unstable();
+        }
+        (folds, groups)
     }
 
     fn fold_index(&self, start: usize, end: usize) -> Option<usize> {
@@ -355,6 +419,7 @@ impl CircuitState {
                 name: None,
                 params,
                 qubits,
+                evolution: None,
                 matrix: (gate_id == Gate::Custom)
                     .then(|| Box::new(GateMatrix::BigEndian(self.palette_custom_matrix.clone()))),
             };
@@ -411,6 +476,7 @@ impl CircuitState {
                 name: None,
                 params,
                 qubits: qubits.into_iter().map(|q| q as u32).collect(),
+                evolution: None,
                 matrix: None,
             };
             self.circuit.steps[col].push(op);
@@ -470,6 +536,8 @@ impl Default for CircuitState {
         circuit.steps.resize(num_timesteps, Vec::new());
         Self {
             circuit,
+            #[cfg(not(target_arch = "wasm32"))]
+            molecular_history: Default::default(),
             num_qubits,
             num_timesteps,
             palette_custom_matrix: DMatrix::identity(2, 2),
@@ -479,6 +547,8 @@ impl Default for CircuitState {
             inferred_check_regions: None,
             modular_block_cache: None,
             folded_ranges: Vec::new(),
+            group_molecular_gates: false,
+            open_molecular_column: None,
             reversible_traces: Vec::new(),
         }
     }

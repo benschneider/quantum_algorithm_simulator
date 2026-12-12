@@ -40,6 +40,7 @@ pub mod gates;
 /// Contains gate matrix construction logic.
 /// Contains common data structures and type definitions.
 pub mod types;
+pub mod z_parity;
 pub mod endian_utils;
 
 pub(crate) mod walsh;

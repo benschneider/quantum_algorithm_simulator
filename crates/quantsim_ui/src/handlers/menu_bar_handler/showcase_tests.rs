@@ -15,7 +15,7 @@ fn ghz_bridge_retains_exact_independent_readouts_and_recovers_after_an_edit() {
     let mut exact = QCSimApp::default();
     exact.handle_message(Message::LoadTemplate("ghz_workspace_bridge.json".into()));
     exact.handle_message(Message::SetWalkthroughBudgetKiB(None));
-    for budget in [2048, 968, 936, 896] {
+    for budget in [2048, 968, 936, 256, 896] {
         app.handle_message(Message::SetWalkthroughBudgetBytes(Some(budget)));
         for step in 0..=8 {
             app.handle_message(Message::SelectTimestep(step));
@@ -24,15 +24,19 @@ fn ghz_bridge_retains_exact_independent_readouts_and_recovers_after_an_edit() {
             assert_eq!(exact.state.ui_state.error_message, None);
             let trace = app.state.simulation_state.walkthrough.as_ref().unwrap();
             let reference = &exact.state.simulation_state.wire_one_probabilities;
-            let partial = (step >= 6 && budget < 936) || (step == 8 && budget < 968);
+            let partial = trace.wire_one.iter().any(Option::is_none);
             if step >= 6 {
-                assert_eq!(trace.required_bytes, Some(if step == 8 { 968 } else { 936 }));
+                let tableau = if step == 8 { 968 } else { 936 };
+                let bytes = if budget < tableau && budget >= 512 { 512 } else { tableau };
+                assert_eq!(trace.required_bytes, Some(bytes));
             }
             assert_eq!(trace.wire_one.len(), 29);
             assert_eq!(reference.len(), 29);
             for (q, (&value, &expected)) in trace.wire_one.iter().zip(reference).enumerate() {
-                let short_cone = matches!(q, 6 | 7 | 20 | 21) || (q == 28 && step < 8);
-                assert_eq!(value.is_some(), !partial || short_cone, "{budget} B, step {step}, q{q}");
+                if budget >= 512 || step >= 5 {
+                    let unknown = budget == 256 && matches!(q, 7 | 11 | 13 | 21 | 25 | 27);
+                    assert_eq!(value.is_none(), unknown, "{budget} B, step {step}, q{q}");
+                }
                 if let Some(p) = value {
                     assert!((p - expected).abs() < 1e-6, "{budget} B, step {step}, q{q}");
                 }
@@ -49,7 +53,7 @@ fn ghz_bridge_retains_exact_independent_readouts_and_recovers_after_an_edit() {
     app.handle_message(Message::PlaceMultiQubitGate(Gate::CZ, vec![0, 14], 5));
     app.handle_message(Message::RunSimulation);
     let reconnected = app.state.simulation_state.walkthrough.as_ref().unwrap();
-    assert_eq!(reconnected.wire_one.iter().flatten().count(), 4);
+    assert!(reconnected.wire_one.iter().all(|v| v.is_some_and(|p| (p - 0.5).abs() < 1e-6)));
 }
 
 #[test]

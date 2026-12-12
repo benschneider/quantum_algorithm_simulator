@@ -6,6 +6,8 @@ use super::{circuit::Circuit, paired_site::strip_replay, types::Operation};
 use nalgebra::DMatrix;
 use num_complex::Complex64 as C;
 
+mod factored;
+
 type Matrix = DMatrix<C>;
 const MAX_COLUMNS: usize = 4096;
 const MAX_OPERATIONS: usize = 32_768;
@@ -179,6 +181,8 @@ pub struct TemporalMarginalPlan<'a> {
 pub struct TemporalMarginalSearch<'a> {
     circuit: &'a Circuit,
     depth: usize,
+    validation_work: u64,
+    validation_bytes: u64,
 }
 
 /// Structural description of a cut. Gate matrices are allocated only when compiled.
@@ -195,7 +199,8 @@ pub struct TemporalMarginalCut<'a> {
 pub struct SlicedMarginalReadout {
     /// P(1) in the requested wire order.
     pub probabilities: Vec<f64>,
-    /// Peak estimated numerical workspace. Excludes circuit and planner metadata.
+    /// Peak estimated group workspace, excluding the already loaded circuit.
+    /// The factored route includes its order search, cache and live operands.
     pub workspace_bytes: u64,
     /// Estimated work charged for building, searching and executing the plan.
     pub work: u64,
@@ -206,11 +211,28 @@ pub struct SlicedMarginalReadout {
 impl<'a> TemporalMarginalSearch<'a> {
     pub fn new(circuit: &'a Circuit, depth: usize) -> Option<Self> {
         let depth = depth.min(circuit.steps.len());
-        if depth > MAX_COLUMNS
-            || circuit.steps[..depth].iter().map(Vec::len).sum::<usize>() > MAX_OPERATIONS
-        {
+        if depth > MAX_COLUMNS {
             return None;
         }
+        let mut operations = 0usize;
+        let mut bitmap_words = 0;
+        let mut spill_operations = 0;
+        let words = circuit.num_qubits.div_ceil(64);
+        for col in &circuit.steps[..depth] {
+            operations = operations.checked_add(col.len())?;
+            if operations > MAX_OPERATIONS || col.iter().any(|op| op.qubits.len() > 2) {
+                return None;
+            }
+            // Compact validation uses a bitmap, and a spill set only when
+            // the register is wider than this column's bitmap. Both retain
+            // their largest allocations across columns of different widths.
+            bitmap_words = bitmap_words.max(words.min(col.len()));
+            if words > col.len() {
+                spill_operations = spill_operations.max(col.len());
+            }
+        }
+        let validation_bytes =
+            256 + bitmap_words.next_power_of_two() as u64 * 8 + 64 * spill_operations as u64;
         circuit.validate_compact_input("Temporal marginal").ok()?;
         circuit
             .visit_compact_operations(depth, "Temporal marginal", |op| {
@@ -225,7 +247,19 @@ impl<'a> TemporalMarginalSearch<'a> {
                 Ok(())
             })
             .ok()?;
-        Some(Self { circuit, depth })
+        // Include scanning, checking gate metadata/parameters and up to two
+        // operands per operation when reporting the cost of a sliced query.
+        let extras = circuit
+            .initial_preps
+            .len()
+            .saturating_sub(circuit.num_qubits);
+        let validation_work = 1 + 8 * depth as u64 + 49 * operations as u64 + extras as u64;
+        Some(Self {
+            circuit,
+            depth,
+            validation_work,
+            validation_bytes,
+        })
     }
 
     /// Contract one or two computational-basis marginals by folding their
@@ -246,19 +280,44 @@ impl<'a> TemporalMarginalSearch<'a> {
     }
 
     /// Resolve one or two marginal probabilities by slicing their shared
-    /// backward cone. The caller controls both numerical RAM and search/work.
+    /// backward cone. A declined folded contraction can retry a compatible
+    /// pair in the charge basis using the group's remaining work.
     pub fn sliced_readout(
         &self,
         wires: &[usize],
         workspace_limit: u64,
         work_limit: u64,
     ) -> Option<SlicedMarginalReadout> {
-        super::compact::FoldedMarginalPlan::read_sliced(
+        let search_work = work_limit.checked_sub(self.validation_work)?;
+        if self.validation_bytes > workspace_limit {
+            return None;
+        }
+        let mut spent = 0;
+        let mut peak = 0;
+        if let Some(mut readout) = super::compact::FoldedMarginalPlan::attempt_sliced(
+            self.circuit,
+            self.depth,
+            wires,
+            workspace_limit,
+            search_work,
+            &mut spent,
+            &mut peak,
+        ) {
+            readout.work += self.validation_work;
+            readout.workspace_bytes = readout.workspace_bytes.max(self.validation_bytes);
+            return Some(readout);
+        }
+        if wires.len() != 2 || spent >= search_work {
+            return None;
+        }
+        factored::read(
             self.circuit,
             self.depth,
             wires,
             workspace_limit,
             work_limit,
+            spent + self.validation_work,
+            peak.max(self.validation_bytes),
         )
     }
 
@@ -280,7 +339,7 @@ impl<'a> TemporalMarginalSearch<'a> {
         workspace_limit: u64,
         work_limit: u64,
     ) -> Option<TemporalMarginalCut<'a>> {
-        let Self { circuit, depth } = *self;
+        let Self { circuit, depth, .. } = *self;
         if wires.is_empty() || wires.len() > 64 || wires.iter().any(|&q| q >= circuit.num_qubits) {
             return None;
         }

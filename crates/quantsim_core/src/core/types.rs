@@ -122,6 +122,19 @@ impl From<GateMatrix> for DMatrix<Complex<f32>> {
     }
 }
 
+/// A controlled molecular evolution defined by a versioned, hash-pinned QPE descriptor.
+/// Operand zero is the clock control. The remaining operands are the ordered spin orbitals.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ControlledEvolution {
+    pub descriptor: String,
+    pub descriptor_sha256: String,
+    pub control_bit: u32,
+    pub sweeps: u64,
+    /// Start this operation after these primitive gates in the pinned power's stream.
+    #[serde(default)]
+    pub skip_primitives: u128,
+}
+
 /// Represents a single operation in a quantum circuit.
 ///
 /// An operation consists of a quantum gate applied to specific qubits with
@@ -163,6 +176,8 @@ pub struct Operation {
     /// its value with `op.matrix.as_deref()`. JSON uses the ordinary gate matrix layout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matrix: Option<Box<GateMatrix>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evolution: Option<Box<ControlledEvolution>>,
 }
 
 impl Operation {
@@ -188,6 +203,7 @@ impl Operation {
         Self {
             id,
             name: None,
+            evolution: None,
             qubits: qubits.into_iter().collect(),
             params: params.into_iter().map(Param::Scalar).collect(),
             matrix: None,
@@ -199,6 +215,7 @@ impl Operation {
         Self {
             id,
             name: None,
+            evolution: None,
             qubits: (0u32..arity.as_usize() as u32).collect(),
             params: params.into_iter().map(Param::Scalar).collect(),
             matrix: None,

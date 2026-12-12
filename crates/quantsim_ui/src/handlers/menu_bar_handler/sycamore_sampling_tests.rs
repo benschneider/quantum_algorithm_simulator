@@ -281,6 +281,70 @@ fn sycamore_step31_completion_recovers_edited_marginals() {
 }
 
 #[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "full step-35 group contractions run in release mode"
+)]
+fn step35_resolve_recovers_shared_fsim_pairs_at_two_mib() {
+    // Cirq complex128 contractions of the same gates, rounded to the
+    // parameters imported by the editor. Nulls denote unreferenced wires.
+    let references: std::collections::BTreeMap<String, Vec<Option<f64>>> = serde_json::from_str(
+        include_str!("../../../tests/data/sycamore-53-step35-cirq.json"),
+    )
+    .unwrap();
+    // Start a fresh editor at each budget. Check the other 43 wires too:
+    // an early refusal can consume work the scheduler needs for later groups.
+    for (name, pair, cap) in [
+        ("original", [31, 39], 1 << 20),
+        ("edited", [21, 13], 1 << 20),
+        ("original", [31, 39], 2 << 20),
+        ("edited", [21, 13], 2 << 20),
+    ] {
+        let (mut app, _) = sycamore_with_reference(name == "edited");
+        app.handle_message(Message::SetWalkthroughBudgetBytes(Some(cap)));
+        app.handle_message(Message::SelectTimestep(35));
+        let quick = app
+            .state
+            .simulation_state
+            .walkthrough_wire_probabilities()
+            .unwrap()
+            .to_vec();
+        app.handle_message(Message::ResolveMissingWires);
+        let mut prior = 0;
+        loop {
+            let running = app.advance_wire_resolution();
+            let trace = app.state.simulation_state.walkthrough.as_ref().unwrap();
+            let job = trace.resolution.as_ref().unwrap();
+            assert!(job.work - prior <= 1_000_000_000 && job.work <= 4_000_000_000);
+            assert!(job.sliced_peak_bytes <= cap);
+            prior = job.work;
+            if !running {
+                break;
+            }
+        }
+        assert!(app.state.ui_state.error_message.is_none());
+        let got = app
+            .state
+            .simulation_state
+            .walkthrough_wire_probabilities()
+            .unwrap();
+        for (q, &reference) in references[name].iter().enumerate() {
+            if let Some(old) = quick[q] {
+                assert_eq!(got[q], Some(old));
+            }
+            if let Some(p) = reference {
+                if got[q].is_none() && cap == 1 << 20 && pair.contains(&q) {
+                    continue;
+                }
+                let value = got[q].unwrap_or_else(|| panic!("missing {name} q{q} at {cap} bytes"));
+                let tolerance = if pair.contains(&q) { 5e-13 } else { 1e-9 };
+                assert!((value - p).abs() < tolerance, "{name} q{q}: {value} vs {p}");
+            }
+        }
+    }
+}
+
+#[test]
 fn shared_exchange_outputs_match_independent_contractions_after_edits() {
     use quantsim_core::types::{Gate, Operation, Param};
     // Independent complex128 Cirq bra/ket contractions, one projector per wire.
@@ -403,5 +467,59 @@ fn sycamore_sampling_depth_sweep() {
             times[1],
             serde_json::to_string(&trace.wire_one).unwrap()
         );
+    }
+}
+
+#[test]
+#[ignore = "release sweep of exact wire readout at the deep grid boundary"]
+fn sycamore_deep_wire_coverage() {
+    // Independent Cirq complex128 contractions at editor precision. Step 54
+    // applies only Rz gates, preserving all computational-basis marginals.
+    for edited in [false, true] {
+        let reference = if edited {
+            [
+                (0, 0.4876434309729544),
+                (51, 0.4910023510600754),
+                (52, 0.5065217958133026),
+            ]
+        } else {
+            [
+                (0, 0.5008873028293601),
+                (1, 0.5010570719865464),
+                (52, 0.5011043121268176),
+            ]
+        };
+        for mib in [8, 256] {
+            let mut previous: Vec<Option<f64>> = Vec::new();
+            for step in [53, 54] {
+                let (mut app, _) = sycamore_with_reference(edited);
+                let start = std::time::Instant::now();
+                app.handle_message(Message::SetWalkthroughBudgetBytes(Some(mib << 20)));
+                app.handle_message(Message::SelectTimestep(step));
+                app.handle_message(Message::ResolveMissingWires);
+                while app.advance_wire_resolution() {}
+                assert!(app.state.ui_state.error_message.is_none());
+                let trace = app.state.simulation_state.walkthrough.as_ref().unwrap();
+                let job = trace.resolution.as_ref().unwrap();
+                assert!(job.work <= 4_000_000_000 && job.sliced_peak_bytes <= mib << 20);
+                assert_eq!(trace.wire_one.len(), 53);
+                for (q, p) in reference {
+                    let actual = trace.wire_one[q].expect("missing reference wire");
+                    assert!((actual - p).abs() < 1e-10, "step {step} q{q}");
+                }
+                for (a, b) in previous.iter().zip(&trace.wire_one) {
+                    if let (Some(x), Some(y)) = (a, b) {
+                        assert!((x - y).abs() < 1e-10);
+                    }
+                }
+                previous.clone_from(&trace.wire_one);
+                eprintln!(
+                    "edited={edited} mib={mib} step={step} count={} work={} time={:?}",
+                    trace.wire_one.iter().flatten().count(),
+                    job.work,
+                    start.elapsed()
+                );
+            }
+        }
     }
 }

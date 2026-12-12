@@ -248,3 +248,196 @@ fn reversible_function_inspector_steps_the_authored_table_with_or_without_a_budg
         }
     }
 }
+
+#[test]
+fn one_click_on_a_catalyst_continuation_opens_the_first_explicit_gate() {
+    use quantsim_ui::ui::central_panel;
+
+    let mut app = QCSimApp::default();
+    app.handle_message(Message::LoadTemplate("ruthenium_barrier_full.qpe.json".into()));
+    let ctx = egui::Context::default();
+    let mut grid_frame = |events| ctx.run(RawInput {
+        // Show the unexpanded column 51 in the same viewport as the opening gates.
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(3500., 800.))),
+        events,
+        ..Default::default()
+    }, |ctx| central_panel::render(&mut app.state, ctx, &mut app.messages));
+    grid_frame(vec![]);
+    let grid = grid_frame(vec![]);
+    let marker = grid.shapes.iter().filter_map(|shape| match &shape.shape {
+        Shape::Text(t) if t.galley.text() == "More…" => {
+            let pos = t.visual_bounding_rect().center();
+            shape.clip_rect.contains(pos).then_some(pos)
+        }
+        _ => None,
+    }).min_by(|a, b| a.x.total_cmp(&b.x)).expect("visible continuation");
+    for pressed in [true, false] {
+        grid_frame(vec![
+            Event::PointerMoved(marker),
+            Event::PointerButton { pos: marker, button: PointerButton::Primary, pressed, modifiers: Default::default() },
+        ]);
+    }
+    for message in app.drain_messages() {
+        app.handle_message(message);
+    }
+    assert!(app.state.ui_state.show_gate_editor_window);
+    assert_eq!(app.state.ui_state.selected_gate_for_editing, Some((0, 50)));
+    let first = &app.state.circuit_state.circuit.steps[50][0];
+    assert_eq!(first.id, Gate::CZPow);
+    assert_eq!(first.qubits.as_slice(), &[0, 91]);
+    let Param::Scalar(exponent) = first.params[0];
+    let labels = frame(&ctx, &mut app, vec![]);
+    assert!(labels.iter().any(|(text, _)| text == "CZPow"));
+    assert!(labels.iter().any(|(text, _)| text == &format!(
+        "Adds a phase of {exponent:e} × π radians to the branch where q0 and q91 are both 1."
+    )));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn click_first_grid_label(
+    ctx: &egui::Context,
+    app: &mut QCSimApp,
+    description: &str,
+    matches: impl Fn(&str) -> bool,
+) {
+    use quantsim_ui::ui::central_panel;
+
+    let mut draw_grid = |events| {
+        ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1100., 800.))),
+                events,
+                ..Default::default()
+            },
+            |ctx| central_panel::render(&mut app.state, ctx, &mut app.messages),
+        )
+    };
+    draw_grid(vec![]);
+    let grid = draw_grid(vec![]);
+    let pos = grid
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            Shape::Text(t) if matches(t.galley.text()) => {
+                let pos = t.visual_bounding_rect().center();
+                shape.clip_rect.contains(pos).then_some(pos)
+            }
+            _ => None,
+        })
+        .min_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)))
+        .unwrap_or_else(|| panic!("missing visible grid cell: {description}"));
+    for pressed in [true, false] {
+        draw_grid(vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            },
+        ]);
+    }
+    for message in app.drain_messages() {
+        app.handle_message(message);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn click_catalyst_opening_phase(ctx: &egui::Context, app: &mut QCSimApp, exponent: f32) {
+    click_first_grid_label(ctx, app, "collapsed opening phases, columns 3–8", |label| {
+        label == "3–8"
+    });
+    click_first_grid_label(ctx, app, "expanded CZPow on q0 and q28", |label| {
+        label.starts_with("CZPow")
+    });
+    assert!(app.state.ui_state.show_gate_editor_window);
+    let labels = frame(ctx, app, vec![]);
+    assert!(labels.iter().any(|(text, _)| text == "CZPow"));
+    assert!(labels.iter().any(|(text, _)| text == &format!(
+        "Adds a phase of {exponent:e} × π radians to the branch where q0 and q28 are both 1."
+    )));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn clicking_the_opening_phase_group_reveals_the_original_catalyst_gate() {
+    let mut app = QCSimApp::default();
+    app.handle_message(Message::LoadTemplate(
+        "ruthenium_barrier_full.qpe.json".into(),
+    ));
+    let original = app.state.circuit_state.circuit.steps[4][0].clone();
+    let Param::Scalar(exponent) = original.params[0];
+    let ctx = egui::Context::default();
+    click_catalyst_opening_phase(&ctx, &mut app, exponent);
+    assert_eq!(app.state.ui_state.selected_gate_for_editing, Some((0, 4)));
+    assert_eq!(app.state.circuit_state.circuit.steps[4][0], original);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn clicking_an_evicted_phase_gate_restores_its_operands_and_recorded_readout() {
+    use quantsim_core::{circuit::CircuitData, types::Operation};
+
+    let mut app = QCSimApp::default();
+    app.handle_message(Message::LoadTemplate(
+        "ruthenium_barrier_full.qpe.json".into(),
+    ));
+    let mut data: CircuitData = app.state.circuit_state.circuit.clone().into();
+    let phase = data.steps[4][0].clone();
+    assert_eq!(phase.id, Gate::CZPow);
+    assert_eq!(phase.qubits.as_slice(), &[0, 28]);
+    let Param::Scalar(exponent) = phase.params[0];
+
+    // Keep this test offline. Extend the initial explicit prefix until the first
+    // live page is evicted. A later X makes the live readout visibly different.
+    let mut extra = vec![data.steps[2].clone(); 5500];
+    extra[0] = vec![Operation::new(Gate::X, vec![300], vec![])];
+    data.steps.splice(50..50, extra);
+    data.sections.retain(|section| section.end <= 50);
+    app.handle_message(Message::UpdateCircuitFromJson(
+        serde_json::to_string(&data).unwrap(),
+    ));
+    app.handle_message(Message::SetWalkthroughBudgetBytes(Some(1 << 20)));
+    app.handle_message(Message::RunSimulation);
+    while app.state.circuit_state.molecular_history_page_start() <= 5 {
+        assert!(
+            app.advance_molecular_run(),
+            "{:?}",
+            app.molecular_run_status()
+        );
+    }
+    app.handle_message(Message::CancelMolecularExpansion);
+    let frontier = app.state.circuit_state.recorded_molecular_steps();
+    let live = app
+        .state
+        .simulation_state
+        .walkthrough_wire_probabilities()
+        .unwrap()
+        .to_vec();
+    assert_eq!(live[300], Some(1.));
+
+    app.handle_message(Message::InspectMolecularHistory(6));
+    assert_eq!(app.state.circuit_state.inspected_molecular_step(), Some(6));
+    let (_, saved) = app.state.circuit_state.read_molecular_step(5).unwrap();
+    assert_eq!(saved[300], Some(0.));
+
+    let ctx = egui::Context::default();
+    click_catalyst_opening_phase(&ctx, &mut app, exponent);
+    assert_eq!(app.state.circuit_state.inspected_molecular_step(), Some(5));
+    assert_eq!(app.state.circuit_state.recorded_molecular_steps(), frontier);
+    assert_eq!(
+        app.state.simulation_state.walkthrough_wire_probabilities(),
+        Some(saved.as_slice())
+    );
+
+    app.handle_message(Message::ReturnToMolecularRun);
+    assert_eq!(
+        app.state.simulation_state.walkthrough_wire_probabilities(),
+        Some(live.as_slice())
+    );
+    app.handle_message(Message::RunSimulation);
+    if app.state.circuit_state.recorded_molecular_steps() == frontier {
+        assert!(app.advance_molecular_run());
+    }
+    assert!(app.state.circuit_state.recorded_molecular_steps() > frontier);
+}

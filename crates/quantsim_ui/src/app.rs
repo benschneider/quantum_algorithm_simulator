@@ -27,9 +27,20 @@ impl QCSimApp {
         handlers::handle_message(&mut self.state, message, &mut self.messages);
     }
 
+    /// Advance an automatic molecular Run by a bounded batch, as the editor does per frame.
+    /// Returns true while additional computation or compiler I/O remains.
+    pub fn advance_molecular_run(&mut self) -> bool {
+        handlers::circuit_grid_handler::molecular_run::advance(&mut self.state)
+    }
+
     /// Advance a requested exact wire readout by one group. Returns true if more remain.
     pub fn advance_wire_resolution(&mut self) -> bool {
         handlers::simulation_handler::resolve_wires::advance(&mut self.state)
+    }
+
+    /// Last automatic molecular Run status, as displayed above the circuit grid.
+    pub fn molecular_run_status(&self) -> Option<&str> {
+        self.state.molecular_run.status.as_deref()
     }
 
     /// Drains the message queue, returning all pending messages.
@@ -68,6 +79,18 @@ impl eframe::App for QCSimApp {
         for message in messages {
             handlers::handle_message(&mut self.state, message, &mut self.messages);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.state.molecular_expansion.is_some() {
+            handlers::circuit_grid_handler::molecular_expansion::poll(&mut self.state);
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        if self.advance_molecular_run() {
+            if self.state.molecular_run.waiting() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(25));
+            } else {
+                ctx.request_repaint();
+            }
+        }
         if let Some(delay) = handlers::playback::advance(&mut self.state, ctx.input(|i| i.time)) {
             ctx.request_repaint_after(delay);
         }
@@ -100,10 +123,6 @@ impl eframe::App for QCSimApp {
         crate::ui::welcome_screen::render(state, ctx);
         crate::ui::info_panel::render(state, ctx);
         state.ui_state.mps_ladder.show(ctx);
-        state
-            .ui_state
-            .catalyst_challenge
-            .show(ctx, &mut ui_messages);
 
         if let Some(message) =
             crate::components::initial_state_editor::initial_state_editor(state, ctx)

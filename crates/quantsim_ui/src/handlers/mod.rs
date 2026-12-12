@@ -1,3 +1,5 @@
+#[cfg(not(target_arch = "wasm32"))]
+mod molecular_history;
 pub mod circuit_controls_handler;
 pub mod circuit_grid_handler;
 pub mod gate_palette_handler;
@@ -35,6 +37,7 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
             | Message::SimulationResultsPageChanged(_)
             | Message::TogglePlayback(_)
             | Message::ToggleCircuitFold { .. }
+            | Message::ToggleMolecularGateGroup { .. }
     ) {
         state.circuit_state.wide_buffer_estimate = None;
         state.circuit_state.inferred_check_regions = None;
@@ -51,6 +54,7 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
             | Message::CircuitDimensionsChanged { .. }
             | Message::InsertReversibleFunction { .. }
             | Message::ExpandReversibleFunction { .. }
+            | Message::ExpandMolecularEvolution { .. }
             | Message::ExpandModularBlock { .. }
             | Message::InsertQft { .. }
             | Message::PlaceGate(..)
@@ -67,6 +71,25 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
     if refresh_walkthrough || matches!(message, Message::RunSimulation) {
         simulation_handler::resolve_wires::pause(state);
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if molecular_history::intercept(state, &message, refresh_walkthrough) { return; }
+    if refresh_walkthrough || matches!(message,
+        Message::SetWalkthroughBudgetBytes(_) | Message::SetWalkthroughBudgetKiB(_)
+        | Message::SetGroupedBufferLimit(_) | Message::SetQubitRole { .. }
+    ) {
+        state.molecular_run = Default::default();
+    } else if matches!(message,
+        Message::CancelMolecularExpansion | Message::SelectGateForEditing(_, _)
+        | Message::ToggleMolecularGateGroup { .. }
+        | Message::TogglePlayback(_) | Message::SelectTimestep(_)
+        | Message::ReadInspectorStep(_) | Message::InspectLayoutSite { .. }
+    ) {
+        state.molecular_run.stop();
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if refresh_walkthrough && !matches!(message, Message::ExpandMolecularEvolution { .. }) {
+        state.molecular_expansion = None;
+    }
     if matches!(
         message,
         Message::RunSimulation
@@ -81,6 +104,7 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
             | Message::CircuitDimensionsChanged { .. }
             | Message::InsertReversibleFunction { .. }
             | Message::ExpandReversibleFunction { .. }
+            | Message::ExpandMolecularEvolution { .. }
             | Message::ExpandModularBlock { .. }
             | Message::InsertQft { .. }
             | Message::PlaceGate(..)
@@ -101,9 +125,19 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
     match message {
         Message::ResolveMissingWires => simulation_handler::resolve_wires::start(state),
         Message::StopResolvingWires => simulation_handler::resolve_wires::pause(state),
+        #[cfg(not(target_arch = "wasm32"))]
+        Message::InspectMolecularHistory(_) | Message::ReturnToMolecularRun | Message::RestoreMolecularInput => unreachable!("handled by history navigation"),
+        Message::CancelMolecularExpansion => {
+            #[cfg(not(target_arch = "wasm32"))]
+            { state.molecular_expansion = None; }
+        }
         Message::SetWalkthroughBudgetKiB(kib) => set_walkthrough_budget(
             state, kib.map(|n| n.saturating_mul(1024)),
         ),
+        Message::ToggleMolecularGateGroup { first, last } => {
+            let open = &mut state.circuit_state.open_molecular_column;
+            *open = if open.is_some_and(|s| (first..=last).contains(&s)) { None } else { Some(first) };
+        }
         Message::ToggleCircuitFold { start, end } => state.circuit_state.toggle_fold(start, end),
         Message::SetWalkthroughBudgetBytes(bytes) => set_walkthrough_budget(state, bytes),
         Message::SetGroupedBufferLimit(mib) => {
@@ -122,6 +156,14 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
         | Message::ToggleAboutWindow
         | Message::ToggleTutorialWindow => {
             menu_bar_handler::handle_menu_bar_message(state, message, messages)
+        }
+        Message::RunSimulation if state.molecular_run.has_progress()
+            || state.circuit_state.circuit.steps.iter().flatten().any(|op| op.evolution.is_some()) => {
+            #[cfg(not(target_arch = "wasm32"))]
+            { state.molecular_expansion = None; }
+            state.ui_state.show_gate_editor_window = false;
+            state.molecular_run.start();
+            circuit_grid_handler::molecular_run::advance(state);
         }
         Message::RunSimulation
         | Message::SelectTimestep(_)
@@ -149,6 +191,7 @@ pub fn handle_message(state: &mut AppState, message: Message, messages: &mut Vec
         }
         Message::InsertReversibleFunction { .. }
         | Message::ExpandReversibleFunction { .. }
+        | Message::ExpandMolecularEvolution { .. }
         | Message::ExpandModularBlock { .. }
         | Message::InsertQft { .. }
         | Message::PlaceGate(_, _, _)

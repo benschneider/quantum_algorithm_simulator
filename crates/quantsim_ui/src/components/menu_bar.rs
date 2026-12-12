@@ -111,12 +111,11 @@ fn template_picker(ui: &mut egui::Ui, state: &mut AppState, messages: &mut Vec<M
     egui::ScrollArea::vertical().show(ui, |ui| {
         for (category, files) in groups {
             ui.collapsing(category, |ui| {
-                if category == "Chemistry" && ui.button("Ruthenium catalyst barrier…").clicked() {
-                    state.ui_state.catalyst_challenge.open = true;
-                    ui.close_kind(egui::UiKind::Menu);
-                }
                 for file in files {
                     let label = match file.as_str() {
+                        "ruthenium_barrier_full.qpe.json" => "Ru catalyst · complete barrier circuit".into(),
+                        "ruthenium_ii_full.qpe.json" => "Ru II · complete energy circuit".into(),
+                        "ruthenium_ii_iii_full.qpe.json" => "Ru II–III · complete energy circuit".into(),
                         "ruthenium_ii_full_prefix.json" => "Ru II · first 150 gates (62 orbitals)".into(),
                         "ruthenium_ii_iii_full_prefix.json" => "Ru II–III · first 150 gates (65 orbitals)".into(),
                         "ruthenium_ii.json" => "Ru intermediate II · spectrum".into(),

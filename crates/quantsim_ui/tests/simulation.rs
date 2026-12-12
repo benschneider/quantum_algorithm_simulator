@@ -227,6 +227,7 @@ fn test_sqrt_y_gate() {
         name: None,
         params: vec![].into(),
         qubits: vec![0].into(),
+        evolution: None,
         matrix: None,
     }]);
 
@@ -243,6 +244,7 @@ fn test_sqrt_z_gate() {
         name: None,
         params: vec![].into(),
         qubits: vec![0].into(),
+        evolution: None,
         matrix: None,
     }]);
 
@@ -279,6 +281,7 @@ fn test_y_pow_gate() {
         name: None,
         params: vec![Param::Scalar(0.5)].into(),
         qubits: vec![0].into(),
+        evolution: None,
         matrix: None,
     }]);
 

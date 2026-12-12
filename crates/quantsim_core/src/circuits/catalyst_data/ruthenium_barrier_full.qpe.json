@@ -1,0 +1,22 @@
+{
+  "format": "quantsim.qpe-energy-difference.v1",
+  "geometry": "II to II-III",
+  "precision_Ha": 0.001,
+  "wires": 310,
+  "components": [
+    {
+      "role": "intermediate",
+      "file": "ruthenium_ii_full.qpe.json",
+      "sha256": "fb6bb6212eb222f56195347c6f433940680b957455f9503997ee9bf92a449b93",
+      "wire_offset": 0
+    },
+    {
+      "role": "transition_state",
+      "file": "ruthenium_ii_iii_full.qpe.json",
+      "sha256": "dac4e5872b1931884e19adf797c1a509934ee25c1a5a7e7cd3ac717bd6d46399",
+      "wire_offset": 152
+    }
+  ],
+  "schedule": "round_robin_primitives",
+  "decoder": "transition_minus_intermediate_Ha"
+}

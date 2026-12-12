@@ -158,6 +158,7 @@ fn test_cx_gate_on_superposition() {
         name: None,
         params: vec![].into(),
         qubits: vec![0].into(),
+        evolution: None,
         matrix: None,
     }]);
     circuit.steps.push(vec![Operation {
@@ -165,6 +166,7 @@ fn test_cx_gate_on_superposition() {
         name: None,
         params: vec![].into(),
         qubits: vec![0, 1].into(),
+        evolution: None,
         matrix: None,
     }]);
 
@@ -246,6 +248,7 @@ fn test_grover_oracle() {
         name: Some("ORACLE".to_string()),
         params: vec![].into(),
         qubits: vec![0, 1, 2].into(),
+        evolution: None,
         matrix: Some(Box::new(GateMatrix::BigEndian(oracle_matrix.clone()))),
     }]);
 

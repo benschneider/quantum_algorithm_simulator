@@ -1,4 +1,4 @@
-mod budget_walkthrough;
+pub(crate) mod budget_walkthrough;
 pub(crate) mod resolve_wires;
 
 use crate::state::circuit_state::StepMarker;
@@ -21,7 +21,7 @@ pub(super) fn refresh_walkthrough_steps(state: &mut AppState) {
     let circuit = &editor.circuit;
     let depth = budget_walkthrough::preview_steps(circuit);
     let summary = &mut editor.walkthrough_preview;
-    summary.complete = depth == circuit.steps.len();
+    summary.complete = true;
     let mut remaining = budget_walkthrough::PREVIEW_FOLDED_SCANS;
     for step in 1..=depth {
         let Ok(Some(preview)) =
@@ -37,7 +37,20 @@ pub(super) fn refresh_walkthrough_steps(state: &mut AppState) {
         if let Some((availability, required_bytes)) = preview.marker {
             editor.walkthrough_steps.insert(step, StepMarker { availability, required_bytes });
         }
+        if let Some(tail) = preview.blocked_tail {
+            summary.steps = tail.visit(circuit, step, |column, availability| {
+                editor.walkthrough_steps.insert(
+                    column,
+                    StepMarker {
+                        availability,
+                        required_bytes: None,
+                    },
+                );
+            });
+            break;
+        }
     }
+    summary.complete &= summary.steps == circuit.steps.len();
     // Keep the actual selected-prefix result for schedules outside the preview.
     if let Some(walk) = &state.simulation_state.walkthrough {
         update_step_marker(
@@ -225,6 +238,18 @@ fn simulate(
     indexed_phase: bool,
     grouped_bytes: Option<u64>,
 ) -> Result<(), String> {
+    for (column, operations) in circuit.steps.iter().take(step_count).enumerate() {
+        if let Some((gate, evolution)) = operations
+            .iter()
+            .enumerate()
+            .find_map(|(i, op)| op.evolution.as_deref().map(|evolution| (i, evolution)))
+        {
+            return Err(format!(
+                "Step {}, gate {}: {} still contains unexpanded molecular evolution. Select its block and choose Expand next gates to run a longer prefix.",
+                column + 1, gate + 1, evolution.descriptor
+            ));
+        }
+    }
     if circuit.num_qubits > CircuitState::MAX_DENSE_QUBITS {
         readout.replace_compact_readout(compact_readout(circuit, step_count, grouped_bytes)?);
         return Ok(());

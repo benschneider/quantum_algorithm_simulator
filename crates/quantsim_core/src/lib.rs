@@ -186,3 +186,4 @@ pub use crate::core::stabilizer;
 pub use crate::core::gates;
 /// Re-export of the `types` module.
 pub use crate::core::types;
+pub use crate::core::z_parity;

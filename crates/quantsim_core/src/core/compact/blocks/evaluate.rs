@@ -6,6 +6,8 @@ use super::{
 #[cfg(test)]
 pub(super) mod local_sum;
 mod pages;
+mod row_tree;
+pub(super) use row_tree::RowTree;
 #[cfg(not(target_arch = "wasm32"))]
 mod queries;
 pub(in crate::core::compact) use pages::try_pages;
@@ -237,6 +239,21 @@ impl Contraction {
         }
     }
 
+    fn product<const BOUNDED: bool>(
+        &self,
+        left: Tensor,
+        right: Tensor,
+        workers: usize,
+    ) -> Rc<Vec<Complex64>> {
+        let value = {
+            // Drop each unshared source immediately after packing it.
+            let left = left.into_matrix(&self.left, workers);
+            let right = right.into_matrix(&self.right, workers);
+            self.multiply::<BOUNDED>(left.values(), right.values(), workers)
+        };
+        Rc::new(self.cache_order(value, workers))
+    }
+
     fn cache_order(&self, value: Vec<Complex64>, workers: usize) -> Vec<Complex64> {
         if self.cache_permutation.is_empty() {
             value
@@ -414,6 +431,7 @@ struct Evaluator<'a> {
     contractions: Vec<Contraction>,
     workers: usize,
     cache: Vec<HashMap<u128, Rc<Vec<Complex64>>>>,
+    key_limits: Option<&'a [usize]>,
     #[cfg(test)]
     computed: Vec<usize>,
 }
@@ -461,6 +479,7 @@ impl<'a> Evaluator<'a> {
             merges,
             contractions,
             workers,
+            key_limits: None,
             cache: (0..merges.len()).map(|_| HashMap::new()).collect(),
             #[cfg(test)]
             computed: vec![0; merges.len()],
@@ -483,18 +502,16 @@ impl<'a> Evaluator<'a> {
         {
             self.computed[offset] += 1;
         }
-        let value = {
-            let left = self.visit::<BOUNDED>(merge.left, address);
-            let right = self.visit::<BOUNDED>(merge.right, address);
-            let op = &self.contractions[offset];
-            // Release each unshared source immediately after packing, before
-            // packing the next operand or allocating the product.
-            let left = left.into_matrix(&op.left, self.workers);
-            let right = right.into_matrix(&op.right, self.workers);
-            op.multiply::<BOUNDED>(left.values(), right.values(), self.workers)
-        };
-        let result = Rc::new(self.contractions[offset].cache_order(value, self.workers));
+        let left = self.visit::<BOUNDED>(merge.left, address);
+        let right = self.visit::<BOUNDED>(merge.right, address);
+        let result = self.contractions[offset].product::<BOUNDED>(left, right, self.workers);
         if merge.cache != Cache::None {
+            if self
+                .key_limits
+                .is_some_and(|limits| self.cache[offset].len() >= limits[offset])
+            {
+                self.cache[offset].clear();
+            }
             self.cache[offset].insert(key, Rc::clone(&result));
         }
         Tensor::Computed(result)
@@ -663,17 +680,217 @@ pub(super) fn sliced_kernel_work(leaves: &[Leaf], merges: &[Merge], cuts: &[usiz
     work
 }
 
-/// Stream each root tensor while the budgeted cut cache remains live.
-pub(super) fn slice_outputs_bounded(
-    leaves: &[Leaf],
-    merges: &[Merge],
-    assignments: &[u128],
-    read: impl FnMut(usize, &[Complex64]),
-) {
-    // One slice and one matrix product at a time. The only tensor scratch
-    // beyond the product is the axis permutations charged by the planner.
-    let mut evaluator = Evaluator::new(leaves, merges, Evaluator::contractions(leaves, merges), 1);
-    evaluator.visit_batch::<true>(assignments, read);
+/// The bounded partitioner can retain one intermediate for the current slice key.
+/// These are the actual matrix orders used later by the serial evaluator.
+pub(super) struct BoundedKernels {
+    ops: Vec<Contraction>,
+    first: LiveTree,
+}
+
+enum TreeVisit {
+    Enter(usize),
+    Multiply(usize),
+}
+
+#[derive(Clone, Copy, Default)]
+struct LiveTree {
+    peak: usize,
+    temporary: usize,
+    retained: usize,
+    depth: usize,
+}
+
+impl BoundedKernels {
+    // Before building the layouts, bound the Vec capacities (including their
+    // geometric growth), temporary axis partitions, and the bottom-up pricing pass.
+    pub(super) fn preparation(leaves: &[Leaf], merges: &[Merge]) -> (usize, u64) {
+        let rank = |node: usize| {
+            leaves
+                .get(node)
+                .map_or_else(|| merges[node - leaves.len()].axes.len(), |l| l.axes.len())
+        };
+        let word = size_of::<usize>();
+        let mut bytes = merges.len() * (size_of::<Contraction>() + size_of::<LiveTree>());
+        let mut largest = 0;
+        let mut work = 0u64;
+        for m in merges {
+            let (a, b) = (rank(m.left), rank(m.right));
+            for r in [a, b] {
+                bytes += r.max(4).next_power_of_two() * word + 16;
+            }
+            largest = largest.max(a + b);
+            work += 128 + 16 * ((a + b) as u64).pow(2);
+        }
+        (bytes + 16 * (largest + 4) * word, work)
+    }
+
+    pub(super) fn new(leaves: &[Leaf], merges: &[Merge]) -> Self {
+        let mut kernels = Self {
+            ops: Evaluator::contractions(leaves, merges),
+            first: LiveTree::default(),
+        };
+        kernels.first = kernels.tree(leaves.len(), merges, false);
+        kernels
+    }
+
+    /// Input rows are already resident. The left result stays live while
+    /// evaluating the right; a repacked operand drops its old owner immediately.
+    /// A retained result has one allocation even when both the tree and cache
+    /// own it. Price both the first slice in each key and the subsequent hits.
+    fn tree(&self, leaves: usize, merges: &[Merge], hit: bool) -> LiveTree {
+        let mut nodes = Vec::with_capacity(merges.len());
+        let rc = (2 * size_of::<usize>() + size_of::<Vec<Complex64>>()).next_multiple_of(16);
+        for (m, op) in merges.iter().zip(&self.ops) {
+            let child = |n: usize| {
+                n.checked_sub(leaves)
+                    .map_or(LiveTree::default(), |i| nodes[i])
+            };
+            let (a, b) = (child(m.left), child(m.right));
+            let depth = 1 + a.depth.max(b.depth);
+            if hit && m.cache == Cache::CurrentKey {
+                nodes.push(LiveTree {
+                    depth,
+                    ..Default::default()
+                });
+                continue;
+            }
+            let retained = a.retained + b.retained;
+            let mut tmp = a.temporary + b.temporary;
+            let mut peak = a.peak.max(a.temporary + a.retained + b.peak);
+            for (old, layout) in [(a.temporary, &op.left), (b.temporary, &op.right)] {
+                if !layout.permutation_deltas.is_empty() {
+                    let packed = size_of::<Complex64>() * layout.rows * layout.cols;
+                    peak = peak.max(retained + tmp + packed);
+                    tmp = tmp - old + packed;
+                }
+            }
+            let out = size_of::<Complex64>() * op.left.rows * op.right.cols;
+            peak = peak.max(retained + tmp + out);
+            if !op.cache_permutation.is_empty() {
+                peak = peak.max(retained + 2 * out);
+            }
+            let result = out + rc;
+            peak = peak.max(retained + result);
+            let (temporary, retained) = if m.cache == Cache::CurrentKey {
+                (0, retained + result)
+            } else {
+                (result, retained)
+            };
+            nodes.push(LiveTree {
+                peak,
+                temporary,
+                retained,
+                depth,
+            });
+        }
+        nodes.pop().unwrap_or_default()
+    }
+
+    pub(super) fn workspace(&self, leaves: usize, merges: &[Merge]) -> Option<usize> {
+        // The bounded evaluator clears its one retained value per key. If the
+        // partitioner grows another cache policy, price it before admitting it.
+        if merges.iter().any(|m| m.cache == Cache::AllKeys)
+            || merges
+                .iter()
+                .filter(|m| m.cache == Cache::CurrentKey)
+                .count()
+                > 1
+        {
+            return None;
+        }
+        let build = self.first;
+        let hit = if build.retained == 0 {
+            0
+        } else {
+            build.retained + self.tree(leaves, merges, true).peak
+        };
+        let deltas: usize = self
+            .ops
+            .iter()
+            .map(|op| {
+                [
+                    &op.left.permutation_deltas,
+                    &op.right.permutation_deltas,
+                    &op.cache_permutation,
+                ]
+                .into_iter()
+                .filter(|v| v.capacity() != 0)
+                .map(|v| v.capacity() * size_of::<usize>() + 16)
+                .sum::<usize>()
+            })
+            .sum();
+        // Entering a node leaves its pending product and right child on the
+        // stack. Each right subtree can retain one evaluated left sibling.
+        let traversal = (2 * build.depth + 1) * size_of::<TreeVisit>()
+            + (build.depth + 1) * size_of::<Tensor>();
+        let metadata = self.ops.capacity() * size_of::<Contraction>() + deltas;
+        Some(metadata + build.peak.max(hit) + traversal + 8192)
+    }
+
+    pub(super) fn read(
+        self,
+        leaves: &[Leaf],
+        merges: &[Merge],
+        count: usize,
+        address: impl Fn(usize) -> u128,
+        mut read: impl FnMut(usize, &[Complex64]),
+    ) {
+        let mut pending = Vec::with_capacity(2 * self.first.depth + 1);
+        let mut values = Vec::with_capacity(self.first.depth + 1);
+        let root = leaves.len() + merges.len() - 1;
+        let mut retained: Option<Rc<Vec<Complex64>>> = None;
+        let mut evaluate = |i: usize, new_key: bool| {
+            let word = address(i);
+            if new_key {
+                retained = None;
+            }
+            pending.push(TreeVisit::Enter(root));
+            while let Some(node) = pending.pop() {
+                match node {
+                    TreeVisit::Enter(n) if n < leaves.len() => {
+                        values.push(Tensor::Leaf(leaves[n].packed_row(word)));
+                    }
+                    TreeVisit::Enter(n) => {
+                        let op = n - leaves.len();
+                        let m = &merges[op];
+                        if m.cache == Cache::CurrentKey {
+                            if let Some(value) = &retained {
+                                values.push(Tensor::Computed(Rc::clone(value)));
+                                continue;
+                            }
+                        }
+                        pending.push(TreeVisit::Multiply(op));
+                        pending.push(TreeVisit::Enter(m.right));
+                        pending.push(TreeVisit::Enter(m.left));
+                    }
+                    TreeVisit::Multiply(op) => {
+                        let right = values.pop().unwrap();
+                        let left = values.pop().unwrap();
+                        let result = self.ops[op].product::<true>(left, right, 1);
+                        if merges[op].cache == Cache::CurrentKey {
+                            retained = Some(Rc::clone(&result));
+                        }
+                        values.push(Tensor::Computed(result));
+                    }
+                }
+            }
+            read(i, values.pop().unwrap().values());
+        };
+        if let Some(m) = merges.iter().find(|m| m.cache == Cache::CurrentKey) {
+            let mut order: Vec<_> = (0..count).collect();
+            order.sort_unstable_by_key(|&i| address(i) & m.mask);
+            let mut previous = None;
+            for i in order {
+                let key = address(i) & m.mask;
+                evaluate(i, previous != Some(key));
+                previous = Some(key);
+            }
+        } else {
+            for i in 0..count {
+                evaluate(i, false);
+            }
+        }
+    }
 }
 
 pub(super) fn slice_outputs(
@@ -1030,20 +1247,40 @@ mod tests {
             .is_empty());
         let assignments = [3, 0, 2, 1, 2];
         let mut seen = [false; 5];
-        slice_outputs_bounded(&leaves, &merges, &assignments, |i, row| {
-            assert!(!seen[i]);
-            seen[i] = true;
-            let mut expected = [Complex64::ZERO; 16];
-            for bits in 0..512usize {
-                let index = |axes: &[usize]| axes.iter().fold(0, |v, &q| 2 * v + ((bits >> q) & 1));
-                let value: Complex64 = leaves
-                    .iter()
-                    .map(|l| l.row(assignments[i])[index(&l.axes)])
-                    .product();
-                expected[index(&merges[1].axes)] += value;
-            }
-            assert_eq!(row, expected);
+        let kernels = BoundedKernels::new(&leaves, &merges);
+        let build = kernels.tree(leaves.len(), &merges, false);
+        assert_eq!(
+            build.retained,
+            (64 * 16) + (2 * size_of::<usize>() + size_of::<Vec<Complex64>>()).next_multiple_of(16)
+        );
+        // Building the first product repacks at least one 64-entry operand.
+        assert!(build.peak >= 128 * 16);
+        assert!(kernels.workspace(leaves.len(), &merges).unwrap() > build.peak);
+        let packed = leaves.clone().map(|mut l| {
+            l.axes = Vec::new();
+            l
         });
+        kernels.read(
+            &packed,
+            &merges,
+            assignments.len(),
+            |i| assignments[i],
+            |i, row| {
+                assert!(!seen[i]);
+                seen[i] = true;
+                let mut expected = [Complex64::ZERO; 16];
+                for bits in 0..512usize {
+                    let index =
+                        |axes: &[usize]| axes.iter().fold(0, |v, &q| 2 * v + ((bits >> q) & 1));
+                    let value: Complex64 = leaves
+                        .iter()
+                        .map(|l| l.row(assignments[i])[index(&l.axes)])
+                        .product();
+                    expected[index(&merges[1].axes)] += value;
+                }
+                assert_eq!(row, expected);
+            },
+        );
         assert!(seen.into_iter().all(|v| v));
     }
 

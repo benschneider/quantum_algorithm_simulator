@@ -1,0 +1,23 @@
+{
+  "num_qubits": 8,
+  "steps": [
+    [{"id": "Ry", "qubits": [6], "params": [0.71]}, {"id": "Ry", "qubits": [7], "params": [-0.43]}],
+    [{"id": "CZ", "qubits": [6, 7]}],
+    [{"id": "H", "qubits": [6]}],
+    [{"id": "CX", "qubits": [0, 1]}],
+    [{"id": "CX", "qubits": [1, 2]}],
+    [{"id": "CX", "qubits": [2, 3]}],
+    [{"id": "CX", "qubits": [3, 4]}],
+    [{"id": "CX", "qubits": [4, 5]}],
+    [{"id": "CX", "qubits": [5, 6]}],
+    [{"id": "CX", "qubits": [6, 7]}],
+    [{"id": "CX", "qubits": [6, 7]}],
+    [{"id": "CX", "qubits": [5, 6]}],
+    [{"id": "CX", "qubits": [4, 5]}],
+    [{"id": "CX", "qubits": [3, 4]}],
+    [{"id": "CX", "qubits": [2, 3]}],
+    [{"id": "CX", "qubits": [1, 2]}],
+    [{"id": "CX", "qubits": [0, 1]}],
+    [{"id": "CX", "qubits": [6, 7]}]
+  ]
+}
